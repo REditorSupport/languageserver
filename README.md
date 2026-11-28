@@ -181,8 +181,14 @@ annotated rename support receive a request error. A workspace containing only
 untitled buffers and no workspace folders can rename across its open scratch
 documents. Inside `source()` and `sys.source()`, relative path completion uses
 the editor's open documents. String-literal definitions never search the host
-filesystem. Completion and hover can use packages installed in the embedded R
-library. On request, diagnostics report
+filesystem.
+
+Completion and hover can use packages installed in the embedded R library.
+When an editor binds a document to a separate execution session, it can mount
+that session’s package binaries and pass a `package_context` callback to
+`run_embedded()`. Its `installed` and `attached` vectors define package
+visibility and search order for that client while preserving unsaved buffers
+across attachment changes. On request, diagnostics report
 syntax errors and, when lintr is installed, infix-spacing issues without reading
 project lint configuration. The embedded server honors the `diagnostics`
 switch and selects this spacing rule only for `diagnostics_backend = "lintr"`;

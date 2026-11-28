@@ -4,7 +4,16 @@
 \alias{run_embedded}
 \title{Start a message-based language server for open documents}
 \usage{
-run_embedded()
+run_embedded(package_context = NULL)
+}
+\arguments{
+\item{package_context}{Optional function returning the package context of a
+separate R execution session. Return a list with character vectors
+\code{installed} (visible package names) and \code{attached} (first-to-last search
+order), or \code{NULL} to use this R interpreter's own library. The host makes
+compatible package files available on \code{.libPaths()} before sending a
+request. A changing optional \code{revision} invalidates cached metadata when
+the package names and attachment order stay the same.}
 }
 \value{
 A function taking a single JSON string and returning a character

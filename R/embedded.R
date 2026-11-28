@@ -20,12 +20,21 @@
 #' Native formatter/backend selection and other workspace configuration keys
 #' are not synchronized.
 #'
+#' @param package_context Optional function returning the package context of a
+#'   separate R execution session. Return a list with character vectors
+#'   `installed` (visible package names) and `attached` (first-to-last search
+#'   order), or `NULL` to use this R interpreter's own library. The host makes
+#'   compatible package files available on `.libPaths()` before sending a
+#'   request. A changing optional `revision` invalidates cached metadata when
+#'   the package names and attachment order stay the same.
 #' @return A function taking a single JSON string and returning a character
 #'   vector of unframed JSON replies. Notifications normally return `character(0)`.
 #' @export
-run_embedded <- function() {
+run_embedded <- function(package_context = NULL) {
+    if (!is.null(package_context) && !is.function(package_context)) stop("Expected a package context function")
     workspaces <- new.env(hash = TRUE, parent = emptyenv())
     folders <- character()
+    context <- NULL
     capabilities <- NULL
     formatting <- FALSE
     diagnostics <- TRUE
@@ -44,7 +53,19 @@ run_embedded <- function() {
 
     workspace_for <- function(uri, roots = folders, pool = workspaces, create = FALSE) {
         key <- embedded_workspace_key(uri, roots, generated)
-        if (create && is.null(pool[[key]])) pool[[key]] <- Workspace$new(NULL, open_documents_only = TRUE)
+        previous <- pool[[key]]
+        if (is.null(previous) && !create) return(NULL)
+        if (is.null(previous) || !identical(previous$package_context, context)) {
+            ws <- Workspace$new(NULL, open_documents_only = TRUE, package_context = context)
+            # Namespace, help, member and document parse caches belong to one
+            # package context. Keep editor text and versions across transitions.
+            if (!is.null(previous)) for (doc in previous$documents$values()) {
+                fresh <- Document$new(doc$uri, doc$language, doc$version, doc$content)
+                fresh$did_open()
+                ws$documents$set(doc$uri, fresh)
+            }
+            pool[[key]] <- ws
+        }
         pool[[key]]
     }
 
@@ -68,6 +89,15 @@ run_embedded <- function() {
     }
 
     provide <- function(method, id, params, uri) {
+        # Synchronize on requests only. Even if the host cannot supply a
+        # snapshot, didOpen/didChange must retain every buffer edit.
+        if (!is.null(package_context)) {
+            latest <- embedded_package_context(package_context())
+            if (!identical(context, latest)) {
+                context <<- latest
+                if (!is.null(generated)) generated$clear()
+            }
+        }
         if (identical(method, "workspace/textDocumentContent") && !is.null(generated)) {
             text <- generated$get(params$uri)
             if (is.null(text)) return(ResponseErrorMessage$new(id, "RequestFailed", "Document unavailable"))
@@ -83,6 +113,12 @@ run_embedded <- function() {
                 ws <- workspace_for("", pool = new.env(parent = emptyenv()), create = TRUE)
             }
             if (is.null(ws)) return(Response$new(id, params))
+            if (!is.null(ws$package_context)) {
+                pkg <- if (identical(params$data$type, "package")) params$label else params$data$package
+                if (length(pkg) == 1L && !pkg %in% c(WORKSPACE, ws$package_context$installed)) {
+                    return(ResponseErrorMessage$new(id, "RequestCancelled", "The package is no longer available"))
+                }
+            }
             embedded_parse_open(ws)
             return(completion_item_resolve_reply(id, ws, params, capabilities$textDocument$completion))
         }
@@ -122,6 +158,19 @@ run_embedded <- function() {
         if (is.null(doc)) return(Response$new(id))
         embedded_parse_open(ws)
         point <- if (!is.null(params$position)) doc$from_lsp_position(params$position)
+        if (!is.null(ws$package_context) && !is.null(point)) {
+            blocked <- embedded_hidden_package(ws, doc, point)
+            if (!is.null(blocked)) {
+                if (identical(method, "textDocument/completion")) {
+                    return(Response$new(id, list(isIncomplete = FALSE, items = list())))
+                }
+                if (identical(method, "textDocument/hover") && !is.null(blocked$range)) {
+                    return(Response$new(id, list(contents = sprintf("Package `%s` is not installed.", blocked$name),
+                        range = blocked$range)))
+                }
+                return(Response$new(id))
+            }
+        }
         result <- operation()
         if (is.null(result)) Response$new(id) else result
     }
@@ -258,6 +307,35 @@ embedded_workspace_key <- function(uri, roots, generated = NULL) {
     if (embedded_generated_uri(uri, generated)) return(uri)
     folder <- roots[startsWith(embedded_notebook_uri(uri), roots)]
     if (length(folder)) folder[[1L]] else "<default>"
+}
+
+embedded_package_context <- function(context) {
+    if (is.null(context)) return(NULL)
+    if (!is.list(context) || !is.character(context$installed) || !is.character(context$attached) ||
+            anyNA(context$installed) || anyNA(context$attached) ||
+            any(!nzchar(context$installed)) || any(!nzchar(context$attached))) {
+        stop("Expected installed and attached character vectors in the package context")
+    }
+    list(installed = unique(unname(context$installed)), attached = intersect(context$attached, context$installed),
+        revision = context$revision)
+}
+
+# The parser identifies the namespace qualifier separately from its member.
+# A private tooling package may exist in this worker even when the user's
+# runtime cannot load it. Keep its package title, symbols and help private.
+embedded_hidden_package <- function(workspace, document, point) {
+    visible <- workspace$package_context$installed
+    token <- document$detect_token(point)
+    row <- member_navigation_token(document$parse_data, point)
+    syntax <- document$parse_data$syntax_data
+    if (row && syntax$token[[row]] == "SYMBOL_PACKAGE" && !syntax$text[[row]] %in% visible) {
+        loc <- token$range
+        return(list(name = syntax$text[[row]], range = range(
+            document$to_lsp_position(loc$start$row, loc$start$col),
+            document$to_lsp_position(loc$end$row, loc$end$col))))
+    }
+    if (!is.null(token$package) && !token$package %in% visible) return(list(name = token$package))
+    NULL
 }
 
 # Locals declared in a function body are scoped to its document. Formals

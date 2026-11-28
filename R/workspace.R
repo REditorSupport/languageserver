@@ -459,6 +459,7 @@ Workspace <- R6::R6Class("Workspace",
         namespace_file_mt = NULL,
 
         startup_packages = NULL,
+        package_context = NULL,
         startup_member_packages = NULL,
         loaded_packages = NULL,
         help_cache = NULL,
@@ -472,7 +473,8 @@ Workspace <- R6::R6Class("Workspace",
         s3_revision = 0L,
         s3_hint_workers = NULL,
 
-        initialize = function(root, open_documents_only = FALSE) {
+        initialize = function(root, open_documents_only = FALSE, package_context = NULL) {
+            self$package_context <- package_context
             self$open_documents_only <- open_documents_only
             self$root <- root
             self$documents <- collections::dict()
@@ -481,11 +483,14 @@ Workspace <- R6::R6Class("Workspace",
             self$imported_packages <- character(0)
             self$global_env <- GlobalEnv$new(self$documents)
             self$namespaces <- collections::dict()
-            self$startup_packages <- if (open_documents_only) startup_packages else workspace_startup_packages()
+            # Internally packages are kept in attach order; resolution searches
+            # in reverse. The host supplies the order returned by search().
+            self$startup_packages <- if (!is.null(package_context)) rev(package_context$attached)
+                else if (open_documents_only) startup_packages else workspace_startup_packages()
             self$startup_member_packages <- character()
             self$loaded_packages <- self$startup_packages
-            for (pkgname in self$loaded_packages) {
-                self$namespaces$set(pkgname, PackageNamespace$new(pkgname))
+            if (is.null(package_context)) {
+                for (pkgname in self$loaded_packages) self$namespaces$set(pkgname, PackageNamespace$new(pkgname))
             }
             self$help_cache <- ByteLruCache$new(2 * 1024^2, 128L)
             parse_cache_mb <- lsp_settings$get("parse_cache_max_mb")
@@ -687,6 +692,8 @@ Workspace <- R6::R6Class("Workspace",
                     }
                     private$scope_namespaces$get(uri)
                 }
+            } else if (!is.null(self$package_context) && !pkgname %in% self$package_context$installed) {
+                NULL
             } else if (self$namespaces$has(pkgname)) {
                 self$namespaces$get(pkgname)
             } else if (length(find.package(pkgname, quiet = TRUE))) {
@@ -732,6 +739,8 @@ Workspace <- R6::R6Class("Workspace",
             if (is.null(pkgname)) {
                 pkgname <- self$guess_namespace(topic, uri = uri)
             }
+            if (!is.null(self$package_context) &&
+                    (is.null(pkgname) || !(pkgname %in% c(WORKSPACE, self$package_context$installed)))) return(NULL)
             # note: the parantheses are neccessary
             hfile <- tryCatch({
                 if (is.null(pkgname)) {
@@ -934,6 +943,10 @@ Workspace <- R6::R6Class("Workspace",
 
         update_loaded_packages = function() {
             self$invalidate_s3_context()
+            if (!is.null(self$package_context)) {
+                self$loaded_packages <- self$startup_packages
+                return(invisible(NULL))
+            }
             loaded_packages <- union(self$startup_packages, self$imported_packages)
             for (doc in self$documents$values()) {
                 loaded_packages <- union(loaded_packages, doc$loaded_packages)

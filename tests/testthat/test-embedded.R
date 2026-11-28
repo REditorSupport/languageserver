@@ -195,6 +195,83 @@ test_that("pull diagnostics refresh after effective configuration changes", {
     expect_null(configure(other, diagnostics_backend = "jarl"))
 })
 
+test_that("a session controls visible packages and the unqualified search path for live buffers", {
+    installed <- c("base", "stats", "utils")
+    ctx <- list(installed = installed, attached = installed)
+    e <- embedded_client(package_context = function() ctx)
+    u <- "vscode-interactive-input:/InteractiveInput-1"
+    e$open(u, "library(jsonli)\njsonlite::fromJSON(\"1\")\nbase64_en")
+    labels <- function(line, col) vapply(e$ask("completion", u, line, col)$result$items,
+        "[[", character(1), "label")
+    expect_false("jsonlite" %in% labels(0, 14))
+    expect_false("fromJSON" %in% labels(1, 15))
+    h <- e$ask("hover", u, 1, 2)$result
+    expect_match(h$contents, "not installed", fixed = TRUE)
+    expect_null(e$ask("hover", u, 1, 12)$result)
+
+    ctx$installed <- c(installed, "jsonlite")
+    expect_true("jsonlite" %in% labels(0, 14))
+    expect_true("fromJSON" %in% labels(1, 15))
+    expect_false("base64_enc" %in% labels(2, 9))
+    ctx$attached <- c("jsonlite", installed)
+    expect_true("base64_enc" %in% labels(2, 9))
+    ctx$attached <- installed
+    expect_false("base64_enc" %in% labels(2, 9))
+    expect_true("fromJSON" %in% labels(1, 15))
+    ctx$installed <- installed
+    expect_false("jsonlite" %in% labels(0, 14))
+    expect_null(e$ask("hover", u, 1, 12)$result)
+
+    ctx <- NULL
+    expect_true("jsonlite" %in% labels(0, 14))
+})
+
+test_that("a mounted data.table supports package-name and empty namespace completions", {
+    skip_if(!length(find.package("data.table", quiet = TRUE)), "data.table binary unavailable")
+    ctx <- list(installed = c("base", "utils"), attached = "base")
+    e <- embedded_client(package_context = function() ctx)
+    u <- "untitled:runtime-library"
+    e$open(u, "library(data.t)\ndata.table::")
+    matches <- function(line, col) vapply(e$ask("completion", u, line, col)$result$items,
+        "[[", character(1), "label")
+    expect_false("data.table" %in% matches(0, 14))
+    expect_length(matches(1, 12), 0L)
+    ctx$installed <- c(ctx$installed, "data.table")
+    expect_true("data.table" %in% matches(0, 14))
+    expect_true("as.data.table" %in% matches(1, 12))
+    expect_equal(e$ask("documentSymbol", u)$id, "rq")
+})
+
+test_that("attachments resolve in search order and changing context preserves unsaved text", {
+    packages <- c("graphics", "base")
+    # graphics reexports the base plot generic. The first attachment wins.
+    lookup <- function(order) Workspace$new(NULL, TRUE,
+        list(installed = packages, attached = order))$guess_namespace("plot")
+    expect_identical(lookup(packages), "graphics")
+    expect_identical(lookup(rev(packages)), "base")
+})
+
+test_that("unavailable context never drops edits or exposes obsolete completion help", {
+    u <- "untitled:provider"
+    failed <- FALSE
+    ctx <- list(installed = c("base", "jsonlite"), attached = "base")
+    e <- embedded_client(package_context = function() {
+        if (failed) stop("context unavailable")
+        ctx
+    })
+    e$open(u, "x <- 1")
+    failed <- TRUE
+    e$change(u, 2L, list(list(text = "updated <- 1")))
+    expect_match(e$ask("documentSymbol", u)$error$message, "context unavailable")
+    failed <- FALSE
+    ctx$revision <- "new"
+    expect_identical(e$ask("documentSymbol", u)$result[[1L]]$name, "updated")
+    ctx$installed <- "base"
+    result <- e$send("completionItem/resolve", list(label = "jsonlite",
+        data = list(type = "package", context_uri = u)), "pending")
+    expect_identical(result$error$code, -32800L)
+})
+
 test_that("embedded definition never probes disk for a string literal", {
     entry <- withr::local_tempfile()
     writeLines("exists on disk", entry)
