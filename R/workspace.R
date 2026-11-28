@@ -765,6 +765,10 @@ Workspace <- R6::R6Class("Workspace",
 
                     if (is.null(result)) {
                         result <- get_help(hfile, "text")
+                        # Rd2txt and older help-cache entries can contain terminal
+                        # overstrikes (e.g. "_\bA"). Editors render and copy plain
+                        # characters. Preserve real underscores and indentation.
+                        if (!is.null(result)) result <- gsub(".\b", "", result, perl = TRUE)
                     }
 
                     if (!is.null(result)) {
