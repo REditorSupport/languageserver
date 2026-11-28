@@ -13,7 +13,9 @@ separate R execution session. Return a list with character vectors
 order), or \code{NULL} to use this R interpreter's own library. The host makes
 compatible package files available on \code{.libPaths()} before sending a
 request. A changing optional \code{revision} invalidates cached metadata when
-the package names and attachment order stay the same.}
+the package names and attachment order stay the same. Optional character
+vector \code{unavailable} lists installed packages whose namespace metadata
+cannot be inspected in this interpreter. Their names can still complete.}
 }
 \value{
 A function taking a single JSON string and returning a character

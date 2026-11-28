@@ -26,7 +26,9 @@
 #'   order), or `NULL` to use this R interpreter's own library. The host makes
 #'   compatible package files available on `.libPaths()` before sending a
 #'   request. A changing optional `revision` invalidates cached metadata when
-#'   the package names and attachment order stay the same.
+#'   the package names and attachment order stay the same. Optional character
+#'   vector `unavailable` lists installed packages whose namespace metadata
+#'   cannot be inspected in this interpreter. Their names can still complete.
 #' @return A function taking a single JSON string and returning a character
 #'   vector of unframed JSON replies. Notifications normally return `character(0)`.
 #' @export
@@ -115,6 +117,14 @@ run_embedded <- function(package_context = NULL) {
             if (is.null(ws)) return(Response$new(id, params))
             if (!is.null(ws$package_context)) {
                 pkg <- if (identical(params$data$type, "package")) params$label else params$data$package
+                if (length(pkg) == 1L && pkg %in% ws$package_context$unavailable) {
+                    if (identical(params$data$type, "package")) {
+                        params$documentation <- list(kind = "plaintext", value = sprintf(
+                            "Package `%s` is installed in this session. Its namespace metadata is unavailable.", pkg))
+                        return(Response$new(id, params))
+                    }
+                    return(ResponseErrorMessage$new(id, "RequestCancelled", "Package metadata is unavailable"))
+                }
                 if (length(pkg) == 1L && !pkg %in% c(WORKSPACE, ws$package_context$installed)) {
                     return(ResponseErrorMessage$new(id, "RequestCancelled", "The package is no longer available"))
                 }
@@ -165,8 +175,10 @@ run_embedded <- function(package_context = NULL) {
                     return(Response$new(id, list(isIncomplete = FALSE, items = list())))
                 }
                 if (identical(method, "textDocument/hover") && !is.null(blocked$range)) {
-                    return(Response$new(id, list(contents = sprintf("Package `%s` is not installed.", blocked$name),
-                        range = blocked$range)))
+                    message <- if (blocked$name %in% ws$package_context$unavailable) {
+                        sprintf("Package `%s` is installed in this session. Its namespace metadata is unavailable.", blocked$name)
+                    } else sprintf("Package `%s` is not installed.", blocked$name)
+                    return(Response$new(id, list(contents = message, range = blocked$range)))
                 }
                 return(Response$new(id))
             }
@@ -316,15 +328,21 @@ embedded_package_context <- function(context) {
             any(!nzchar(context$installed)) || any(!nzchar(context$attached))) {
         stop("Expected installed and attached character vectors in the package context")
     }
-    list(installed = unique(unname(context$installed)), attached = intersect(context$attached, context$installed),
-        revision = context$revision)
+    unavailable <- context$unavailable
+    if (is.null(unavailable)) unavailable <- character()
+    if (!is.character(unavailable) || anyNA(unavailable) || any(!nzchar(unavailable))) {
+        stop("Expected unavailable package names as a character vector")
+    }
+    list(installed = unique(unname(context$installed)),
+        attached = intersect(context$attached, setdiff(context$installed, unavailable)),
+        unavailable = intersect(unavailable, context$installed), revision = context$revision)
 }
 
 # The parser identifies the namespace qualifier separately from its member.
 # A private tooling package may exist in this worker even when the user's
 # runtime cannot load it. Keep its package title, symbols and help private.
 embedded_hidden_package <- function(workspace, document, point) {
-    visible <- workspace$package_context$installed
+    visible <- setdiff(workspace$package_context$installed, workspace$package_context$unavailable)
     token <- document$detect_token(point)
     row <- member_navigation_token(document$parse_data, point)
     syntax <- document$parse_data$syntax_data

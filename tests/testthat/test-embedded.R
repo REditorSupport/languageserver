@@ -226,6 +226,29 @@ test_that("a session controls visible packages and the unqualified search path f
     expect_true("jsonlite" %in% labels(0, 14))
 })
 
+test_that("uninspectable installed names complete without exposing the worker's private namespace", {
+    ctx <- list(installed = c("base", "stats", "jsonlite"), attached = c("jsonlite", "base"),
+        unavailable = "jsonlite")
+    e <- embedded_client(package_context = function() ctx)
+    u <- "untitled:private.R"
+    e$open(u, "library(jsonli)\njsonlite::fromJSON('1')\nbase64_en\nstats::median(1)\nlocal_value <- 1")
+    items <- e$ask("completion", u, 0, 14)$result$items
+    item <- Filter(function(x) identical(x$label, "jsonlite"), items)[[1L]]
+    resolved <- e$send("completionItem/resolve", item, "name")$result
+    expect_match(resolved$documentation$value, "metadata is unavailable", fixed = TRUE)
+    labels <- function(line, col) vapply(e$ask("completion", u, line, col)$result$items,
+        "[[", character(1), "label")
+    expect_false("fromJSON" %in% labels(1, 15))
+    expect_false("base64_enc" %in% labels(2, 9))
+    expect_match(e$ask("hover", u, 1, 2)$result$contents, "metadata is unavailable", fixed = TRUE)
+    expect_null(e$ask("hover", u, 1, 12)$result)
+    expect_true("median" %in% labels(3, 12))
+    expect_true(any(vapply(e$ask("documentSymbol", u)$result, function(x) x$name == "local_value", logical(1))))
+    ctx$unavailable <- character()
+    expect_true("fromJSON" %in% labels(1, 15))
+    expect_true("base64_enc" %in% labels(2, 9))
+})
+
 test_that("a mounted data.table supports package-name and empty namespace completions", {
     skip_if(!length(find.package("data.table", quiet = TRUE)), "data.table binary unavailable")
     ctx <- list(installed = c("base", "utils"), attached = "base")

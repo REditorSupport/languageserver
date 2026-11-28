@@ -692,7 +692,8 @@ Workspace <- R6::R6Class("Workspace",
                     }
                     private$scope_namespaces$get(uri)
                 }
-            } else if (!is.null(self$package_context) && !pkgname %in% self$package_context$installed) {
+            } else if (!is.null(self$package_context) && (!pkgname %in% self$package_context$installed ||
+                    pkgname %in% self$package_context$unavailable)) {
                 NULL
             } else if (self$namespaces$has(pkgname)) {
                 self$namespaces$get(pkgname)
@@ -740,7 +741,8 @@ Workspace <- R6::R6Class("Workspace",
                 pkgname <- self$guess_namespace(topic, uri = uri)
             }
             if (!is.null(self$package_context) &&
-                    (is.null(pkgname) || !(pkgname %in% c(WORKSPACE, self$package_context$installed)))) return(NULL)
+                    (is.null(pkgname) || !(pkgname %in% c(WORKSPACE, self$package_context$installed)) ||
+                        pkgname %in% self$package_context$unavailable)) return(NULL)
             # note: the parantheses are neccessary
             hfile <- tryCatch({
                 if (is.null(pkgname)) {
