@@ -1402,13 +1402,17 @@ basic_name_completion_reply <- function(id, workspace, document, point, capabili
 
 #' The response to a textDocument/completion request
 #' @noRd
-completion_reply <- function(id, uri, workspace, document, point, capabilities, embedded = FALSE) {
+completion_reply <- function(id, uri, workspace, document, point, capabilities, embedded = FALSE, extensions = TRUE) {
     context <- if (!embedded) glue_cursor_context(document, point, workspace)
     if (!is.null(context)) return(glue_completion_reply(id, uri, workspace, context, capabilities))
     if (!check_scope(uri, document, point) &&
             (!isTRUE(lsp_settings$get("member_completion")) || is.null(member_cursor(document, point)))) {
         paths <- source_path_completion(document, point, workspace)
         if (!is.null(paths)) return(Response$new(id, result = paths))
+        if (extensions && length(lsp_settings$extension_providers) && check_r_region(document, point)) {
+            site <- extension_analyze_site(workspace, document, point, lsp_settings$extension_providers)
+            if (!is.null(site)) return(Response$new(id, result = extension_completion_result(site)))
+        }
         quoted <- if (isTRUE(lsp_settings$get("member_completion")) && check_r_region(document, point)) {
             member_call_arguments(uri, workspace, document, point, "", document$detect_call(point, signature = TRUE), quoted = TRUE)
         }

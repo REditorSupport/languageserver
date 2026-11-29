@@ -290,6 +290,15 @@ is not synchronized across aliases or the saved receivers for `private` and
 completion on `alias$data$` may still use the earlier `data` value. The same
 can occur when a private or superclass method returns `self$data`.
 
+## Experimental analysis extensions
+
+An installed R package can supply names and declaration locations inside quoted
+arguments. The server uses these facts for completion and Go to Definition.
+The example Polars package follows column names through constructors, filters,
+projections and aliases in an unsaved script. Extensions are optional.
+
+[Install the example and write an extension](inst/analysis-extensions.md)
+
 ## S3 method information
 
 Argument completion, hover and signature help select an ordinary S3 method when
@@ -409,6 +418,7 @@ settings | default | description
 `r.lsp.completion_label_details` | `false` | show inline function signatures and value/type tips for members and ordinary symbols when supported by the editor; selected-item details remain available
 `r.lsp.max_completions` | 200 | maximum number of completion items
 `r.lsp.s3_dispatch` | `true` | use static S3 dispatch for argument completion, hover and signature help, independently of member completion
+`r.lsp.extensions` | `[]` | ordered list of installed analysis extension packages enabled for this server
 `r.lsp.member_completion` | `true` | use static analysis for `$` member and S4 `@` slot completion, named arguments, signature help, hover and go-to-definition when a source location is available
 `r.lsp.lint_cache` | `false` | toggle caching of lint results
 `r.lsp.parse_delay` | `0.15` | seconds to debounce parsing after an edit
