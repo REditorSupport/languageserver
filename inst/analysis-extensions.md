@@ -90,6 +90,19 @@ Extension callbacks run synchronously on a cache miss. They must use source fact
 
 Parsed documents and callbacks stay in their respective processes. The parser workers need no extension registration. A document-local, bounded cache shares facts between completion and navigation. It is keyed by the accepted document and extension context. The prototype keeps up to 64 sites or 1 MiB of serialized facts per document, visits at most 128 inference nodes per request, and accepts up to 4,096 names per schema. The cursor prefix is computed from the current buffer. For an unfinished string at the end of an R buffer, it can recover a prefix of up to 128 lines and 16 KiB. Run the [request benchmark](benchmarks/analysis-extensions.R) for baseline, disabled and enabled hosts. It verifies returned values and reports warm and uncached inference separately.
 
+### Local measurements
+
+The [benchmark](benchmarks/analysis-extensions.R) exercised the completion request handler on macOS arm64 with R 4.6.1 and 500 preceding ordinary assignments. Each cell gives the range of batch medians from two runs in opposite configuration order. Baseline used upstream `beef692`. Request timings start with an accepted parse and exclude stdio transport. A cold request recomputes the schema.
+
+| Workload | Upstream | Prototype disabled | Polars enabled |
+| --- | ---: | ---: | ---: |
+| Ordinary identifier completion | 0.95–1.20 ms | 1.10–1.20 ms | 0.95–1.45 ms |
+| Unrelated string argument | 0.64–0.76 ms | 0.77–0.80 ms | 0.65–0.75 ms |
+| Polars query, uncached / cached | | | 0.65–0.80 / 0.15–0.18 ms |
+| 100 columns through eight filters, uncached / cached | | | 4.50–5.00 / 0.34–0.36 ms |
+
+Loading the installed Polars extension took 2–3 ms in fresh processes. With 128 additional synthetic extensions registered for different selectors, the cached query took 0.17–0.22 ms and invoked none of their callbacks. Ordinary completion timings varied between runs.
+
 ## Scope of the prototype
 
 Version 1 covers quoted reference sites and one document's source bindings. It deliberately leaves class declarations, implicit method scopes, embedded languages, reference enumeration and Rename for separately tested capabilities. Before stabilizing a general class API, exercise a class or module extension, including interactions such as inherited S7 properties on S4 objects. The cursor helper and an end-to-end client test provide separate checks for extension semantics and editor behavior.

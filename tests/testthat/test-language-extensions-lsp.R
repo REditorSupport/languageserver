@@ -66,10 +66,11 @@ test_that("a configured extension serves quoted completions and definitions over
     notify(client, "textDocument/didChange", list(textDocument = list(uri = uri, version = 2L),
             contentChanges = list(list(text = paste(lines, collapse = "\n")))))
     expect_identical(labels(request("completion", 7L, '""', 1L, trigger = '"')), "region")
-    lines <- c(lines, 'q$filter(polars::pl$col("reg')
+    # Replace the source() example; the script it would load could rebind q.
+    lines[[9L]] <- 'q$filter(polars::pl$col("reg'
     notify(client, "textDocument/didChange", list(textDocument = list(uri = uri, version = 3L),
             contentChanges = list(list(text = paste(lines, collapse = "\n")))))
-    expect_identical(labels(request("completion", 10L, '"reg', 4L)), "region")
+    expect_identical(labels(request("completion", 9L, '"reg', 4L)), "region")
     configure(list())
     expect_length(labels(request("completion", 7L, '""', 1L, trigger = '"')), 0L)
     expect_false(file.exists(marker))
