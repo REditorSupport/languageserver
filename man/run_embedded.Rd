@@ -20,9 +20,15 @@ forwards each returned string to its language client. On disposal, send
 \details{
 The server uses the editor's text (including unsaved incremental changes)
 and the R packages available in the runtime. Definitions, references and
-rename consult open documents in the same workspace folder. Changes are
+rename consult open documents in the same workspace folder. Changes of
+workspace folders regroup unsaved buffers. Project-wide renames require a
+client that confirms annotated edits, except for lexical body locals and
+standalone workspaces containing only untitled buffers. Changes are
 applied immediately and parsed on demand before servicing a request. User
 scripts are never sourced. Pull diagnostics report R syntax errors and, when lintr is installed,
 its infix-spacing rule. They respect the diagnostics setting and do not load
-project lint configuration. Formatting is advertised when styler is installed.
+project lint configuration. A diagnostics backend other than lintr receives
+syntax diagnostics. Full-document formatting uses styler when installed.
+Native formatter/backend selection and other workspace configuration keys
+are not synchronized.
 }

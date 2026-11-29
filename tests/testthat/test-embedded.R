@@ -1,4 +1,4 @@
-embedded_client <- function(folders = NULL, diagnostic_refresh = FALSE) {
+embedded_client <- function(folders = NULL, diagnostic_refresh = FALSE, client = list()) {
     receive <- run_embedded()
     send <- function(method, params = list(), id = NULL) {
         packet <- list(jsonrpc = "2.0", method = method, params = params)
@@ -6,9 +6,10 @@ embedded_client <- function(folders = NULL, diagnostic_refresh = FALSE) {
         result <- receive(as.character(jsonlite::toJSON(packet, auto_unbox = TRUE, null = "null")))
         if (length(result)) jsonlite::fromJSON(result[[1L]], simplifyVector = FALSE)
     }
-    init <- send("initialize", list(workspaceFolders = folders, capabilities = list(
-        workspace = list(diagnostics = list(refreshSupport = diagnostic_refresh)),
-        textDocument = list(documentSymbol = list(hierarchicalDocumentSymbolSupport = TRUE)))), 1L)
+    base_capabilities <- list(workspace = list(diagnostics = list(refreshSupport = diagnostic_refresh)),
+        textDocument = list(documentSymbol = list(hierarchicalDocumentSymbolSupport = TRUE)))
+    init <- send("initialize", list(workspaceFolders = folders,
+        capabilities = utils::modifyList(base_capabilities, client)), 1L)
     list(send = send, capabilities = init$result$capabilities,
         open = function(uri, text, version = 1L, language = "r") {
             send("textDocument/didOpen", list(textDocument = list(
@@ -46,8 +47,7 @@ test_that("embedded requests use current open editor text and retain original UR
     expect_true(length(e$ask("semanticTokens/full", b)$result$data) > 0L)
     refs <- e$ask("references", b, 0, 2, context = list(includeDeclaration = TRUE))$result
     expect_setequal(vapply(refs, "[[", character(1), "uri"), c(a, b))
-    edits <- e$ask("rename", b, 0, 2, newName = "twice")$result
-    expect_setequal(names(edits$changes), c(a, b))
+    expect_match(e$ask("rename", b, 0, 2, newName = "twice")$error$message, "closed files")
     e$close(a)
     expect_null(e$ask("definition", b, 0, 3)$result)
 })
@@ -207,4 +207,80 @@ test_that("pull diagnostics refresh after effective configuration changes", {
     expect_null(configure(supported, diagnostics = FALSE))
     other <- embedded_client()
     expect_null(configure(other, diagnostics_backend = "jarl"))
+})
+
+test_that("embedded definition never probes disk for a string literal", {
+    entry <- withr::local_tempfile()
+    writeLines("exists on disk", entry)
+    e <- embedded_client()
+    u <- "untitled:strings"
+    e$open(u, paste0('source("', entry, '")'))
+    local_mocked_bindings(with_wd = function(...) stop("must not visit the filesystem"))
+    reply <- e$ask("definition", u, 0L, 9L)
+    expect_null(reply$error)
+    expect_null(reply$result)
+})
+
+test_that("embedded rename distinguishes lexical locals, project bindings and unsaved scratch", {
+    owner <- "file:///project/owner.R"
+    caller <- "file:///project/caller.R"
+    folder <- list(list(uri = "file:///project", name = "project"))
+    populate <- function(e, a = owner, b = caller) {
+        e$open(a, "double_it <- function(arg) { local_value <- arg * 2; local_value }", version = 7L)
+        e$open(b, "double_it(arg = 21)", version = 3L)
+    }
+    simple <- embedded_client(folder)
+    populate(simple)
+    expect_identical(simple$capabilities$renameProvider, TRUE)
+    expect_identical(simple$ask("prepareRename", caller, 0L, 2L)$error$code, -32803L)
+    expect_match(simple$ask("rename", caller, 0L, 2L, newName = "twice")$error$message, "closed files")
+    expect_match(simple$ask("rename", owner, 0L, 23L, newName = "new_arg")$error$message, "closed files")
+    local <- simple$ask("rename", owner, 0L, 34L, newName = "local_result")
+    expect_null(local$error)
+    expect_length(local$result$changes[[owner]], 2L)
+
+    capable <- embedded_client(folder, client = list(
+        workspace = list(workspaceEdit = list(documentChanges = TRUE,
+            changeAnnotationSupport = list(groupsOnLabel = TRUE))),
+        textDocument = list(rename = list(prepareSupport = TRUE, honorsChangeAnnotations = TRUE))))
+    populate(capable)
+    expect_true(capable$capabilities$renameProvider$prepareProvider)
+    expect_false(is.null(capable$ask("prepareRename", caller, 0L, 2L)$result))
+    edit <- capable$ask("rename", caller, 0L, 2L, newName = "twice")$result
+    expect_null(edit$changes)
+    expect_true(edit$changeAnnotations$openDocuments$needsConfirmation)
+    expect_match(edit$changeAnnotations$openDocuments$label, "open documents only")
+    groups <- edit$documentChanges
+    expect_setequal(vapply(groups, function(x) x$textDocument$uri, ""), c(owner, caller))
+    expect_setequal(vapply(groups, function(x) x$textDocument$version, integer(1)), c(7L, 3L))
+    expect_true(all(vapply(groups, function(x) all(vapply(x$edits, function(y) identical(y$annotationId, "openDocuments"), logical(1))), logical(1))))
+
+    scratch <- embedded_client()
+    populate(scratch, "untitled:owner", "untitled:caller")
+    edits <- scratch$ask("rename", "untitled:caller", 0L, 2L, newName = "twice")$result
+    expect_setequal(names(edits$changes), c("untitled:owner", "untitled:caller"))
+})
+
+test_that("workspace-folder changes move unsaved buffers and discard obsolete scopes", {
+    folder <- function(uri) list(uri = uri, name = uri)
+    outer <- "vscode-vfs://example/repo"
+    inner <- paste0(outer, "/sub")
+    a <- paste0(outer, "/a.R")
+    b <- paste0(inner, "/b.R")
+    e <- embedded_client(list(folder(outer)), client = list(workspace = list(workspaceFolders = TRUE)))
+    expect_true(e$capabilities$workspace$workspaceFolders$changeNotifications)
+    e$open(a, "outer <- function(x) x")
+    e$open(b, "outer(3)", version = 1L)
+    e$change(b, 2L, list(list(text = "local_value <- 1\nouter(3)")))
+    lookup <- function() e$ask("definition", b, 1L, 2L)$result$uri
+    expect_identical(lookup(), a)
+    change <- function(added, removed) e$send("workspace/didChangeWorkspaceFolders",
+        list(event = list(added = added, removed = removed)))
+    change(list(folder(inner)), list())
+    expect_null(lookup())
+    expect_identical(e$ask("documentSymbol", b)$result[[1L]]$name, "local_value")
+    e$change(b, 1L, list(list(text = "stale <- 0")))
+    change(list(), list(folder(inner)))
+    expect_identical(lookup(), a)
+    expect_identical(e$ask("documentSymbol", b)$result[[1L]]$name, "local_value")
 })

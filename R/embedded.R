@@ -8,11 +8,17 @@
 #'
 #' The server uses the editor's text (including unsaved incremental changes)
 #' and the R packages available in the runtime. Definitions, references and
-#' rename consult open documents in the same workspace folder. Changes are
+#' rename consult open documents in the same workspace folder. Changes of
+#' workspace folders regroup unsaved buffers. Project-wide renames require a
+#' client that confirms annotated edits, except for lexical body locals and
+#' standalone workspaces containing only untitled buffers. Changes are
 #' applied immediately and parsed on demand before servicing a request. User
 #' scripts are never sourced. Pull diagnostics report R syntax errors and, when lintr is installed,
 #' its infix-spacing rule. They respect the diagnostics setting and do not load
-#' project lint configuration. Formatting is advertised when styler is installed.
+#' project lint configuration. A diagnostics backend other than lintr receives
+#' syntax diagnostics. Full-document formatting uses styler when installed.
+#' Native formatter/backend selection and other workspace configuration keys
+#' are not synchronized.
 #'
 #' @return A function taking a single JSON string and returning a character
 #'   vector of unframed JSON replies. Notifications normally return `character(0)`.
@@ -36,13 +42,30 @@ run_embedded <- function() {
         "syntax"
     }
 
-    workspace_for <- function(uri) {
-        folder <- folders[startsWith(uri, folders)]
+    workspace_for <- function(uri, roots = folders, pool = workspaces) {
+        folder <- roots[startsWith(uri, roots)]
         key <- if (length(folder)) folder[[1L]] else "<default>"
-        if (is.null(workspaces[[key]])) {
-            workspaces[[key]] <- Workspace$new(NULL, open_documents_only = TRUE)
+        if (is.null(pool[[key]])) pool[[key]] <- Workspace$new(NULL, open_documents_only = TRUE)
+        pool[[key]]
+    }
+
+    update_folders <- function(roots) {
+        roots <- unique(as.character(roots))
+        roots <- roots[nzchar(roots)]
+        if (length(roots)) roots <- ifelse(endsWith(roots, "/"), roots, paste0(roots, "/"))
+        roots <- roots[order(nchar(roots), decreasing = TRUE)]
+        if (identical(roots, folders)) return()
+        # Build the new scopes before swapping them. Preserve every unsaved
+        # buffer and version, but discard parse caches for the old topology.
+        next_pool <- new.env(hash = TRUE, parent = emptyenv())
+        for (ws in as.list(workspaces)) for (doc in ws$documents$values()) {
+            target <- workspace_for(doc$uri, roots, next_pool)
+            fresh <- Document$new(doc$uri, doc$language, doc$version, doc$content)
+            fresh$did_open()
+            target$documents$set(doc$uri, fresh)
         }
-        workspaces[[key]]
+        folders <<- roots
+        workspaces <<- next_pool
     }
 
     provide <- function(method, id, params, uri) {
@@ -72,8 +95,10 @@ run_embedded <- function() {
             "textDocument/definition" = function() embedded_definition(id, uri, ws, doc, point, generated),
             "textDocument/references" = function() references_reply(id, uri, ws, doc, point,
                 include_declaration = !isFALSE(params$context$includeDeclaration)),
-            "textDocument/rename" = function() rename_reply(id, uri, ws, doc, point, params$newName),
-            "textDocument/prepareRename" = function() prepare_rename_reply(id, uri, ws, doc, point),
+            "textDocument/rename" = function() embedded_rename(id, uri, ws, doc, point,
+                params, capabilities, folders, prepare = FALSE),
+            "textDocument/prepareRename" = function() embedded_rename(id, uri, ws, doc, point,
+                params, capabilities, folders, prepare = TRUE),
             "textDocument/documentHighlight" = function() document_highlight_reply(id, uri, ws, doc, point),
             "textDocument/documentSymbol" = function() document_symbol_reply(id, uri, ws, doc,
                 capabilities$textDocument$documentSymbol),
@@ -108,8 +133,7 @@ run_embedded <- function() {
         if (identical(method, "initialize") && request && state == "new") {
             roots <- vapply(params$workspaceFolders, "[[", character(1), "uri")
             if (!length(roots)) roots <- params$rootUri
-            roots <- sub("/+$", "", roots[nzchar(roots)])
-            if (length(roots)) folders <<- paste0(roots[order(nchar(roots), decreasing = TRUE)], "/")
+            update_folders(roots)
             capabilities <<- params$capabilities
             formatting <<- requireNamespace("styler", quietly = TRUE)
             state <<- "ready"
@@ -118,13 +142,17 @@ run_embedded <- function() {
                 "definitionProvider", "referencesProvider", "renameProvider",
                 "documentSymbolProvider", "documentHighlightProvider", "foldingRangeProvider",
                 "semanticTokensProvider")]
+            if (isTRUE(capabilities$textDocument$rename$prepareSupport)) features$renameProvider <- RenameOptions
+            if (isTRUE(capabilities$workspace$workspaceFolders)) {
+                features$workspace <- list(workspaceFolders = ServerCapabilities$workspace$workspaceFolders)
+            }
             features$semanticTokensProvider$full <- TRUE
             features$semanticTokensProvider$range <- FALSE
             features$diagnosticProvider <- list(interFileDependencies = FALSE, workspaceDiagnostics = FALSE)
             features$documentFormattingProvider <- formatting
             if (is.list(capabilities$workspace$textDocumentContent)) {
                 generated <<- TextDocumentContent$new()
-                features$workspace <- list(textDocumentContent = list(schemes = list(generated$scheme)))
+                features$workspace$textDocumentContent <- list(schemes = list(generated$scheme))
             }
             return(Response$new(id, list(capabilities = features)))
         }
@@ -142,6 +170,12 @@ run_embedded <- function() {
 
         uri <- params$textDocument$uri
         if (!request) {
+            if (identical(method, "workspace/didChangeWorkspaceFolders")) {
+                uris <- function(items) vapply(items, "[[", character(1), "uri")
+                removed <- uris(params$event$removed)
+                if (length(removed)) removed <- ifelse(endsWith(removed, "/"), removed, paste0(removed, "/"))
+                update_folders(c(setdiff(folders, removed), uris(params$event$added)))
+            }
             if (identical(method, "workspace/didChangeConfiguration")) {
                 previous <- diagnostic_mode()
                 settings <- params$settings
@@ -178,6 +212,57 @@ run_embedded <- function() {
         })
         if (is.null(reply)) character() else as.character(reply$to_json())
     }
+}
+
+# Locals declared in a function body are scoped to its document. Formals
+# can also be named by callers in closed files, even though their key is local.
+embedded_local_rename <- function(workspace, document, point) {
+    parsed <- document$parse_data
+    row <- member_navigation_token(parsed, point)
+    if (!row || !parsed$syntax_data$token[[row]] %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL") ||
+            !is.null(data_mask_site(parsed, point)) ||
+            !is.null(member_navigation_at(workspace, document, point)) ||
+            !is.null(s4_reference_target(workspace, document, point, include_binding = TRUE))) return(FALSE)
+    token <- document$detect_token(point)
+    if (!identical(token$accessor, "") || !nzchar(token$token)) return(FALSE)
+    index <- parsed$reference_index
+    key <- reference_key_at(index, token$range$start, token$token)
+    if (is.null(key) || !startsWith(key, "local:")) return(FALSE)
+    definitions <- reference_indices(index, token$token, key)
+    definitions <- definitions[index$is_definition[definitions]]
+    if (!length(definitions)) return(FALSE)
+    declarations <- vapply(definitions, function(i) navigation_token(parsed,
+        index$line[[i]] + 1L, index$code_point_col[[i]] + 1L), integer(1L))
+    all(declarations > 0L) && all(parsed$syntax_data$token[declarations] == "SYMBOL")
+}
+
+embedded_rename <- function(id, uri, workspace, document, point, params, capabilities, folders, prepare) {
+    reply <- if (prepare) prepare_rename_reply(id, uri, workspace, document, point)
+        else rename_reply(id, uri, workspace, document, point, params$newName)
+    if (!is.null(reply$error) || is.null(reply$result)) return(reply)
+    scratch <- !length(folders) && all(startsWith(as.character(workspace$documents$keys()), "untitled:"))
+    if (scratch || (embedded_local_rename(workspace, document, point) &&
+            (prepare || identical(names(reply$result$changes), uri)))) return(reply)
+    edit <- capabilities$workspace$workspaceEdit
+    if (!isTRUE(edit$documentChanges) || !is.list(edit$changeAnnotationSupport) ||
+            !isTRUE(capabilities$textDocument$rename$honorsChangeAnnotations)) {
+        return(ResponseErrorMessage$new(id, "RequestFailed",
+            "Rename could miss references in closed files. Use a workspace-indexed language server for this symbol."))
+    }
+    if (prepare) return(reply)
+    changes <- reply$result$changes
+    if (!length(changes)) return(reply)
+    documents <- lapply(names(changes), function(target) {
+        target_document <- workspace$documents$get(target)
+        edits <- lapply(changes[[target]], function(e) {
+            e$annotationId <- "openDocuments"
+            e
+        })
+        list(textDocument = list(uri = target, version = target_document$version), edits = edits)
+    })
+    Response$new(id, list(documentChanges = documents, changeAnnotations = list(
+        openDocuments = list(label = "Rename in open documents only", needsConfirmation = TRUE,
+            description = "Closed files have not been searched and their references will not be updated."))))
 }
 
 embedded_text_sync <- function(workspace, method, uri, params) {
@@ -224,7 +309,7 @@ embedded_parse_open <- function(workspace) {
 # private filesystem is invisible to the editor. Expose only open buffers and
 # generated documents which the client negotiated and can actually retrieve.
 embedded_definition <- function(id, uri, workspace, document, point, generated) {
-    reply <- definition_reply(id, uri, workspace, document, point, rootPath = "",
+    reply <- definition_reply(id, uri, workspace, document, point, rootPath = NULL,
         text_document_content = generated)
     target <- reply$result
     if (is.null(target)) return(reply)
