@@ -1,5 +1,8 @@
 # languageserver (development)
 
+- Fix a native symbol collision that broke `collections` stack operations
+  when languageserver was loaded first in webR (#902).
+
 - Member completion uses explicit roxygen `@param`, `@return`, and `@returns`
   class hints, including for arguments inside a function and its result at
   a call site. Configure this with `r.lsp.roxygen_type_hints`. For example,
