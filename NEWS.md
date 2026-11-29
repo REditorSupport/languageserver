@@ -1,5 +1,8 @@
 # languageserver (development)
 
+- Fix a native symbol collision that broke `collections` stack operations
+  when languageserver was loaded first in webR (#902).
+
 - Member providers and S3 dispatch now read types from roxygen `@param` and
   `@return` descriptions. In this example, `box$` inside the function and
   `copy_box(Box$new())$` at the call site both offer `value`. A function that
