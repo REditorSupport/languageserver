@@ -56,6 +56,24 @@ test_that("union parameter and return types only select an agreed S3 method", {
     }
 })
 
+test_that("numeric hints require a shared integer and double dispatch target", {
+    generic <- c('draw <- function(x, ...) UseMethod("draw")', "draw.numeric <- function(x, ...) x")
+    split <- c(generic, "draw.integer <- function(x, digits = 1L, ...) x", "draw.double <- function(x, ...) x")
+    param <- c("#' @param x (`numeric`)", "use <- function(x) draw(x, @@)")
+    result <- c("#' @return (`base::numeric | integer`)", "read <- function() opaque()", "draw(read(), @@)")
+    for (code in list(param, result)) {
+        agreed <- roxygen_s3_call(c(generic, code))
+        expect_identical(agreed$method$name, "draw.numeric")
+        expect_match(agreed$description, "`integer` or `double`", fixed = TRUE)
+        expect_null(roxygen_s3_call(c(split, code)))
+    }
+    wrapper <- c("#' @param x (`numeric`)", "pass <- function(x) x")
+    expect_identical(roxygen_s3_call(c(split, wrapper, "draw(pass(1L), @@)"))$method$name, "draw.integer")
+    expect_identical(roxygen_s3_call(c(split, wrapper, "draw(pass(1.5), @@)"))$method$name, "draw.double")
+    local <- c('numeric <- R6::R6Class("Measure")', "draw.Measure <- function(x, ...) x")
+    expect_identical(roxygen_s3_call(c(split, local, param))$method$name, "draw.Measure")
+})
+
 test_that("documented S3 dispatch observes known ancestry and proven return alternatives", {
     generic <- 'g <- function(x, ...) UseMethod("g")'
     fallback <- c(generic, "g.default <- function(x, fallback = TRUE) x")

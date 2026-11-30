@@ -140,18 +140,17 @@ s3_type_hint <- function(types, context, at = context$at, scope = NULL, source =
         referenced = member_type_dependencies(types))
     budget <- member_request_budget()
     bindings <- list(.__member_position__ = at)
-    paths <- lapply(types, function(type) {
+    values <- lapply(types, function(type) {
         local <- if (is.environment(scope) && !grepl("::", type, fixed = TRUE)) get0(type, scope, inherits = TRUE)
         if (!is.null(local)) {
             generator <- member_local_value(local$hint_generator, index, budget)
             if (!identical(generator$r6_role, "generator")) return(NULL)
-            return(member_hint_dispatch_classes(generator$fields$new$result_shape, index))
+            return(generator$fields$new$result_shape)
         }
-        value <- member_hinted_value(type, index, bindings, budget)
-        member_hint_dispatch_classes(value, index)
+        member_hinted_value(type, index, bindings, budget)
     })
     if (isTRUE(budget$exhausted)) context$exhausted <- TRUE
-    paths <- unique(unname(paths))
+    paths <- unique(unname(lapply(member_hint_options(values), member_hint_dispatch_classes, index = index)))
     if (!length(paths) || any(!lengths(paths))) return(s3_unknown("unknown_type_hint"))
     if (length(paths) == 1L) return(s3_value(paths[[1L]]))
     value <- s3_unknown("union_type_hint")
