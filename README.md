@@ -320,6 +320,10 @@ help and Go to Definition require an unambiguous target. S3 dispatch selects a
 method when all alternatives agree. Go to Type Definition can open each source
 class in the union.
 
+The built-in `numeric` hint covers both integer and double values. Use
+`integer` or `double` when the storage type is known. A concrete argument
+such as `1L` still selects the integer method when one exists.
+
 Parameter hints use the resolved signature of member calls. For example, if
 `draw` is declared as `function(width, height)`, `canvas$draw(40, 20)` can
 show `width =` and `height =` inline. R6 active bindings, S4 slots and S7

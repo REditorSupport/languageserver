@@ -1,6 +1,16 @@
 member_builtin_hint_types <- c("NULL", "logical", "integer", "numeric", "double", "complex", "character",
     "raw", "list", "pairlist", "environment", "function", "expression")
 
+# A single spelling can denote a union after class lookup. Flatten these
+# alongside the other alternatives and keep the same inference bound.
+member_hint_options <- function(values) {
+    unions <- vapply(values, function(value) identical(value$reason, "type_hint_union"), logical(1L))
+    if (!any(unions)) return(values)
+    parts <- Map(function(value, union) if (union) value$possible_returns else list(value), values, unions)
+    flat <- unique(do.call(c, parts))
+    if (length(flat) <= max_type_hint_alternatives) flat
+}
+
 # Only class names that can come from an imported package need its model.
 member_type_hint_packages <- function(parsed) {
     data <- parsed$member_data
@@ -70,7 +80,10 @@ member_hinted_value <- function(types, index, bindings, budget) {
         if (!is.null(generator$s7_generator)) return(member_s7_shape(generator$s7_generator, generator$closure))
         class <- generator$s4_generator
         owner <- if (!project) package
-        if (is.null(class) && (!project || length(index$document_s4[[name]])) &&
+        # methods publishes S4 descriptors for the sealed storage classes.
+        # Their formal S4 ancestry is not the S3 path of an ordinary vector.
+        storage <- (is.null(package) || identical(package, "base")) && name %in% c("numeric", "integer", "double")
+        if (is.null(class) && !storage && (!project || length(index$document_s4[[name]])) &&
                 !is.null(member_s4_descriptor(name, index, bindings, owner, budget))) {
             class <- list(name = name, package = owner)
         }
@@ -93,7 +106,9 @@ member_hinted_value <- function(types, index, bindings, budget) {
         if (length(matches) == 1L) return(member_value(type = name, member_package = matches[[1L]]))
         if (length(matches) > 1L) return(member_value(reason = "ambiguous_type_hint"))
         if ((is.null(package) || identical(package, "base")) && name %in% member_builtin_hint_types) {
-            return(member_value(type = if (name == "numeric") "double" else name))
+            if (name == "numeric") return(member_value(reason = "type_hint_union",
+                    possible_returns = list(member_value(type = "integer"), member_value(type = "double"))))
+            return(member_value(type = name))
         }
         # User-defined S3 classes need no declaration. Keep the nominal class
         # for dispatch even when no member table or inheritance is available.
@@ -102,7 +117,8 @@ member_hinted_value <- function(types, index, bindings, budget) {
         member_value(type = name, classes = path, member_package = package)
     }
     if (length(types) == 1L) return(resolve(types[[1L]]))
-    values <- lapply(types, resolve)
+    values <- member_hint_options(lapply(types, resolve))
+    if (!length(values)) return(member_value(reason = "type_union_limit"))
     member_value(reason = "type_hint_union", possible_returns = values)
 }
 
