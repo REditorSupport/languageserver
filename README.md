@@ -22,7 +22,7 @@ For the default diagnostics and formatting tools, also install `lintr` and `styl
 
 ## Language Clients
 
-Open an R file in VS Code, Neovim, Emacs, or another LSP client. For an offline walkthrough, open `vignette("quick-start", package = "languageserver")` in R. The setup guide shows how to connect the editor and check the connection by jumping to a local function. [Set up your editor](https://reditorsupport.github.io/languageserver/articles/editors.html)
+Open an R file in VS Code, Neovim, Emacs, or another LSP client. The setup guide shows how to connect the editor and check the connection by jumping to a local function. [Set up your editor](https://reditorsupport.github.io/languageserver/articles/editors.html)
 
 ## Services Implemented
 
@@ -53,7 +53,7 @@ Inspect the generated body of an installed function when its original source fil
 
 ## Settings
 
-Configure the server through the editor or the R profile that its R process reads. Open `help("languageserver-settings", package = "languageserver")` in R for the defaults and examples that ship with your installed version. [Server settings](https://reditorsupport.github.io/languageserver/reference/languageserver-settings.html) · [Server launch options](https://reditorsupport.github.io/languageserver/reference/run.html)
+Configure the server through the editor or the R profile that its R process reads. For CRAN 0.3.22, consult the online settings reference. Builds that include these guides also provide the reference through `help("languageserver-settings", package = "languageserver")` and the walkthrough through `vignette("quick-start", package = "languageserver")` in R. [Server settings](https://reditorsupport.github.io/languageserver/reference/languageserver-settings.html) · [Server launch options](https://reditorsupport.github.io/languageserver/reference/run.html)
 
 ## FAQ
 

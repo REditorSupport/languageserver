@@ -33,4 +33,4 @@ center(</code></pre>
 | Work in R Markdown and Quarto | [Complete a name inside an executable R chunk](articles/literate.html) in a document that mixes code and prose. |
 | Configure the server | [Look up a setting](reference/languageserver-settings.html) or [supply a custom formatting style or backend](reference/languageserver-backends.html). |
 
-For help matching your installed package, open `?languageserver::run` or `help("languageserver-settings", package = "languageserver")` in R. The walkthrough is also available as `vignette("quick-start", package = "languageserver")`.
+For the launch options in your installed version, open `?languageserver::run` in R. CRAN 0.3.22 predates these guides, so use the links above for its walkthrough and settings. Package builds that include the guides also provide `vignette("quick-start", package = "languageserver")` and `help("languageserver-settings", package = "languageserver")` offline.
