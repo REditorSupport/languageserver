@@ -157,8 +157,7 @@ s3_type_hint <- function(types, context, at = context$at, scope = NULL, source =
     bindings <- list(.__member_position__ = at)
     values <- if (!is.null(inherited)) {
         budget$hint_wait <- context$hint_wait
-        value <- member_inherited_hint_value(inherited, context$workspace, budget, index = index)
-        if (length(types) == 1L) list(value) else value$possible_returns
+        list(member_inherited_hint_value(inherited, context$workspace, budget, index = index))
     } else {
         lapply(types, function(type) {
             local <- if (is.environment(scope) && !grepl("::", type, fixed = TRUE)) get0(type, scope, inherits = TRUE)
@@ -171,7 +170,7 @@ s3_type_hint <- function(types, context, at = context$at, scope = NULL, source =
         })
     }
     if (isTRUE(budget$exhausted)) context$exhausted <- TRUE
-    paths <- unique(unname(lapply(values, member_hint_dispatch_classes, index = index)))
+    paths <- unique(unname(lapply(member_hint_options(values), member_hint_dispatch_classes, index = index)))
     if (!length(paths) || any(!lengths(paths))) return(s3_unknown("unknown_type_hint"))
     if (length(paths) == 1L) return(s3_value(paths[[1L]]))
     value <- s3_unknown("union_type_hint")

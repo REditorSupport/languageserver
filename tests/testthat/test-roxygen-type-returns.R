@@ -19,6 +19,21 @@ test_that("documented argument types propagate through wrappers and dependent de
         "argument_matching")
 })
 
+test_that("member inference expands numeric hints alongside other declared alternatives", {
+    types <- function(declaration) {
+        definitions <- c(paste0("#' @returns (`", declaration, "`)"), "read <- function() opaque()")
+        roxygen_call_receiver(definitions, "read()")
+    }
+    value <- types("numeric | integer | pkg::numeric")
+    expect_identical(vapply(value$possible_returns, `[[`, "", "type"), c("integer", "double", "numeric"))
+    expect_identical(value$possible_returns[[3L]]$member_package, "pkg")
+    expect_identical(types(paste(c("numeric", paste0("T", 1:31)), collapse = " | "))$reason, "type_union_limit")
+
+    wrapper <- c("#' @param x (`numeric`)", "pass <- function(x) x")
+    expect_identical(roxygen_call_receiver(wrapper, "pass(numeric(2L))")$type, "double")
+    expect_identical(roxygen_call_receiver(wrapper, "pass(1L)")$type, "integer")
+})
+
 test_that("proven results and unused formals do not resolve annotations", {
     aliases <- c('G0 <- R6::R6Class("Deep", public = list(field = 1))', sprintf("G%d <- G%d", 1:145, 0:144))
     definitions <- c(aliases, "#' @param x (`G145`) Input.", "#' @return (`G145`) Output.",
