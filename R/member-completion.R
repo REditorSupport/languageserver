@@ -384,8 +384,11 @@ member_merge_imports <- function(imports, recovered) {
 }
 
 member_document_index <- function(content, parsed = NULL, syntax = NULL, incomplete_lines = NULL,
-    defer_small_scopes = FALSE, value_source = NULL, verified = NULL, recovered_imports = NULL,
-    wrapper_syntax = syntax_parse_data(syntax)) {
+    defer_small_scopes = FALSE, value_source = NULL, verified = NULL,
+    type_hints = member_roxygen_type_index(content, if (is.null(syntax)) utils::getParseData(parsed) else syntax),
+    recovered_imports = NULL, wrapper_syntax = syntax_parse_data(syntax)) {
+    parsed <- member_attach_type_hints(parsed, type_hints)
+    verified <- member_attach_type_hints(verified, type_hints)
     complete <- !is.null(parsed) && is.null(incomplete_lines)
     recovery_start <- 1L
     if (!complete && !is.null(parsed)) {
@@ -437,7 +440,7 @@ member_document_index <- function(content, parsed = NULL, syntax = NULL, incompl
                 parsed <- restore_tabbed_parse(parsed, utils::getParseData(parsed), text,
                     value_source[rows])$expr
             }
-            append(parsed, start - 1L)
+            append(member_attach_type_hints(parsed, type_hints, start - 1L), start - 1L)
         }
         while (end <= length(content)) {
             if (end == start && end > batch_end) {
@@ -497,11 +500,14 @@ member_document_index <- function(content, parsed = NULL, syntax = NULL, incompl
     imports <- list()
     sources <- list()
     effects <- list()
+    type_names <- unique(unlist(type_hints, use.names = FALSE))
+    qualified <- type_names[grepl("::", type_names, fixed = TRUE)]
+    hint_packages <- sub("::.*", "", qualified)
     packages <- recovered_packages
     class_scope <- FALSE
     accessor_registrations <- FALSE
     refclasses <- initializers <- list()
-    symbol_scope <- FALSE
+    symbol_scope <- length(type_hints) > 0L
     parts <- if (complete) member_function_parts(if (is.null(syntax)) utils::getParseData(parsed) else syntax) else NULL
     # Small scopes in recovered literate documents can be built when visited.
     # Bound foreground work by both source bytes and AST size, including dense
@@ -607,9 +613,12 @@ member_document_index <- function(content, parsed = NULL, syntax = NULL, incompl
     imports <- member_merge_imports(imports, recovered_imports)
     list(items = items, has_blocks = has_blocks, bindings = member_index_bindings(items), imports = imports, sources = sources, effects = effects, s4 = s4, refclasses = refclasses, initializers = initializers,
         recovered_imports = recovered_imports,
+        has_type_hints = length(type_hints) > 0L, type_hints = type_hints,
         content_key = digest::digest(fingerprint_source, algo = "xxhash64"),
         source_bytes = source_bytes, deferred_parts = if (defer_small_scopes) parts,
-        packages = packages, class_scope = class_scope, symbol_scope = symbol_scope, accessor_registrations = accessor_registrations,
+        packages = union(union(recovered_packages, hint_packages), packages),
+        hint_only_packages = setdiff(hint_packages, packages),
+        class_scope = class_scope, symbol_scope = symbol_scope, accessor_registrations = accessor_registrations,
         s3 = s3_source_index(items))
 }
 
@@ -847,6 +856,7 @@ member_recover <- function(document, point, cursor, data, origin_uri = NULL) {
         closers <- missing_closing_delimiters(local)
         parsed <- tryCatch(member_parse_recovered(paste0(paste(local, collapse = "\n"), closers),
                 origin_uri, start + skip - 1L, if (skip == 1L) skipped_columns else 0L,
+                type_hints = data$type_hints, hint_comments = data$hint_comments,
                 imports = length(data$imports) > 0L), error = function(e) NULL)
         if (is.null(parsed) && !is.null(cursor$accessor) && any(grepl("|>", local, fixed = TRUE))) {
             # Native pipes require a call on the RHS. The cursor sentinel is
@@ -855,6 +865,7 @@ member_recover <- function(document, point, cursor, data, origin_uri = NULL) {
             closers <- missing_closing_delimiters(local)
             parsed <- tryCatch(member_parse_recovered(paste0(paste(local, collapse = "\n"), closers),
                     origin_uri, start + skip - 1L, if (skip == 1L) skipped_columns else 0L,
+                    type_hints = data$type_hints, hint_comments = data$hint_comments,
                     imports = length(data$imports) > 0L), error = function(e) NULL)
         }
         if (is.null(parsed)) next
@@ -924,11 +935,12 @@ member_recover_context <- function(document, content, point, cursor, start, colu
         skipped_columns <- nchar(original) - nchar(full[[1L]])
     }
     edit <- list(row = point$row, start = cursor$start, end = cursor$end, inserted = nchar(sentinel))
+    data <- document$parse_data$member_data
     for (end in seq.int(offset, length(full))) {
         lines <- full[seq_len(end)]
         if (sum(nchar(lines, type = "bytes")) > 65536L) break
         context <- tryCatch(member_parse_recovered(lines, origin_uri, start, skipped_columns, edit,
-                imports = length(document$parse_data$member_data$imports) > 0L),
+                type_hints = data$type_hints, hint_comments = data$hint_comments, imports = length(data$imports) > 0L),
             error = function(e) NULL)
         if (!is.null(context)) return(context)
     }
@@ -991,11 +1003,13 @@ member_context_index <- function(workspace, uri, document, at, parsed = NULL,
     index$accessor_registrations <- isTRUE(document$parse_data$member_data$accessor_registrations) ||
         isTRUE(view$accessor_registrations)
     index$document_cache <- new.env(parent = emptyenv())
+    index$dispatch_document <- document
+    index$dispatch_workspace <- workspace
     index$document_binding_cache <- if (!is.null(revision)) document$member_binding_cache else NULL
     index$methods_attached <- TRUE
     index$s7_attached <- FALSE
     index$document_package <- document$parse_data$member_data$document_package
-    if (isTRUE(document$parse_data$member_data$package_classes) && isTRUE(workspace$index$enabled)) {
+    if (member_package_context_required(document, workspace)) {
         index$source_workspace <- workspace
         index$source_uri <- uri
     }
@@ -1004,6 +1018,7 @@ member_context_index <- function(workspace, uri, document, at, parsed = NULL,
     index$document_initializers <- document$parse_data$member_data$initializers
     index$document_refclasses <- document$parse_data$member_data$refclasses
     index$document_s4 <- document$parse_data$member_data$s4
+    index$hint_packages <- c(workspace$startup_packages, document$parse_data$member_data$hint_import_packages)
     index$namespace_indices <- list()
     index$namespace_metadata <- metadata
     index$s4_dependencies <- list()
@@ -1047,11 +1062,10 @@ member_context_index <- function(workspace, uri, document, at, parsed = NULL,
         }
     }
     imports <- character()
-    # A saved RHS can resolve a name before a later attachment masks it.
-    # Keep the history for names used by this request and for S7 dispatch.
+    # A saved RHS or a dispatched method can read an attached object whose
+    # name does not appear at the cursor. Keep each attachment's bindings.
     s7_names <- member_lookup(index$namespace_indices, "S7")$exports
-    tracked <- union(referenced, s7_names)
-    startup <- index$attached_roots[intersect(tracked, names(index$attached_roots))]
+    startup <- index$attached_roots
     attachments <- list()
     for (item in if (is.null(view$bindings)) data$imports else view$imports) {
         if (!member_import_visible(item, bindings, import_at)) next
@@ -1076,6 +1090,7 @@ member_context_index <- function(workspace, uri, document, at, parsed = NULL,
                 next
             }
             if (!is.null(package_index)) {
+                index$hint_packages <- c(index$hint_packages, package)
                 roots <- package_index$roots
                 if (length(excluded)) roots <- roots[setdiff(names(roots), excluded)]
                 index$attached_roots[names(roots)] <- roots
@@ -1088,16 +1103,17 @@ member_context_index <- function(workspace, uri, document, at, parsed = NULL,
                     Filter(function(name) member_head(package_index$definitions[[name]], "function"),
                         intersect(package_index$exports, names(package_index$definitions)))
                 }
-                for (name in setdiff(functions, excluded)) {
+                functions <- setdiff(functions, excluded)
+                for (name in functions) {
                     if (is.null(index$attached_roots[[name]]$s7_dispatch_args) &&
                             is.null(index$attached_roots[[name]]$s4_generator) &&
                             is.null(index$attached_roots[[name]]$s7_generator)) {
                         index$attached_roots[name] <- list(member_value(function_key = name, metadata = package))
                     }
                 }
-                changed <- intersect(tracked, c(names(roots), setdiff(functions, excluded)))
-                if (length(changed)) {
-                    attachments[[length(attachments) + 1L]] <- list(item = item, roots = index$attached_roots[changed])
+                if (length(roots) || length(functions)) {
+                    if (length(functions)) roots <- index$attached_roots[union(names(roots), functions)]
+                    attachments[[length(attachments) + 1L]] <- list(item = item, roots = roots)
                 }
             }
             if (identical(package, "R6")) index$r6_attached <- TRUE
@@ -1124,7 +1140,7 @@ member_context_index <- function(workspace, uri, document, at, parsed = NULL,
     }
     if (length(attachments)) {
         index$attachment_history <- rev(attachments)
-        index$attachment_names <- setdiff(tracked, fixed)
+        index$attachment_names <- setdiff(names(index$attached_roots), fixed)
         index$startup_roots <- startup
         index$import_at <- import_at
     }
@@ -1155,12 +1171,14 @@ member_resolve_document <- function(name, index, bindings, budget, depth, trail)
     # inputs. Locals/actual arguments use their own lazy binding memos instead.
     memo <- !is.null(index$document_cache) &&
         !length(setdiff(names(bindings), c(".__member_position__", ".__member_import_at__")))
-    memo_key <- paste(index$package, index$document_context_key, id, paste(at, collapse = ":"), sep = ":")
+    cache_context <- index$document_context_key
+    if (isTRUE(budget$track_returns)) cache_context <- paste0("returns:", cache_context)
+    memo_key <- paste(index$package, cache_context, id, paste(at, collapse = ":"), sep = ":")
     if (memo && exists(memo_key, index$document_cache, inherits = FALSE)) return(index$document_cache[[memo_key]])
     cache <- if (is.null(budget$origin_name)) index$document_binding_cache
     persistent_key <- if (memo && !is.null(cache) && !is.null(item$cache_prefix) &&
             (!is.null(item$setter) || !member_head(item$expr, "function"))) {
-        paste(index$package, index$document_context_key, id, item$cache_prefix, sep = ":")
+        paste(index$package, cache_context, id, item$cache_prefix, sep = ":")
     }
     cached <- analysis_cache_get(cache, persistent_key)
     method_types <- cached$value$s7_method_types
@@ -1170,6 +1188,10 @@ member_resolve_document <- function(name, index, bindings, budget, depth, trail)
         return(value)
     }
     env <- bindings
+    # A top-level declaration uses the document's class names. A caller can
+    # have a same-named argument while invoking the documented function.
+    hint_names <- attr(item$expr, "member_type_names", exact = TRUE)
+    if (length(hint_names)) env[intersect(names(env), hint_names)] <- NULL
     if (!is.null(budget$origin_name) && is.null(item$first_write)) item <- member_binding_declaration(item, budget)
     if (!member_head(item$expr, "function")) {
         env$.__member_position__ <- item$start
@@ -1320,8 +1342,9 @@ member_cursor_value <- function(parsed, sentinel, index, bindings, budget, name 
                 if (identical(args[[key]], as.name(sentinel)) && !is.null(args$object)) {
                     receiver <- member_infer(args$object, index, env, budget = budget)
                     if (key_helper == "slot") {
-                        if (!isTRUE(receiver$s7)) result <<- receiver
-                    } else {
+                        candidates <- if (identical(receiver$reason, "type_hint_union")) receiver$possible_returns else list(receiver)
+                        if (!any(vapply(candidates, function(value) isTRUE(value$s7), logical(1L)))) result <<- receiver
+                    } else if (!replacement || !identical(receiver$reason, "type_hint_union")) {
                         result <<- member_s7_property_receiver(receiver, env)
                     }
                 }
@@ -1394,8 +1417,14 @@ member_cursor_value <- function(parsed, sentinel, index, bindings, budget, name 
             return(invisible(NULL))
         }
         if (member_head(node, "function")) {
+            hints <- roxygen_inference_hints(node)$params
+            if (length(hints)) lexical <- env
             for (formal in names(node[[2L]])) {
                 value <- formal_types[[formal]]
+                if (is.null(value) && !is.null(hints[[formal]])) {
+                    value <- list(hint_types = hints[[formal]], binding_env = lexical,
+                        binding_cache = new.env(hash = FALSE, parent = emptyenv()))
+                }
                 env[formal] <- list(if (is.null(value)) member_value(reason = "formal") else value)
             }
             env$.__member_context_bindings__ <- setdiff(env$.__member_context_bindings__, names(node[[2L]]))
@@ -1582,7 +1611,8 @@ member_recover_scope <- function(document, point, cursor, data, budget = NULL) {
             lines[[length(lines)]] <- substr(lines[[length(lines)]], 1L, end)
             lines[[1L]] <- substring(lines[[1L]], ref[[5L]])
             edit <- list(row = point$row, start = cursor$start, end = cursor$end, inserted = nchar(sentinel))
-            parsed <- tryCatch(member_parse_recovered(lines, origin_uri, ref[[1L]] - 1L, ref[[5L]] - 1L, edit),
+            parsed <- tryCatch(member_parse_recovered(lines, origin_uri, ref[[1L]] - 1L, ref[[5L]] - 1L, edit,
+                    type_hints = data$type_hints, imports = length(data$imports) > 0L),
                 error = function(e) NULL)
             if (length(parsed) == 1L) {
                 local_path <- member_cursor_path(parsed[[1L]], sentinel, cursor$accessor)
@@ -1798,7 +1828,8 @@ member_resolve_cursor <- function(uri, workspace, document, point, cursor, name 
     cursor$accessor <- accessor
     if (!is.null(cursor$accessor) && !is.null(name) && !named_subset) {
         receiver <- value
-        possible <- member_possible_receiver(receiver, index, bindings, cursor$accessor)
+        declared_union <- identical(receiver$reason, "type_hint_union")
+        possible <- member_possible_receiver(receiver, index, bindings, cursor$accessor, inspect = name, budget = budget)
         if (!is.null(possible)) {
             if (!name %in% possible$members || name %in% possible$ambiguous) {
                 return(list(value = member_value(reason = "ambiguous_possible_member"),
@@ -1834,7 +1865,7 @@ member_resolve_cursor <- function(uri, workspace, document, point, cursor, name 
         if (is.null(value$function_key) && length(key) && !is.na(key[[1L]]) && !is.null(value$function_expr)) {
             value$function_key <- key[[1L]]
         }
-        if (!is.null(possible)) value$possible_receiver <- TRUE
+        if (!is.null(possible) && !declared_union) value$possible_receiver <- TRUE
     }
     list(value = value, index = index, bindings = bindings, budget = budget)
 }
@@ -1926,8 +1957,10 @@ member_completion <- function(uri, workspace, document, point, snippet_support, 
         return(if (bracket) list() else NULL)
     }
     value <- resolved$value
-    if (bracket && !member_plain_container(value)) return(list())
-    candidate <- member_possible_receiver(value, resolved$index, resolved$bindings, cursor$accessor)
+    declared_union <- identical(value$reason, "type_hint_union")
+    if (bracket && !member_plain_container(value) &&
+            !(declared_union && all(vapply(value$possible_returns, member_plain_container, logical(1L))))) return(list())
+    candidate <- member_possible_receiver(value, resolved$index, resolved$bindings, cursor$accessor, inspect = character())
     possible <- !is.null(candidate)
     common <- NULL
     ambiguous <- character()
@@ -1935,7 +1968,6 @@ member_completion <- function(uri, workspace, document, point, snippet_support, 
         sets <- candidate$sets
         common <- candidate$members
         if (!length(common)) return(list())
-        ambiguous <- candidate$ambiguous
         value <- candidate$value
     }
     index <- member_package_context(resolved$index, value$member_package)
@@ -1945,8 +1977,7 @@ member_completion <- function(uri, workspace, document, point, snippet_support, 
     if (is.null(index) || is.null(value) || !length(value$type)) {
         return(if (!is.null(cursor$key_helper)) list() else NULL)
     }
-    members <- member_members(value, index, bindings, cursor$accessor)
-    if (possible) members <- members[names(members) %in% common]
+    members <- if (possible) sets[[1L]][common] else member_members(value, index, bindings, cursor$accessor)
     labels <- as.character(names(members))
     if (!length(labels)) {
         return(list())
@@ -1954,15 +1985,16 @@ member_completion <- function(uri, workspace, document, point, snippet_support, 
     # Filter before pruning so unrelated labels cannot consume the limit.
     matches <- sort(labels[fuzzy_find(labels, cursor$token)])
     keep <- completion_select_indices(matches, matches, cursor$token, limit)
-    labels <- matches
-    labels <- labels[keep]
+    labels <- matches[keep]
+    if (possible) ambiguous <- member_ambiguous_names(resolved$value, sets, labels,
+        resolved$index, bindings, cursor$accessor, budget)
     following <- substring(document$line0(point$row), cursor$end + 1L)
     call_snippet <- snippet_support && !bracket && is.null(cursor$key_helper) && !startsWith(trimws(following), "(")
     edit_range <- range(document$to_lsp_position(point$row, cursor$start),
         document$to_lsp_position(point$row, cursor$end))
     items <- lapply(labels, function(label) {
         shape <- if (identical(cursor$accessor, "@")) {
-            member_slot(value, label, index, bindings, budget)
+            if (!label %in% ambiguous) member_slot(value, label, index, bindings, budget)
         } else {
             value$fields[[label]]
         }
@@ -1971,7 +2003,7 @@ member_completion <- function(uri, workspace, document, point, snippet_support, 
         symbol <- member_symbol_info(label, shape, key, index)
         if (label %in% ambiguous) {
             symbol$signature <- symbol$function_id <- NULL
-            symbol$package <- NULL
+            symbol$package <- symbol$description <- symbol$comments <- NULL
         }
         is_function <- !is.null(shape$function_expr) || !is.null(shape$result_shape) ||
             !is.null(shape$function_key) || (!is.null(key) && !is.na(key))
@@ -1991,7 +2023,7 @@ member_completion <- function(uri, workspace, document, point, snippet_support, 
                 if (possible) paste0(signature, " [possible receiver]") else signature
             } else if (!is.null(tip) && (identical(tip$certainty, "known value") || cursor$accessor != "@")) {
                 paste0(tip$summary, " [", if (possible) "possible receiver" else tip$certainty, "]")
-            } else if (identical(cursor$accessor, "@")) {
+            } else if (identical(cursor$accessor, "@") && !label %in% ambiguous) {
                 paste0(label, ": ", paste(value$slot_types[[label]], collapse = " | "))
             } else {
                 if (possible) "[possible member]" else "[static member]"
@@ -2010,7 +2042,7 @@ member_completion <- function(uri, workspace, document, point, snippet_support, 
         item
     })
     if (length(matches) > limit || budget$exhausted) attr(items, "truncated") <- TRUE
-    if (possible) attr(items, "truncated") <- TRUE
+    if (possible && !declared_union) attr(items, "truncated") <- TRUE
     items
 }
 

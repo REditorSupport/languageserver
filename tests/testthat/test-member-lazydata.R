@@ -200,6 +200,17 @@ test_that("An assignment keeps the package object visible when its RHS was evalu
     expect_identical(lazydata_labels_at_access(lines, 5L, snapshots), "second")
 })
 
+test_that("A source S3 method reads the package object attached when it is called", {
+    snapshots <- list(earlier = lazydata_shared_snapshot("earlier", "first"),
+        later = lazydata_shared_snapshot("later", "second"))
+    lines <- c("library(earlier)", 'lookup <- function(x) UseMethod("lookup")',
+        "lookup.widget <- function(x) shared", 'widget <- structure(list(), class = "widget")',
+        "suppressMessages({", "  saved <- lookup(widget)", "  library(later)",
+        "  saved$first", "  lookup(widget)$second", "})")
+    expect_identical(lazydata_labels_at_access(lines, 8L, snapshots), "first")
+    expect_identical(lazydata_labels_at_access(lines, 9L, snapshots), "second")
+})
+
 test_that("Wrapped attachments in a sourced file take effect at the source call", {
     root <- index_normalize_path(withr::local_tempdir())
     workspace <- Workspace$new(root)

@@ -7,6 +7,21 @@
 - Fix a native symbol collision that broke `collections` stack operations
   when languageserver was loaded first in webR (#902).
 
+- Member providers and S3 dispatch now read types from roxygen `@param` and
+  `@return` descriptions. In this example, `box$` inside the function and
+  `copy_box(Box$new())$` at the call site both offer `value`. A function that
+  sometimes returns `NULL` can use `` @return (`Box | NULL`) ``.
+
+  ```r
+  Box <- R6::R6Class("Box", public = list(value = 1L))
+
+  #' @param box (`Box`) A box to copy.
+  #' @return (`Box`) A copy of the box.
+  copy_box <- function(box) box$clone()
+
+  copy_box(Box$new())$value  # 1L
+  ```
+
 - Rename and Find References distinguish lexical variables from column names
   in data.table queries and common dplyr and base R data masks. An explicit
   `.env$name` selects the enclosing binding. Rename declines edits when a
