@@ -264,17 +264,25 @@ embedded_workspace_key <- function(uri, roots, generated = NULL) {
 # can also be named by callers in closed files, even though their key is local.
 embedded_local_rename <- function(workspace, document, point) {
     parsed <- document$parse_data
-    row <- member_navigation_token(parsed, point)
-    if (!row || !parsed$syntax_data$token[[row]] %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL") ||
-            !is.null(data_mask_site(parsed, point)) ||
-            !is.null(member_navigation_at(workspace, document, point)) ||
-            !is.null(s4_reference_target(workspace, document, point, include_binding = TRUE))) return(FALSE)
-    token <- document$detect_token(point)
-    if (!identical(token$accessor, "") || !nzchar(token$token)) return(FALSE)
+    site <- glue_reference_site(workspace, document, point)
     index <- parsed$reference_index
-    key <- reference_key_at(index, token$range$start, token$token)
+    if (!is.null(site)) {
+        if (!identical(site$target$kind, "lexical") || !identical(site$target$uri, document$uri)) return(FALSE)
+        name <- site$name
+        key <- site$key
+    } else {
+        row <- member_navigation_token(parsed, point)
+        if (!row || !parsed$syntax_data$token[[row]] %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL") ||
+                !is.null(data_mask_site(parsed, point)) ||
+                !is.null(member_navigation_at(workspace, document, point)) ||
+                !is.null(s4_reference_target(workspace, document, point, include_binding = TRUE))) return(FALSE)
+        token <- document$detect_token(point)
+        if (!identical(token$accessor, "") || !nzchar(token$token)) return(FALSE)
+        name <- token$token
+        key <- reference_key_at(index, token$range$start, name)
+    }
     if (is.null(key) || !startsWith(key, "local:")) return(FALSE)
-    definitions <- reference_indices(index, token$token, key)
+    definitions <- reference_indices(index, name, key)
     definitions <- definitions[index$is_definition[definitions]]
     if (!length(definitions)) return(FALSE)
     declarations <- vapply(definitions, function(i) navigation_token(parsed,

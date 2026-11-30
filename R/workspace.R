@@ -446,6 +446,7 @@ Workspace <- R6::R6Class("Workspace",
     public = list(
         root = NULL,
         workspace_for_uri = NULL,
+        open_documents_only = FALSE,
         namespaces = NULL,
         global_env = NULL,
         documents = NULL,
@@ -472,6 +473,7 @@ Workspace <- R6::R6Class("Workspace",
         s3_hint_workers = NULL,
 
         initialize = function(root, open_documents_only = FALSE) {
+            self$open_documents_only <- open_documents_only
             self$root <- root
             self$documents <- collections::dict()
             self$index <- if (!open_documents_only) WorkspaceIndex$new(root)
