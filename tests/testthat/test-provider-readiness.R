@@ -100,6 +100,34 @@ readiness_task_manager <- function() {
     manager
 }
 
+test_that("the first completion waits for a wrapper's qualified parameter type", {
+    receiver <- "wrap(opaque())$"
+    fixture <- readiness_fixture(c("#' @param x (`hintfixture::Parcel`) A parcel.",
+            "wrap <- function(x) x", paste0(receiver, "probe")))
+    server <- fixture$server
+    document <- fixture$document
+    document$requested_packages <- member_package_request(document$parse_data)
+    expect_identical(document$requested_packages$namespace_packages, "hintfixture")
+    server$resolve_task_manager <- readiness_task_manager()
+    server$member_task_manager <- readiness_task_manager()
+    server$member_task_manager$add_task(fixture$uri, list())
+    text_document_completion(server, 1L, readiness_params(fixture, 2L, nchar(receiver)))
+    queue <- server$pending_replies$get(fixture$uri)$`textDocument/completion`
+    expect_length(server$replies, 0L)
+    expect_identical(queue$size(), 1L)
+
+    index <- member_generic_index("")
+    index$package <- "hintfixture"
+    parcel <- R6::R6Class("Parcel", public = list(status = "ready"))
+    index$roots$Parcel <- member_r6_runtime_shape(parcel, index)
+    resolve_callback(server, fixture$uri, document$version, list(packages = character(),
+            requested = document$requested_packages, members = list(hintfixture = member_index_freeze(index))))
+    expect_identical(queue$size(), 0L)
+    expect_length(server$replies, 1L)
+    expect_identical(server$replies[[1L]]$id, 1L)
+    expect_true("status" %in% vapply(server$replies[[1L]]$result$items, `[[`, "", "label"))
+})
+
 test_that("open source documents repair startup S3 metadata without member preparation", {
     previous <- stats::setNames(lapply(c("s3_dispatch", "member_completion"), lsp_settings$get),
         c("s3_dispatch", "member_completion"))
