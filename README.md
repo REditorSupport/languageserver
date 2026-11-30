@@ -171,20 +171,24 @@ replies <- dispatch('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"ca
 Each returned string is a JSON-RPC reply to forward to the client. Send editor
 text with `didOpen`, incremental edits with `didChange`, and `didClose` when a
 buffer closes. The server parses the latest text before servicing requests.
-Workspace folders isolate unrelated projects. Adding or removing a folder
-reassigns its open buffers, including unsaved edits. Navigation and references
-cover open documents. A function-body local can be renamed within its lexical
+Notebook cells share their owning workspace folder with its open R scripts.
+Adding or removing a folder reassigns its open buffers, including unsaved edits.
+Navigation and references cover open documents. Generated package source opens
+read-only and has its own scope. A function-body local can be renamed within its lexical
 scope. Renaming a project-level binding or an externally usable formal needs
 explicit client confirmation that closed files will be skipped. Clients without
 annotated rename support receive a request error. A workspace containing only
 untitled buffers and no workspace folders can rename across its open scratch
-documents. String-literal definitions never search the host filesystem. Completion and hover can use
-packages installed in the embedded R library. On request, diagnostics report
+documents. Inside `source()` and `sys.source()`, relative path completion uses
+the editor's open documents. String-literal definitions never search the host
+filesystem. Completion and hover can use packages installed in the embedded R
+library. On request, diagnostics report
 syntax errors and, when lintr is installed, infix-spacing issues without reading
 project lint configuration. The embedded server honors the `diagnostics`
 switch and selects this spacing rule only for `diagnostics_backend = "lintr"`;
-other selections receive syntax diagnostics. Full-document formatting uses
-styler when installed. Native formatter selection, external linters, project
+other selections receive syntax diagnostics. In R Markdown and Quarto, each R
+chunk gets its own diagnostics. Full-document formatting uses styler when
+installed and skips chunks it cannot format. Native formatter selection, external linters, project
 indexing and other native workspace settings are not synchronized by this
 entry point. See `?run_embedded` for the message and lifecycle contract.
 
