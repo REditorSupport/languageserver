@@ -375,38 +375,71 @@ embedded_diagnostics <- function(document, enabled, use_lintr, previous_id) {
     full <- list(kind = "full", items = list())
     if (!enabled || is.null(document)) return(full)
     use_lintr <- use_lintr && requireNamespace("lintr", quietly = TRUE)
-    content <- if (document$is_rmarkdown) literate_r_content(document$content, document$regions) else document$content
-    full$resultId <- paste0(get_content_hash(content), if (use_lintr) "-lintr" else "-syntax")
+    content <- document$content
+    if (document$is_rmarkdown) {
+        content <- literate_r_content(content, document$regions)
+        hash <- literate_parse_hash(content, document$regions)
+    } else {
+        hash <- get_content_hash(content)
+    }
+    full$resultId <- paste0(hash, if (use_lintr) "-lintr" else "-syntax")
     if (identical(full$resultId, previous_id)) return(list(kind = "unchanged", resultId = full$resultId))
 
-    error <- tryCatch({ parse(text = content, srcfile = srcfilecopy("<text>", content)); NULL }, error = identity)
-    if (!is.null(error)) {
-        full$items <- list(embedded_syntax_diagnostic(error, document, content))
-    } else if (use_lintr) {
-        lints <- lintr::lint(text = paste(content, collapse = "\n"),
-            linters = list(infix_spaces_linter = lintr::infix_spaces_linter()),
-            cache = FALSE, parse_settings = FALSE)
-        full$items <- unname(lapply(lints, diagnostic_from_lint, content = content))
+    if (document$is_rmarkdown) {
+        items <- lapply(document$regions$cells, function(cell) {
+            if (!cell$executable || !identical(tolower(cell$engine), "r") || cell$body_start > cell$body_end) return(list())
+            rows <- seq.int(cell$body_start, cell$body_end)
+            embedded_chunk_diagnostics(document, content[rows], cell$body_start - 1L, use_lintr)
+        })
+        if (length(items)) full$items <- unlist(items, recursive = FALSE)
+    } else {
+        full$items <- embedded_chunk_diagnostics(document, content, 0L, use_lintr)
     }
     full
 }
 
-embedded_syntax_diagnostic <- function(error, document, content) {
+embedded_chunk_diagnostics <- function(document, content, offset, use_lintr) {
+    parsed <- tryCatch(parse(text = content, srcfile = srcfilecopy("<text>", content)), error = identity)
+    if (inherits(parsed, "error")) return(list(embedded_syntax_diagnostic(parsed, document, content, offset)))
+    if (!use_lintr) return(list())
+    lints <- lintr::lint(text = paste(content, collapse = "\n"),
+        linters = list(infix_spaces_linter = lintr::infix_spaces_linter()),
+        cache = FALSE, parse_settings = FALSE)
+    unname(lapply(lints, function(lint) {
+        lint$line_number <- lint$line_number + offset
+        diagnostic_from_lint(lint, document$content)
+    }))
+}
+
+embedded_syntax_diagnostic <- function(error, document, content, offset) {
     header <- strsplit(conditionMessage(error), "\n", fixed = TRUE)[[1L]][[1L]]
-    parsed <- regmatches(header, regexec("^<text>:(\\d+):(\\d+): (.*)$", header, perl = TRUE))[[1L]]
-    line <- column <- 0L
-    if (length(parsed)) {
-        row <- as.numeric(parsed[[2L]])
-        # R reports unexpected EOF on a synthetic line after the final
-        # newline. Editors need an actual position inside the open buffer.
-        row <- min(max(1, row), length(content))
-        line <- as.integer(row - 1)
-        column <- if (as.numeric(parsed[[2L]]) > length(content)) nchar(content[[row]]) else
-            index_physical_columns(max(0, as.numeric(parsed[[3L]]) - 1), row, content,
-                grepl("\t", content, fixed = TRUE))
-        header <- parsed[[4L]]
+    location <- "(?:^| \\()<text>:(\\d+):(\\d+)(?:: |\\)$)"
+    row <- error$lineno
+    col <- error$colno
+    if (is.null(row) || is.null(col)) {
+        row <- col <- 1L
+        parsed <- regmatches(header, regexec(location, header, perl = TRUE))[[1L]]
+        if (length(parsed)) {
+            row <- as.numeric(parsed[[2L]])
+            col <- as.numeric(parsed[[3L]])
+        } else {
+            # R < 4.3 gives only the line for errors such as a repeated formal.
+            parsed <- regmatches(header, regexec(" on line ([0-9]+)$", header))[[1L]]
+            if (length(parsed)) {
+                row <- as.numeric(parsed[[2L]])
+                header <- sub(" on line [0-9]+$", "", header)
+            }
+        }
     }
-    width <- nchar(content[[line + 1L]])
+    header <- sub(location, "", header, perl = TRUE)
+    # R reports unexpected EOF on a synthetic line after the final
+    # newline. Keep the range inside the source chunk.
+    line <- max(1L, min(row, length(content)))
+    text <- content[[line]]
+    width <- nchar(text)
+    column <- if (row > line) width else
+        index_physical_columns(max(0, col - 1), 1L, text, grepl("\t", text, fixed = TRUE))
+    line <- offset + line - 1L
     list(source = "R", severity = DiagnosticSeverity$Error, message = header,
         range = range(document$to_lsp_position(line, min(column, width)),
             document$to_lsp_position(line, min(column + 1, width))))
