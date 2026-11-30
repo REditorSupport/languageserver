@@ -56,6 +56,37 @@ test_that("union parameter and return types only select an agreed S3 method", {
     }
 })
 
+test_that("numeric hints use storage dispatch when startup S4 metadata is warm", {
+    storage <- c("numeric", "integer", "double")
+    descriptors <- lapply(stats::setNames(storage, storage), function(name) {
+        member_s4_runtime_descriptor(methods::getClass(name), dispatch = TRUE)
+    })
+    index <- member_generic_index("")
+    index$document_bindings <- list()
+    index$attached_s4 <- descriptors
+    for (hint in list("numeric", c("integer", "double"), c("base::numeric", "integer"))) {
+        value <- member_hinted_value(hint, index, list(), member_request_budget())
+        expect_identical(vapply(value$possible_returns, `[[`, "", "type"), c("integer", "double"))
+        expect_true(all(vapply(value$possible_returns, function(x) is.null(x$s4_class), TRUE)))
+    }
+
+    generic <- c('draw <- function(x, ...) UseMethod("draw")', "draw.numeric <- function(x, ...) x")
+    use <- c("#' @param x (`numeric`)", "use <- function(x) draw(x, )")
+    check <- function(methods) {
+        lines <- c(generic, methods, use)
+        f <- provider_fixture(lines)
+        f$workspace$s3_metadata <- S3MetadataCache$new()
+        for (snapshot in provider_startup_s3()) f$workspace$s3_metadata$set(snapshot$package, snapshot)
+        f$workspace$startup_packages <- c("base", "methods")
+        catalog <- function(pkg) if (pkg == "methods") list(s4_classes = descriptors) else list()
+        f$workspace$member_metadata <- list(keys = function() c("base", "methods"), catalog = catalog, get = catalog)
+        resolve_s3_call(f$uri, f$workspace, f$document,
+            list(row = length(lines) - 1L, col = nchar(use[[2L]]) - 1L))$method$name
+    }
+    expect_identical(check(character()), "draw.numeric")
+    expect_null(check("draw.integer <- function(x, ...) x"))
+})
+
 test_that("numeric hints require a shared integer and double dispatch target", {
     generic <- c('draw <- function(x, ...) UseMethod("draw")', "draw.numeric <- function(x, ...) x")
     split <- c(generic, "draw.integer <- function(x, digits = 1L, ...) x", "draw.double <- function(x, ...) x")

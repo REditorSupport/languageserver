@@ -75,7 +75,10 @@ member_hinted_value <- function(types, index, bindings, budget) {
         if (!is.null(generator$s7_generator)) return(member_s7_shape(generator$s7_generator, generator$closure))
         class <- generator$s4_generator
         owner <- if (!project) package
-        if (is.null(class) && (!project || length(index$document_s4[[name]])) &&
+        # methods publishes S4 descriptors for the sealed storage classes.
+        # Their formal S4 ancestry is not the S3 path of an ordinary vector.
+        storage <- (is.null(package) || identical(package, "base")) && name %in% c("numeric", "integer", "double")
+        if (is.null(class) && !storage && (!project || length(index$document_s4[[name]])) &&
                 !is.null(member_s4_descriptor(name, index, bindings, owner, budget))) {
             class <- list(name = name, package = owner)
         }
