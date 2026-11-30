@@ -3,7 +3,12 @@
 #' @import xml2
 #' @importFrom parallel detectCores
 #' @details
-#' An implementation of the Language Server Protocol for R
+#' To try the editor features, open the installed walkthrough with
+#' `vignette("quick-start", package = "languageserver")`.
+#' Consult [run()] for startup and transport options. Use the help topics on
+#' [server settings][languageserver-settings],
+#' [diagnostics and formatting backends][languageserver-backends], and
+#' [editor features][languageserver-capabilities] to configure your editor.
 "_PACKAGE"
 
 DEFAULT_WORKSPACE <- "_default_"
@@ -1201,16 +1206,40 @@ LanguageServer$set("public", "register_handlers", function() {
 
 
 #' Run the R language server
-#' @param debug set `TRUE` to show debug information in stderr;
-#'              or it could be a character string specifying the log file
-#' @param host the hostname used to create the tcp server, not used when `port` is `NULL`
-#' @param port the port used to create the tcp server. If `NULL`, use stdio instead.
+#'
+#' Start a language server for an editor that supports the Language Server
+#' Protocol. The running server processes editor requests until the client
+#' shuts it down.
+#'
+#' @param debug With the default `FALSE`, use the configured logging settings.
+#'   `TRUE` enables diagnostic logging to standard error. A character file path
+#'   enables diagnostic logging and appends messages to that file.
+#' @param host Host of the client's listening TCP socket when `port` is set.
+#' @param port With the default `NULL`, read messages from standard input and
+#'   write replies to standard output. Supply a port number to connect to a
+#'   TCP listener that the client has already opened on `host`.
+#'
+#' @details
+#' An editor extension normally starts the R process. To configure a generic
+#' client for standard input and output (stdio), select an R installation
+#' that has access to this package and give the client this launch command.
+#'
+#' ```sh
+#' R --no-echo -e "languageserver::run()"
+#' ```
+#'
+#' For separate command and argument fields, use `R` as the executable and
+#' pass `--no-echo`, `-e`, and `languageserver::run()` as three arguments.
+#'
+#' @seealso [Server settings][languageserver-settings],
+#'   [editor features][languageserver-capabilities], and
+#'   `vignette("quick-start", package = "languageserver")`.
 #' @examples
 #' \dontrun{
-#' # to use stdio
+#' # Standard input and output
 #' languageserver::run()
 #'
-#' # to use tcp server
+#' # Connect to a client already listening on localhost, port 8888
 #' languageserver::run(port = 8888)
 #' }
 #' @export

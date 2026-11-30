@@ -1,10 +1,3 @@
-#' diagnostics
-#'
-#' Diagnose problems in files after linting.
-#'
-#' @name diagnostics
-NULL
-
 #' @rdname diagnostics
 #' @noRd
 diagnostic_range <- function(result, content) {

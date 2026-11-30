@@ -1,0 +1,36 @@
+# Maintain the R languageserver documentation
+
+The home page at `https://reditorsupport.github.io/languageserver/` starts with the five-minute walkthrough and the editor feature index. Feature guides show the R code, cursor position, editor command, and expected result. Use editor-specific steps where the client affects what the reader sees.
+
+## Where to make a change
+
+| Material | Source |
+| --- | --- |
+| Server launch and transport | The roxygen block on `run()` in `R/languageserver.R` |
+| Settings, backends, and editor capabilities | `R/doc-settings.R`, `R/doc-backends.R`, and `R/doc-capabilities.R`. These topics appear in installed R help, CRAN and R-universe manuals, and the pkgdown reference. |
+| Installed walkthrough | `vignettes/quick-start.Rmd`, available with `vignette("quick-start", package = "languageserver")` |
+| Web guides | `vignettes/articles/*.Rmd` |
+| Homepage, navigation, and release notes | `pkgdown/index.md`, `_pkgdown.yml`, and `NEWS.md` |
+
+Use ordinary fenced R code for editor examples so building the docs preserves what readers should type. For new providers, document the protocol method and link it to a worked example. For new settings, document the typed R default and what changing it does. Regenerate the Rd files with `roxygen2::roxygenise(roclets = "rd")` and commit the source and generated help together.
+
+## Build and check
+
+Use R with Pandoc and the packages in `Config/Needs/website` installed. From the repository root, run:
+
+```sh
+Rscript .github/build-site.R
+Rscript .github/check-site-links.R docs
+```
+
+The build helper installs the source in a temporary R library and checks the canonical help against that package’s settings and registered methods before rendering. To preview the output locally, serve `docs/` at the `/languageserver/` path used by Pages.
+
+To test the installed walkthrough, build and install the source tarball with `R CMD build .` and `R CMD INSTALL <tarball>`. Check `help("languageserver-settings", package = "languageserver")` and the walkthrough in the resulting installation. The other articles are built for the website.
+
+## Release and development builds
+
+At launch the current release tag predates the guides. The root site covers the CRAN release and labels features that require a development build. A package's installed help always follows the version that shipped it.
+
+Once the latest published release includes a pkgdown configuration, Pages builds the root site from that exact tag and publishes a second build of `master` under `/dev/`. Both are deployed in one artifact. The build selects these modes explicitly because `DESCRIPTION` can report the same version on the release and development branches. When a feature ships, update the availability notes in its guide and the feature index.
+
+To exercise both versions locally, pass the output directory and a checkout of the release tag to `Rscript .github/build-site.R <destination> <release-source>`. A successful Release workflow refreshes the published site after the new tag is available.

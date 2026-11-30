@@ -3,18 +3,47 @@ name: Pages
 on:
   pull_request:
     paths:
-      - 'website/**'
-      - 'R/languageserver.R'
+      - 'R/**'
+      - 'src/**'
+      - 'man/**'
+      - 'man-roxygen/**'
+      - 'vignettes/**'
+      - 'pkgdown/**'
+      - '_pkgdown.yml'
+      - 'DESCRIPTION'
+      - 'NAMESPACE'
       - 'NEWS.md'
+      - 'README.md'
+      - 'LICENSE'
+      - '.github/build-site.R'
+      - '.github/check-docs.R'
+      - '.github/check-site-links.R'
       - '.github/workflows/pages.yml'
   push:
     branches: [master]
     paths:
-      - 'website/**'
-      - 'R/languageserver.R'
+      - 'R/**'
+      - 'src/**'
+      - 'man/**'
+      - 'man-roxygen/**'
+      - 'vignettes/**'
+      - 'pkgdown/**'
+      - '_pkgdown.yml'
+      - 'DESCRIPTION'
+      - 'NAMESPACE'
       - 'NEWS.md'
+      - 'README.md'
+      - 'LICENSE'
+      - '.github/build-site.R'
+      - '.github/check-docs.R'
+      - '.github/check-site-links.R'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
+  # The release workflow publishes its tag using GITHUB_TOKEN.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: ['release/**']
 
 permissions:
   contents: read
@@ -25,31 +54,56 @@ concurrency:
 
 jobs:
   build:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: website
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # VitePress uses Git history for the last-updated date.
-          fetch-depth: 0
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+          # Publishing runs always rebuild the current default-branch source.
+          # Pull requests validate their own merge commit with a read-only token.
+          ref: ${{ github.ref == 'refs/heads/master' && 'refs/heads/master' || github.sha }}
+      - name: Get the published release source
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq '.tagName')
+          git fetch --no-tags origin "refs/tags/$tag:refs/tags/$tag"
+          git worktree add --detach "$RUNNER_TEMP/pkgdown-release" "refs/tags/$tag"
+          if test -f "$RUNNER_TEMP/pkgdown-release/_pkgdown.yml"; then
+            echo "has_site=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         with:
-          package_json_file: website/package.json
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+          r-version: release
+          use-public-rspm: true
+      - name: Install release site dependencies
+        if: steps.release.outputs.has_site == 'true'
+        uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: website/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - run: python3 scripts/check-providers.py
-      - run: pnpm run docs:build
-      - run: python3 scripts/check-links.py
+          working-directory: ${{ runner.temp }}/pkgdown-release
+          packages: deps::.
+          dependencies: 'c("Depends", "Imports", "LinkingTo")'
+          needs: website
+          cache-version: pkgdown-release
+      - name: Install current site dependencies
+        uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          packages: deps::.
+          dependencies: 'c("Depends", "Imports", "LinkingTo")'
+          needs: website
+          cache-version: pkgdown-current
+      - name: Install package versions, check R help and build the site
+        run: Rscript .github/build-site.R "$RUNNER_TEMP/pkgdown-site" "$RUNNER_TEMP/pkgdown-release"
+      - name: Check the assembled site
+        run: Rscript .github/check-site-links.R "$RUNNER_TEMP/pkgdown-site"
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
         with:
-          path: website/docs/.vitepress/dist
+          path: ${{ runner.temp }}/pkgdown-site
 
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'

@@ -38,6 +38,7 @@ Imports:
 Suggests:
     covr (>= 4.0.0),
     glue,
+    knitr,
     lintr (>= 3.3.0-1),
     magrittr (>= 1.5),
     methods,
@@ -56,6 +57,7 @@ Suggests:
     styler (>= 1.5.1)
 ByteCompile: yes
 Encoding: UTF-8
+VignetteBuilder: knitr
 NeedsCompilation: yes
 Roxygen: list(markdown = TRUE, r6 = FALSE)
 Config/testthat/edition: 3
@@ -67,4 +69,5 @@ Config/testthat/start-first:
     completion-scope, completion, references, link, workspace,
     s3-dispatch, selection
 Config/Needs/development: testthat, magrittr, mockery, purrr, withr, rmarkdown
-Config/roxygen2/version: 8.1.0
+Config/Needs/website: pkgdown (>= 2.2.0), knitr, rmarkdown
+Config/roxygen2/version: 8.1.1

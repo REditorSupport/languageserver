@@ -7,22 +7,43 @@
 run(debug = FALSE, host = "localhost", port = NULL)
 }
 \arguments{
-\item{debug}{set \code{TRUE} to show debug information in stderr;
-or it could be a character string specifying the log file}
+\item{debug}{With the default \code{FALSE}, use the configured logging settings.
+\code{TRUE} enables diagnostic logging to standard error. A character file path
+enables diagnostic logging and appends messages to that file.}
 
-\item{host}{the hostname used to create the tcp server, not used when \code{port} is \code{NULL}}
+\item{host}{Host of the client's listening TCP socket when \code{port} is set.}
 
-\item{port}{the port used to create the tcp server. If \code{NULL}, use stdio instead.}
+\item{port}{With the default \code{NULL}, read messages from standard input and
+write replies to standard output. Supply a port number to connect to a
+TCP listener that the client has already opened on \code{host}.}
 }
 \description{
-Run the R language server
+Start a language server for an editor that supports the Language Server
+Protocol. The running server processes editor requests until the client
+shuts it down.
+}
+\details{
+An editor extension normally starts the R process. To configure a generic
+client for standard input and output (stdio), select an R installation
+that has access to this package and give the client this launch command.
+
+\if{html}{\out{<div class="sourceCode sh">}}\preformatted{R --no-echo -e "languageserver::run()"
+}\if{html}{\out{</div>}}
+
+For separate command and argument fields, use \code{R} as the executable and
+pass \code{--no-echo}, \code{-e}, and \code{languageserver::run()} as three arguments.
 }
 \examples{
 \dontrun{
-# to use stdio
+# Standard input and output
 languageserver::run()
 
-# to use tcp server
+# Connect to a client already listening on localhost, port 8888
 languageserver::run(port = 8888)
 }
+}
+\seealso{
+\link[=languageserver-settings]{Server settings},
+\link[=languageserver-capabilities]{editor features}, and
+\code{vignette("quick-start", package = "languageserver")}.
 }

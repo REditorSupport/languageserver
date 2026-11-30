@@ -1,4 +1,4 @@
-# languageserver (development)
+# languageserver (development version)
 
 - Rename and Find References distinguish lexical variables from column names
   in data.table queries and common dplyr and base R data masks. An explicit

@@ -5,4 +5,5 @@
 .Rhistory
 .vscode
 CRAN-RELEASE
-.pnpm-store/
+/docs/
+/inst/doc/
