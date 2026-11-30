@@ -28,6 +28,14 @@ test_that("S3 resolves inherited formals, generic declarations and wrapper argum
             "value <- identity2(opaque())", "draw(value, )", 'draw(identity2("known"), )', donor))
     expect_identical(call(f, 7L)$method$name, "draw.numeric")
     expect_identical(call(f, 8L)$method$name, "draw.character")
+    for (type in c("numeric", "base::numeric | integer")) {
+        typed <- c(sprintf("#' @param x (`%s`) Numeric data.", type), donor[[2L]])
+        use <- c("#' @inheritParams donor", "use <- function(x) draw(x, )")
+        common <- fixture(c(methods, use, typed))
+        expect_identical(call(common, 5L)$method$name, "draw.numeric")
+        split <- fixture(c(methods, "draw.integer <- function(x, ...) x", use, typed))
+        expect_null(call(split, 6L))
+    }
     # The donor is below the unchanged assignment whose S3 class was cached.
     lines <- f$document$content
     lines[[9L]] <- "#' @param x (`character`) Text data."
