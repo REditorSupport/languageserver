@@ -87,6 +87,10 @@ run_embedded <- function() {
             return(completion_item_resolve_reply(id, ws, params, capabilities$textDocument$completion))
         }
         if (is.null(uri)) return(ResponseErrorMessage$new(id, "MethodNotFound", method))
+        if (embedded_generated_uri(uri, generated) && method %in% c(
+            "textDocument/rename", "textDocument/prepareRename", "textDocument/formatting")) {
+            return(ResponseErrorMessage$new(id, "RequestFailed", "Generated package source is read-only."))
+        }
         ws <- workspace_for(uri)
         doc <- if (!is.null(ws)) ws$documents$get(uri, NULL)
         if (identical(method, "textDocument/diagnostic")) {
@@ -226,8 +230,33 @@ run_embedded <- function() {
     }
 }
 
+embedded_generated_uri <- function(uri, generated) {
+    !is.null(generated) && startsWith(uri, paste0(generated$scheme, ":/"))
+}
+
+# CellUri.generate in VS Code keeps the notebook's authority, path and query.
+# The cell handle and the base64url-encoded notebook scheme share its fragment.
+embedded_notebook_uri <- function(uri) {
+    if (!startsWith(uri, "vscode-notebook-cell:")) return(uri)
+    fragment <- sub("^[^#]*#", "", uri)
+    scheme <- "file"
+    handle <- "^[WXYZabcdefz][0-6]+s"
+    if (grepl(handle, fragment)) {
+        encoded <- gsub("%3[dD]", "=", sub(handle, "", fragment))
+        scheme <- tryCatch(rawToChar(jsonlite::base64_dec(chartr("-_", "+/", encoded))),
+            error = function(e) "")
+        if (!grepl("^[A-Za-z][A-Za-z0-9+.-]*$", scheme, useBytes = TRUE)) return(uri)
+    }
+    path <- sub("#.*$", "", substring(uri, nchar("vscode-notebook-cell:") + 1L))
+    if (scheme == "file" && startsWith(path, "/") && !startsWith(path, "//")) path <- paste0("//", path)
+    paste0(scheme, ":", path)
+}
+
 embedded_workspace_key <- function(uri, roots, generated = NULL) {
-    folder <- roots[startsWith(uri, roots)]
+    # Keep language features available inside a package definition without
+    # adding its declarations or references to any editable document's scope.
+    if (embedded_generated_uri(uri, generated)) return(uri)
+    folder <- roots[startsWith(embedded_notebook_uri(uri), roots)]
     if (length(folder)) folder[[1L]] else "<default>"
 }
 
