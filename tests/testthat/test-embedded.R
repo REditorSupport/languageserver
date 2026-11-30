@@ -284,3 +284,47 @@ test_that("workspace-folder changes move unsaved buffers and discard obsolete sc
     expect_identical(lookup(), a)
     expect_identical(e$ask("documentSymbol", b)$result[[1L]]$name, "local_value")
 })
+
+test_that("closing embedded documents releases parse snapshots and empty workspaces", {
+    e <- embedded_client()
+    owner <- "untitled:owner"
+    caller <- "untitled:caller"
+    released <- new.env(parent = emptyenv())
+    parse <- parse_document
+    parse_open <- embedded_parse_open
+    watch <- TRUE
+    on_parse_release <- function(value) released$parse <- TRUE
+    on_workspace_release <- function(value) released$workspace <- TRUE
+    local_mocked_bindings(
+        parse_document = function(uri, ...) {
+            result <- parse(uri, ...)
+            if (identical(uri, owner)) reg.finalizer(result, on_parse_release)
+            result
+        },
+        embedded_parse_open = function(workspace) {
+            if (watch) {
+                watch <<- FALSE
+                reg.finalizer(workspace, on_workspace_release)
+            }
+            parse_open(workspace)
+        })
+    e$open(owner, "target <- function() 1")
+    e$open(caller, "target()")
+    expect_identical(e$ask("definition", caller, 0L, 2L)$result$uri, owner)
+    e$close(owner)
+    gc()
+    gc()
+    expect_true(isTRUE(released$parse))
+    expect_null(released$workspace)
+    expect_null(e$ask("definition", caller, 0L, 2L)$result)
+    e$close(caller)
+    gc()
+    gc()
+    expect_true(isTRUE(released$workspace))
+
+    # Late messages from a client need no new workspace after the last close.
+    local_mocked_bindings(Workspace = list(new = function(...) stop("unexpected workspace")))
+    e$close(caller)
+    expect_null(e$ask("hover", caller)$error)
+    expect_identical(e$ask("diagnostic", caller)$result$items, list())
+})

@@ -915,6 +915,17 @@ Workspace <- R6::R6Class("Workspace",
             invisible(NULL)
         },
 
+        # An embedded workspace has no closed-file index. Drop aggregate
+        # namespaces immediately because their symbol maps retain parse data.
+        remove_open_document = function(uri) {
+            self$documents$remove(uri)
+            self$global_env <- GlobalEnv$new(self$documents)
+            private$refresh_scope_cache(self$documents$keys())
+            self$diagnostics_globals_cache <- NULL
+            self$type_hierarchy_cache$clear()
+            self$update_loaded_packages()
+        },
+
         update_loaded_packages = function() {
             self$invalidate_s3_context()
             loaded_packages <- union(self$startup_packages, self$imported_packages)

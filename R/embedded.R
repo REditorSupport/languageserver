@@ -42,10 +42,9 @@ run_embedded <- function() {
         "syntax"
     }
 
-    workspace_for <- function(uri, roots = folders, pool = workspaces) {
-        folder <- roots[startsWith(uri, roots)]
-        key <- if (length(folder)) folder[[1L]] else "<default>"
-        if (is.null(pool[[key]])) pool[[key]] <- Workspace$new(NULL, open_documents_only = TRUE)
+    workspace_for <- function(uri, roots = folders, pool = workspaces, create = FALSE) {
+        key <- embedded_workspace_key(uri, roots, generated)
+        if (create && is.null(pool[[key]])) pool[[key]] <- Workspace$new(NULL, open_documents_only = TRUE)
         pool[[key]]
     }
 
@@ -59,7 +58,7 @@ run_embedded <- function() {
         # buffer and version, but discard parse caches for the old topology.
         next_pool <- new.env(hash = TRUE, parent = emptyenv())
         for (ws in as.list(workspaces)) for (doc in ws$documents$values()) {
-            target <- workspace_for(doc$uri, roots, next_pool)
+            target <- workspace_for(doc$uri, roots, next_pool, create = TRUE)
             fresh <- Document$new(doc$uri, doc$language, doc$version, doc$content)
             fresh$did_open()
             target$documents$set(doc$uri, fresh)
@@ -78,12 +77,19 @@ run_embedded <- function() {
             uri <- params$data$context_uri
             if (is.null(uri)) uri <- params$data$uri
             ws <- workspace_for(if (is.null(uri)) "" else uri)
+            # Older completion items may lack a document URI. Resolve their
+            # package metadata without retaining an empty workspace.
+            if (is.null(ws) && is.null(uri)) {
+                ws <- workspace_for("", pool = new.env(parent = emptyenv()), create = TRUE)
+            }
+            if (is.null(ws)) return(Response$new(id, params))
             embedded_parse_open(ws)
             return(completion_item_resolve_reply(id, ws, params, capabilities$textDocument$completion))
         }
         if (is.null(uri)) return(ResponseErrorMessage$new(id, "MethodNotFound", method))
+        ws <- workspace_for(uri)
+        doc <- if (!is.null(ws)) ws$documents$get(uri, NULL)
         if (identical(method, "textDocument/diagnostic")) {
-            doc <- workspace_for(uri)$documents$get(uri, NULL)
             mode <- diagnostic_mode()
             return(Response$new(id, embedded_diagnostics(doc, mode != "off", mode == "lintr", params$previousResultId)))
         }
@@ -109,8 +115,6 @@ run_embedded <- function() {
             }
         )
         if (is.null(operation)) return(ResponseErrorMessage$new(id, "MethodNotFound", method))
-        ws <- workspace_for(uri)
-        doc <- ws$documents$get(uri, NULL)
         if (is.null(doc)) return(Response$new(id))
         embedded_parse_open(ws)
         point <- if (!is.null(params$position)) doc$from_lsp_position(params$position)
@@ -187,7 +191,15 @@ run_embedded <- function() {
                     return(Request$new(paste0("diagnostics-", refresh_id), "workspace/diagnostic/refresh"))
                 }
             }
-            if (!is.null(uri)) embedded_text_sync(workspace_for(uri), method, uri, params)
+            if (!is.null(uri)) {
+                ws <- workspace_for(uri, create = identical(method, "textDocument/didOpen"))
+                if (!is.null(ws)) {
+                    embedded_text_sync(ws, method, uri, params)
+                    if (method == "textDocument/didClose" && !ws$documents$size()) {
+                        rm(list = embedded_workspace_key(uri, folders, generated), envir = workspaces)
+                    }
+                }
+            }
             return(NULL)
         }
         provide(method, id, params, uri)
@@ -212,6 +224,11 @@ run_embedded <- function() {
         })
         if (is.null(reply)) character() else as.character(reply$to_json())
     }
+}
+
+embedded_workspace_key <- function(uri, roots, generated = NULL) {
+    folder <- roots[startsWith(uri, roots)]
+    if (length(folder)) folder[[1L]] else "<default>"
 }
 
 # Locals declared in a function body are scoped to its document. Formals
@@ -280,8 +297,7 @@ embedded_text_sync <- function(workspace, method, uri, params) {
             doc$set_content(doc$version, split_document_lines(params$text))
         } else if (method == "textDocument/didClose") {
             doc$did_close()
-            documents$remove(uri)
-            workspace$update_loaded_packages()
+            workspace$remove_open_document(uri)
         }
     }
     invisible(NULL)
