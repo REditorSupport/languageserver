@@ -19,8 +19,8 @@ roxygen_has_topic_tags <- function(content, all_blocks = FALSE) {
 }
 
 roxygen_has_inheritance <- function(lines) {
-    matches <- grep("@inheritParams", lines, fixed = TRUE)
-    length(matches) > 0L && any(grepl(r"((?m)^\h*#'\h*@inheritParams(?:\s|$))", lines[matches], perl = TRUE))
+    matches <- grep("@inherit", lines, fixed = TRUE)
+    length(matches) > 0L && any(grepl(r"((?m)^\h*#'\h*@inherit(?:Params)?(?:\s|$))", lines[matches], perl = TRUE))
 }
 
 # Package R/ files can donate documentation to a different source file. An
@@ -29,12 +29,25 @@ roxygen_package_topic_file <- function(uri) {
     is.null(uri) || grepl("/R/[^/]+\\.[rR]$", uri)
 }
 
-roxygen_topic_tag_pattern <- r"(^\h*#'\h*@(param|inheritParams|name|rdname|describeIn)\b)"
+roxygen_topic_tag_pattern <- r"(^\h*#'\h*@(param|inherit(?:Params)?|name|rdname|describeIn)\b)"
 roxygen_topic_name_pattern <- r"((*UCP)^[[:alnum:]_.-]+$)"
 roxygen_param_spelling <- r"(`(?:\\.|[^`\\])*`|\S+)"
 
 roxygen_param_names <- function(spelling) {
     if (startsWith(spelling, "`")) reference_symbol_names(spelling) else strsplit(spelling, ",", fixed = TRUE)[[1L]]
+}
+
+# Both tags take a literal topic word. @inheritParams also accepts an
+# enclosing pair of backticks, even when the topic contains whitespace.
+roxygen_inherit_target <- function(value, general) {
+    if (!nzchar(value)) return(NULL)
+    if (!general && startsWith(value, "`")) {
+        close <- regexpr("`", substring(value, 2L), fixed = TRUE)[[1L]]
+        if (close > 0L) return(list(name = substr(value, 2L, close), start = 1L,
+                rest = trimws(substring(value, close + 2L))))
+    }
+    name <- sub("[[:space:]].*$", "", value, perl = TRUE)
+    list(name = name, start = 0L, rest = trimws(substring(value, nchar(name) + 1L)))
 }
 
 # Keep direct documentation separately from direct types: ordinary prose also
@@ -47,11 +60,11 @@ roxygen_topic_tags <- function(comments, formals) {
     groups <- inherit <- inherit_ranges <- list()
     group_labels <- names <- rdnames <- documented <- character()
     group_tags <- integer()
-    hidden <- FALSE
+    hidden <- general <- FALSE
     for (i in seq_along(starts)) {
         line <- lines[[starts[[i]]]]
         tag <- sub("^@([^[:space:]]+).*$", "\\1", line)
-        if (!tag %in% c("param", "inheritParams", "name", "rdname", "noRd", "describeIn")) next
+        if (!tag %in% c("param", "inheritParams", "inherit", "name", "rdname", "noRd", "describeIn")) next
         continuation <- lines[seq.int(starts[[i]], ends[[i]])[-1L]]
         value <- trimws(paste(c(substring(line, nchar(tag) + 2L), continuation), collapse = " "))
         if (tag == "param") {
@@ -69,12 +82,21 @@ roxygen_topic_tags <- function(comments, formals) {
                 groups[[length(groups) + 1L]] <- strsplit(label, ",\\s*", perl = TRUE)[[1L]]
                 documented <- c(documented, roxygen_param_names(spelling))
             }
-        } else if (tag == "inheritParams") {
-            match <- regmatches(value, regexec(r"((*UCP)^((?:[[:alpha:]][[:alnum:].]*::)?[[:alnum:]_.-]+)(?:\s+(.*))?$)",
-                    value, perl = TRUE))[[1L]]
-            if (length(match)) {
-                donor <- match[[2L]]
-                inherit[[length(inherit) + 1L]] <- list(topic = donor, selector = match[[3L]])
+        } else if (tag == "inheritParams" || tag == "inherit") {
+            target <- roxygen_inherit_target(value, tag == "inherit")
+            if (length(target) && nzchar(target$name)) {
+                donor <- target$name
+                edge <- list(topic = donor, selector = target$rest)
+                if (tag == "inherit") {
+                    general <- TRUE
+                    fields <- strsplit(edge$selector, "[[:space:]]+")[[1L]]
+                    edge$params <- !length(fields) || "params" %in% fields
+                    edge$selector <- ""
+                }
+                # Only literal section/selection words are verified. In
+                # particular, unmatched Rd braces invalidate a roxygen tag.
+                if (grepl("[{}]", value)) edge$unverified <- TRUE
+                inherit[[length(inherit) + 1L]] <- edge
                 # Locate the source name independently of a package qualifier
                 # and any selector. It can start on a continuation line.
                 j <- starts[[i]]
@@ -83,8 +105,14 @@ roxygen_topic_tags <- function(comments, formals) {
                     j <- j + 1L
                     offset <- 0L
                 }
-                at <- regexpr(donor, substring(lines[[j]], offset + 1L), fixed = TRUE)[[1L]]
-                end <- nchar(comments[[j]]) - nchar(lines[[j]]) + offset + at - 1L + nchar(donor)
+                start <- offset + regexpr("\\S", substring(lines[[j]], offset + 1L), perl = TRUE)[[1L]] - 1L + target$start
+                if (!identical(substr(lines[[j]], start + 1L, start + nchar(donor)), donor)) {
+                    # A quoted topic spanning physical lines cannot be
+                    # rewritten as one LSP range.
+                    edge$unverified <- TRUE
+                    inherit[[length(inherit)]] <- edge
+                }
+                end <- nchar(comments[[j]]) - nchar(lines[[j]]) + start + nchar(donor)
                 inherit_ranges[[length(inherit)]] <- c(j, end - nchar(sub("^.*::", "", donor)), end)
             }
         } else if (tag == "noRd") {
@@ -104,8 +132,28 @@ roxygen_topic_tags <- function(comments, formals) {
     # An exactly repeated @param label replaces its earlier description.
     # Overlapping labels (e.g. `a,b` and `a`) remain distinct Rd items.
     keep <- !duplicated(group_labels, fromLast = TRUE)
-    list(documented = unique(documented), groups = groups[keep], group_tags = group_tags[keep], inherit = inherit,
+    # roxygen2 merges fields by each donor's first mention. Only @inheritParams
+    # contributes argument filters, including when @inherit names the same donor.
+    param_order <- NULL
+    if (general) {
+        sources <- vapply(inherit, `[[`, "", "topic")
+        explicit <- vapply(inherit, function(edge) is.null(edge$params), logical(1L))
+        include <- explicit | (vapply(inherit, function(edge) isTRUE(edge$params), logical(1L)) & !sources %in% sources[explicit])
+        selected <- which(include)
+        param_order <- selected[order(match(sources[selected], unique(sources)))]
+    }
+    list(documented = unique(documented), groups = groups[keep], group_tags = group_tags[keep], inherit = inherit, param_order = param_order,
         inherit_ranges = inherit_ranges, names = unique(names), rdnames = unique(rdnames), hidden = hidden)
+}
+
+# Keep section-only topic references available to Rename without attaching
+# parameter hints to functions or scheduling package inference for them.
+roxygen_inherits_params <- function(record) {
+    if (is.null(record$param_order)) length(record$inherit) > 0L else length(record$param_order) > 0L
+}
+
+roxygen_has_topic_uses <- function(hints) {
+    isTRUE(attr(hints, "has_inheritance", exact = TRUE)) || isTRUE(attr(hints, "has_general_inheritance", exact = TRUE))
 }
 
 # A type annotation is one parenthesized code span at the start of a roxygen
@@ -233,7 +281,7 @@ roxygen_topic_declaration <- function(syntax, row) {
 # and nested scopes. Use those gaps to index ordinary title/@param blocks in
 # bulk without materializing the document's navigation tree or walking bodies.
 # FALSE asks for the full syntax path when a block needs richer interpretation.
-roxygen_shallow_prose_index <- function(content, parsed, uri) {
+roxygen_shallow_prose_index <- function(content, parsed, uri, data = NULL, has_inheritance = FALSE) {
     statements <- top_level_statements(parsed)
     refs <- attr(statements, "srcref", exact = TRUE)
     if (!length(refs) || length(refs) != length(statements) || any(grepl("\t", content, fixed = TRUE)) ||
@@ -247,13 +295,26 @@ roxygen_shallow_prose_index <- function(content, parsed, uri) {
     next_statement <- next_statement[keep]
     code <- which(!grepl(r"(^\h*(?:#|$))", content, perl = TRUE))
     keep <- findInterval(comments, code) == findInterval(starts[next_statement] - 1L, code)
-    if (!any(keep)) return(NULL)
+    if (!any(keep)) return(if (has_inheritance) FALSE else NULL)
     next_statement <- next_statement[keep]
-    blocks <- content[comments[keep]]
+    comments <- comments[keep]
+    blocks <- content[comments]
+    detailed <- integer()
+    if (has_inheritance) {
+        # A directive inside a string or nested function can look just like
+        # a top-level comment. Leave it to the syntax index unless every
+        # candidate is in a verified gap immediately preceding a statement.
+        candidates <- grep(r"(^\h*#'\h*@inherit(?:Params)?(?:\s|$))", content, perl = TRUE)
+        at <- match(candidates, comments)
+        if (!length(at) || anyNA(at)) return(FALSE)
+        detailed <- unique(next_statement[at])
+    }
     hidden <- next_statement[grepl(r"(^\h*#'\h*@noRd(?:\h|$))", blocks, perl = TRUE)]
     if (length(hidden)) {
+        if (any(detailed %in% hidden)) return(FALSE)
         visible <- !next_statement %in% hidden
         if (!any(visible)) return(NULL)
+        comments <- comments[visible]
         blocks <- blocks[visible]
         next_statement <- next_statement[visible]
     }
@@ -287,8 +348,21 @@ roxygen_shallow_prose_index <- function(content, parsed, uri) {
             documented = documented, groups = grouped, inherit = list(), row = line - 1L, col = col - 1L)
     }
     keep <- nzchar(keys)
-    if (any(keep)) structure(list(), rows = integer(), cols = integer(),
-        topics = stats::setNames(topics[keep], keys[keep]), uri = uri, has_inheritance = FALSE)
+    if (length(detailed) && !all(detailed %in% owners[keep])) return(FALSE)
+    if (!any(keep)) return(NULL)
+    topics <- stats::setNames(topics[keep], keys[keep])
+    if (length(detailed)) {
+        # The full index supplies donor order, physical ranges and function
+        # metadata for these blocks. Keep ordinary topics in their source order.
+        marked <- comments[next_statement %in% detailed]
+        exact <- member_roxygen_type_index(content, data, uri = uri, allowed_comments = marked)
+        records <- attr(exact, "topics", exact = TRUE)
+        if (!length(records) || !all(names(records) %in% names(topics))) return(FALSE)
+        topics[names(records)] <- records
+        attr(exact, "topics") <- topics
+        return(exact)
+    }
+    structure(list(), rows = integer(), cols = integer(), topics = topics, uri = uri, has_inheritance = FALSE)
 }
 
 # Whitespace and ordinary comments can separate roxygen from its declaration.
@@ -298,10 +372,10 @@ member_roxygen_type_index <- function(content, data, row_offset = 0L, barriers =
     value_source = NULL, uri = NULL, col_offset = 0L, parsed = NULL) {
     inherits <- roxygen_has_inheritance(content)
     plain_topics <- inherits || roxygen_package_topic_file(uri)
-    if (!inherits && !roxygen_has_type_span(content)) {
-        if (!plain_topics || !roxygen_has_topic_tags(content, all_blocks = !is.null(uri))) return(NULL)
+    if ((!inherits || (!is.null(parsed) && roxygen_package_topic_file(uri))) && !roxygen_has_type_span(content)) {
+        if (!inherits && (!plain_topics || !roxygen_has_topic_tags(content, all_blocks = !is.null(uri)))) return(NULL)
         if (!is.null(parsed) && !length(barriers) && is.null(allowed_comments) && !row_offset && !col_offset) {
-            fast <- roxygen_shallow_prose_index(content, parsed, uri)
+            fast <- roxygen_shallow_prose_index(content, parsed, uri, data, inherits)
             if (!identical(fast, FALSE)) return(fast)
         }
     }
@@ -328,6 +402,7 @@ member_roxygen_type_index <- function(content, data, row_offset = 0L, barriers =
     rows <- cols <- integer(length(groups))
     positions <- character(length(groups))
     keys <- names(groups)
+    general <- FALSE
     for (i in seq_along(groups)) {
         key <- keys[[i]]
         group <- groups[[i]]
@@ -340,7 +415,8 @@ member_roxygen_type_index <- function(content, data, row_offset = 0L, barriers =
         statement <- roxygen_declaration_row(data, first)
         fn <- roxygen_function_row(data, first, statement)
         declaration <- roxygen_topic_declaration(data, statement)
-        if (!fn && !isTRUE(declaration$doc_only)) next
+        unsupported_owner <- !fn && !isTRUE(declaration$doc_only)
+        if (unsupported_owner && (!inherits || !any(grepl(r"(^#'\s*@inherit(?:\s|$))", tagged, perl = TRUE)))) next
         marker <- if (fn) fn else first
         if (fn) {
             parts <- syntax_children(data, data$parent_row[[fn]])
@@ -352,6 +428,16 @@ member_roxygen_type_index <- function(content, data, row_offset = 0L, barriers =
         comment_cols <- as.integer(regexpr("#'", content[comment_rows], fixed = TRUE)) - 1L
         comments <- if (is.null(value_source)) tagged else substring(value_source[comment_rows], comment_cols + 1L)
         tags <- roxygen_topic_tags(comments, formals)
+        if (unsupported_owner) {
+            # A general inheritance tag can also decorate data or a class. Keep
+            # its donor dependency for Rename without treating the object as a
+            # documented function or inferring any of its sections.
+            if (!length(tags$inherit)) next
+            tags$param_order <- integer()
+            declaration <- list()
+            tags$names <- character()
+            typed <- FALSE
+        }
         if (typed || length(tags$inherit_ranges)) {
             at_rows <- comment_rows + row_offset - 1L
             at_cols <- comment_cols + ifelse(comment_rows == 1L, col_offset, 0L)
@@ -382,8 +468,13 @@ member_roxygen_type_index <- function(content, data, row_offset = 0L, barriers =
         if ((plain_topics && length(topic)) || length(tags$inherit) || length(hints)) {
             record <- list(topic = topic, page = page, formals = formals, documented = tags$documented,
                 groups = tags$groups, inherit = tags$inherit, row = fn_row - 1L, col = column)
+            if (!is.null(tags$param_order)) {
+                record$param_order <- tags$param_order
+                general <- TRUE
+            }
             if (length(tags$names)) record$fixed_name <- TRUE
             if (length(tags$rdnames)) record$fixed_page <- TRUE
+            if (unsupported_owner) record$unverified_owner <- TRUE
             if (length(tags$inherit_ranges)) {
                 spans <- do.call(rbind, tags$inherit_ranges)
                 record$inherit_ranges <- cbind(at_rows[spans[, 1L]], at_cols[spans[, 1L]] + spans[, 2L],
@@ -400,11 +491,12 @@ member_roxygen_type_index <- function(content, data, row_offset = 0L, barriers =
             occurrences$function_col <- column
             locations[[position]] <- occurrences
         }
-        if (!fn || (is.null(hints) && !length(tags$inherit))) next
+        inherits_params <- roxygen_inherits_params(tags)
+        if (!fn || (is.null(hints) && !inherits_params)) next
         if (is.null(hints)) hints <- list(params = list(), returns = character())
         attr(hints, "occurrences") <- NULL
         attr(hints, "roxygen_key") <- position
-        if (length(tags$inherit)) {
+        if (inherits_params) {
             attr(hints, "roxygen_inherits") <- TRUE
             attr(hints, "roxygen_documented") <- tags$documented
         }
@@ -430,16 +522,17 @@ member_roxygen_type_index <- function(content, data, row_offset = 0L, barriers =
         occurrences <- occurrences[order(occurrences$row, occurrences$start), , drop = FALSE]
         rownames(occurrences) <- NULL
     }
-    has_inheritance <- any(vapply(topics, function(x) length(x$inherit) > 0L, logical(1L)))
+    has_inheritance <- any(vapply(topics, roxygen_inherits_params, logical(1L)))
     structure(result[order], rows = as.integer(rows[order]), cols = as.integer(cols[order]),
-        occurrences = occurrences, topics = topics, uri = uri, has_inheritance = has_inheritance)
+        occurrences = occurrences, topics = topics, uri = uri, has_inheritance = has_inheritance,
+        has_general_inheritance = if (general) TRUE)
 }
 
 # Most documents have no hints. Only repaired indexes assembled before the
 # document URI was known need their function entries stamped afterwards.
 member_type_hint_uri <- function(index, uri) {
     if (is.null(index) || is.null(uri) || identical(attr(index, "uri", exact = TRUE), uri)) return(index)
-    if (!isTRUE(attr(index, "has_inheritance")) && !roxygen_package_topic_file(uri)) {
+    if (!roxygen_has_topic_uses(index) && !roxygen_package_topic_file(uri)) {
         topics <- attr(index, "topics", exact = TRUE)
         keep <- names(topics) %in% names(index)
         sites <- attr(index, "occurrences", exact = TRUE)
@@ -475,9 +568,11 @@ member_merge_type_hints <- function(partial, current) {
     }
     occurrences <- rbind(a, b)
     if (!is.null(occurrences)) occurrences <- occurrences[order(occurrences$row, occurrences$start), , drop = FALSE]
-    has_inheritance <- any(vapply(topics, function(x) length(x$inherit) > 0L, logical(1L)))
+    has_inheritance <- any(vapply(topics, roxygen_inherits_params, logical(1L)))
     structure(c(partial[keep_hints], current)[order], rows = rows[order], cols = cols[order],
-        occurrences = occurrences, topics = topics, has_inheritance = has_inheritance)
+        occurrences = occurrences, topics = topics, has_inheritance = has_inheritance,
+        has_general_inheritance = if (isTRUE(attr(partial, "has_general_inheritance")) ||
+                isTRUE(attr(current, "has_general_inheritance"))) TRUE)
 }
 
 # Failed parses can leave the function keyword and its formals as lexer tokens

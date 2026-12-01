@@ -306,15 +306,18 @@ keep that information. A later assignment updates the inferred type.
 
 `has_title()` inherits the same union for `item` from `item_title()`. The server
 follows `@inheritParams` between source topics in the same file or indexed
-package, including unsaved edits. The class names resolve where the parameter
-was documented. A local `@param` takes precedence, even if it contains only
-prose. With multiple donors, the first applicable description wins. Parameter
+package, including unsaved edits. `@inherit item_title params` and unrestricted
+`@inherit item_title` also inherit parameters. `@inherit item_title title`
+inherits only the title. The class names resolve where the parameter was
+documented. A local `@param` takes precedence, even if it contains only prose.
+With multiple donors, the first applicable description wins. Parameter
 inheritance also supports named selections such as `@inheritParams item_title item`,
 exclusions, and ranges of documented names. Grouped parameters are inherited
 together. Return hints are declared separately. A donor must have a unique
-source topic, usually its function name. The lookup skips `@noRd` donors,
-external installed topics and multi-block shared help pages. Reading these
-hints works without installing `roxygen2`.
+source topic, usually its function name. A qualified donor such as
+`mypkg::item_title` refers to installed help even when editing `mypkg`.
+The server skips installed help, `@noRd` donors and multi-block shared pages.
+Reading source hints works without installing `roxygen2`.
 
 Renaming `item_title` updates the donor name in `@inheritParams item_title`.
 An explicit `@name` keeps the documentation topic stable when its function is
