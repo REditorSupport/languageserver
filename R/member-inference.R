@@ -94,7 +94,8 @@ member_package_context <- function(index, package) {
     context <- list2env(as.list(owner), parent = emptyenv())
     for (name in c("namespace_indices", "namespace_metadata", "document_bindings", "document_s4", "hint_packages", "document_package",
             "document_binding_cache", "document_context_key", "document_cache",
-            "attached_roots", "attached_s4", "methods_attached")) context[[name]] <- index[[name]]
+            "attached_roots", "attached_s4", "methods_attached", "attachment_history", "attachment_names",
+            "import_at", "startup_roots")) context[[name]] <- index[[name]]
     context
 }
 
@@ -384,6 +385,7 @@ member_source_s3_result <- function(generic, classes, actuals, index, caller, at
     }
     if (is.null(method$fn) || isTRUE(context$exhausted)) return(unknown)
     env <- list(.__member_position__ = at)
+    env$.__member_import_at__ <- caller$.__member_import_at__
     registration <- method$registration
     if (is.null(registration) && is.null(method$source) && method$name %in% local) {
         callee <- member_local_value(caller[[method$name]], index, budget, depth, trail)
@@ -397,6 +399,7 @@ member_source_s3_result <- function(generic, classes, actuals, index, caller, at
             if (is.null(method_document) || !identical(method_document$version, method_document$parse_data$version)) return(unknown)
             env$.__member_position__ <- c(Inf, Inf)
             index <- member_context_index(workspace, source$uri, method_document, env$.__member_position__, target)
+            env$.__member_import_at__ <- index$import_at
             if (!is.null(budget$origin_name)) {
                 previous <- budget$document
                 budget$document <- method_document
@@ -407,7 +410,10 @@ member_source_s3_result <- function(generic, classes, actuals, index, caller, at
         # arguments captured by a factory. A later assignment may have the
         # same function body and a different set of captures.
         definition_env <- env
-        if (!is.null(registration)) definition_env$.__member_position__ <- registration$at
+        if (!is.null(registration)) {
+            definition_env$.__member_position__ <- registration$at
+            definition_env$.__member_import_at__ <- NULL
+        }
         callee <- member_infer(target, index, definition_env, depth = depth + 1L, trail = trail, budget = budget)
         if (is.null(callee$function_expr) || (!identical(callee$function_expr, method$fn) &&
                     !identical(s3_function_identity(callee$function_expr), method$body_hash))) return(unknown)
@@ -774,7 +780,7 @@ member_assigned_names <- function(node) {
 member_function_closure <- function(expr, bindings) {
     if (!length(bindings)) return(list())
     # Replacement syntax implicitly invokes a lexical setter.
-    internal <- intersect(names(bindings), c("$<-", "[[<-", "@<-", member_s7_setters, ".__member_position__", ".__member_properties__",
+    internal <- intersect(names(bindings), c("$<-", "[[<-", "@<-", member_s7_setters, ".__member_position__", ".__member_import_at__", ".__member_properties__",
             ".__s4_classes__", ".__s7_package__", ".__s7_constructing__"))
     if (length(internal) == length(bindings)) return(bindings)
     referenced <- setdiff(member_syntax_names(expr), names(expr[[2L]]))
@@ -1328,6 +1334,11 @@ member_infer <- function(
     }
     apply_function <- function(key = NULL, self = NULL, actuals = list(),
         fn = NULL, lexical = package_env, dispatch = NULL, r6_initialize = FALSE, fallback_result = NULL) {
+        # A local function looks up attached objects when its body runs.
+        # Its captured assignments still carry their own evaluation positions.
+        if (is.null(key) && !is.null(lexical$.__member_position__) && length(index$attachment_history)) {
+            lexical$.__member_import_at__ <- bindings$.__member_import_at__ %s3_or% bindings$.__member_position__
+        }
         if (!is.null(key)) {
             aliases <- character()
             while (is.symbol(member_lookup(index$definitions, key))) {
@@ -2207,6 +2218,7 @@ member_infer <- function(
             doc <- workspace$documents$get(callee$function_uri, NULL)
             if (is.null(doc) || !identical(doc$version, doc$parse_data$version)) return(unknown)
             index <- member_context_index(workspace, doc$uri, doc, c(Inf, Inf), callee$function_expr)
+            bindings$.__member_import_at__ <- index$import_at
             if (!is.null(budget$origin_name)) {
                 previous <- budget$document
                 budget$document <- doc

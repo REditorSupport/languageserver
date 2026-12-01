@@ -82,9 +82,13 @@ roxygen_inherited_groups <- function(record, uri, donor) {
             list(names = names, origin = origin)
         })
         needed <- setdiff(topic$formals, topic$documented)
-        if (!length(needed) || !length(topic$inherit)) return(list(groups = groups, complete = TRUE))
-        sources <- vapply(topic$inherit, `[[`, "", "topic")
+        edges <- topic$inherit
+        if (!is.null(topic$param_order)) edges <- edges[topic$param_order]
+        if (!length(needed) || !length(edges)) return(list(groups = groups, complete = TRUE))
+        sources <- vapply(edges, `[[`, "", "topic")
         for (ref in unique(sources)) {
+            from <- edges[sources == ref]
+            if (any(vapply(from, function(edge) isTRUE(edge$unverified), logical(1L)))) return(list(groups = groups, complete = FALSE))
             parent <- donor(ref)
             if (is.null(parent) || length(path) >= 32L) return(list(groups = groups, complete = FALSE))
             id <- paste(parent$uri, parent$row, parent$col, sep = "\n")
@@ -97,7 +101,7 @@ roxygen_inherited_groups <- function(record, uri, donor) {
                 if (branch$complete) expanded[[id]] <- branch
             }
             inherited <- branch$groups
-            selectors <- vapply(topic$inherit[sources == ref], `[[`, "", "selector")
+            selectors <- vapply(from, `[[`, "", "selector")
             available <- unlist(lapply(inherited, `[[`, "names"), use.names = FALSE)
             selected <- available
             if (all(nzchar(selectors))) {
@@ -159,11 +163,10 @@ roxygen_effective_params <- function(hints, workspace, document, hint_wait = NUL
     versioned <- is.null(root) || (!is.null(index$revision) && !is.null(workspace$s3_revision))
     cache <- if (is.null(hint_wait) && !recovered && !is.null(owner) && versioned) {
         peers <- if (!is.null(root)) c(index$revision, workspace$s3_revision, workspace$documents$size())
-        analysis_cache(owner, "inherited-params", list(owner$parse_generation, data$content_key, peers), max_bytes = 512L * 1024L)
+        analysis_cache(owner, "inherited-params", list(owner$parse_generation, data$content_key, peers, roxygen_hint_mode()), max_bytes = 512L * 1024L)
     }
     hit <- analysis_cache_get(cache, key)
     if (hit$hit) return(hit$value)
-    package <- data$document_package
     catalog <- new.env(parent = emptyenv())
     locate <- function(record, uri) {
         record$uri <- uri
@@ -200,17 +203,10 @@ roxygen_effective_params <- function(hints, workspace, document, hint_wait = NUL
         assign(name, result, catalog)
         result
     }
-    donor <- function(ref) {
-        parts <- strsplit(ref, "::", fixed = TRUE)[[1L]]
-        if (length(parts) == 2L) {
-            if (is.null(root) && is.null(package)) return(NULL)
-            if (is.null(package)) {
-                package <<- tryCatch(as.character(read.dcf(file.path(root, "DESCRIPTION"), fields = "Package")[[1L]]),
-                    error = function(e) "")
-            }
-            if (!identical(parts[[1L]], package)) return(NULL)
-        }
-        name <- utils::tail(parts, 1L)
+    donor <- function(name) {
+        # roxygen2 looks up every qualified donor in installed help, including
+        # a reference to the package currently being edited.
+        if (grepl("::", name, fixed = TRUE)) return(NULL)
         if (!is.null(hint_wait) && !is.null(root)) s3_record_topic_wait(hint_wait, workspace, root)
         matches <- lookup(name)
         owners <- Filter(function(x) identical(x$topic, name), matches)
@@ -233,7 +229,7 @@ roxygen_effective_params <- function(hints, workspace, document, hint_wait = NUL
 # donor declaration, with that document's imports, class definitions and origins.
 member_inherited_hint_value <- function(record, workspace, budget, index = NULL) {
     links <- attr(record$types, "roxygen_class_links", exact = TRUE)
-    if (length(links) && isTRUE(budget$explicit_hints_only)) return(NULL)
+    if (length(links) && !roxygen_advisory_allowed(budget)) return(NULL)
     doc <- roxygen_hint_document(workspace, record$uri)
     if (!is.null(budget$hint_wait)) s3_record_hint_wait(budget$hint_wait, workspace, doc, record$types, uri = record$uri)
     if (is.null(doc)) return(member_value(reason = "unavailable_hint_donor"))

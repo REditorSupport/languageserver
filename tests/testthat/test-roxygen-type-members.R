@@ -148,4 +148,15 @@ test_that("package files share return hints and invalidate providers on a docume
     expect_setequal(hinted_members(caller, 0L, "wrapper()$"), c("second", "clone"))
     update(factory$document, c("#' @return A record.", "factory <- function() opaque()"))
     expect_length(hinted_members(caller, 0L, "wrapper()$"), 0L)
+
+    package <- member_generic_index("")
+    package$package <- "recordfixture"
+    package$roots <- list(records = member_value(type = "list", fields = list(entry = member_literal(1L))))
+    workspace$member_metadata$set("recordfixture", member_index_freeze(package))
+    open("records.R", c("#' @return (`list`)", "read_records <- function() records",
+            "read_alias <- read_records", "suppressMessages(library(recordfixture))"))
+    for (call in c("read_records()$", "read_alias()$")) {
+        update(caller$document, paste0(call, "entry"))
+        expect_identical(hinted_members(caller, 0L, call), "entry", info = call)
+    }
 })

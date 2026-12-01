@@ -4,6 +4,23 @@ roxygen_authoritative_types <- function(types) {
     length(types) > 0L && !length(attr(types, "roxygen_class_links", exact = TRUE))
 }
 
+# A union is usable only if all its alternatives can participate. Cache the
+# affected tag lists once so toggling advisory hints can reuse the same parse.
+roxygen_index_explicit_tags <- function(hints) {
+    explicit <- list()
+    for (tag in names(hints)) {
+        values <- hints[[tag]]
+        if (tag == "returns") {
+            if (length(values) && !roxygen_authoritative_types(values)) explicit$returns <- character()
+        } else if (length(values)) {
+            weak <- vapply(values, function(types) length(attr(types, "roxygen_class_links", exact = TRUE)) > 0L, logical(1L))
+            if (any(weak)) explicit[[tag]] <- values[!weak]
+        }
+    }
+    if (length(explicit)) attr(hints, "roxygen_explicit_tags") <- explicit
+    hints
+}
+
 # A marker is split into nominal types before any of its candidates are used.
 # Keep source offsets in code points, including whitespace in a wrapped span.
 roxygen_type_atom <- function(text, class_phrase) {

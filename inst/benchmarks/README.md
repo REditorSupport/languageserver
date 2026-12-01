@@ -108,7 +108,7 @@ classes with 100 inherited slots and computed prototypes.
 To compare the leading type markers, run
 `Rscript --vanilla inst/benchmarks/roxygen-type-formats.R /path/to/unpacked/packages 5`.
 It times candidate scans on the ranked package sources, indexes representative
-files, and checks first and repeated completion for each spelling.
+files, and checks first and repeated completion for each spelling with advisory hints enabled.
 
 ### R6 field documentation
 

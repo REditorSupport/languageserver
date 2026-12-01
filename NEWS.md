@@ -1,5 +1,9 @@
 # languageserver (development)
 
+- Offer member completion for package objects when `library()` or `require()`
+  is called inside `suppressPackageStartupMessages()`, `try()`, `tryCatch()`,
+  or another supported base R wrapper, including on the first completion request.
+
 - Fix a native symbol collision that broke `collections` stack operations
   when languageserver was loaded first in webR (#902).
 
@@ -7,17 +11,17 @@
   `@return` descriptions. In this example, `box$` inside the function and
   `copy_box(Box$new())$` at the call site both offer `value`. A function that
   sometimes returns `NULL` can use `` @return (`Box | NULL`) ``.
-  A description can also begin with a Markdown class link such as
-  `` [`Box`] `` or an Rd marker such as `[\code{Box}]`. A hint after
-  grouped parameter names applies to each argument. Markdown links are
-  resolved in the scope of the documented declaration for member completion.
+  A description can also begin with an Rd marker such as `[\code{Box}]`.
+  A hint after grouped parameter names applies to each argument. Enable
+  `r.lsp.roxygen_advisory_type_hints` (off by default) to use verified
+  Markdown class links such as `` [`Box`] `` and class descriptions for member completion.
   S3 dispatch and Rename require explicit type markers. Set
   `r.lsp.roxygen_type_hints` to `false` to disable documentation-derived inference.
   Renaming a generator updates its references in type annotations.
-  A function can also use `@inheritParams` to share argument hints with a
-  source topic in the same file or package. Rename updates verified donor
-  names and declines ambiguous changes. Explicit local parameter
-  documentation takes precedence. R6 `@field`, S4 `@slot` and S7 `@prop`
+  A function can inherit argument hints from a local source topic with
+  `@inheritParams donor`, `@inherit donor params`, or `@inherit donor`.
+  Local `@param` descriptions take precedence. Renaming a donor function
+  also updates verified references to its default topic name in these tags. R6 `@field`, S4 `@slot` and S7 `@prop`
   support the same syntax. In the example below, completion inside
   `stored_value()` follows the `ANY` slot and offers the box's `value` field.
 
@@ -30,7 +34,7 @@
   stored_value <- function(crate) crate@contents$value
   stored_value(Crate(contents = Box$new()))  # 1L
 
-  #' @param box [`Box`] A box to copy.
+  #' @param box (`Box`) A box to copy.
   #' @return [\code{Box}] A copy of the box.
   copy_box <- function(box) box$clone()
 

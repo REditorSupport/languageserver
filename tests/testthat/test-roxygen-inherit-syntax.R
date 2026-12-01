@@ -64,7 +64,7 @@ test_that("only top-level declarations publish donor names", {
     expect_null(r[[2L]]$topic)
     expect_null(r[[3L]]$topic)
     expect_identical(r[[2L]]$inherit, list(list(topic = "hidden", selector = "")))
-    expect_false(any(vapply(index, function(h) identical(attr(h, "roxygen_key"), "12:15"), logical(1L))))
+    expect_identical(r[["12:15"]]$inherit, list(list(topic = "dynamic()", selector = "")))
     expect_identical(r[[length(r)]]$topic, "explicit")
     expect_identical(r[[length(r)]]$page, "page")
 })
@@ -200,5 +200,42 @@ test_that("uncommon prose blocks retain complete topic and parameter semantics",
         info <- utils::getParseData(parsed)
         expected <- member_roxygen_type_index(lines, info, uri = "file:///pkg/R/topics.R")
         expect_identical(member_roxygen_type_index(lines, info, uri = "file:///pkg/R/topics.R", parsed = parsed), expected)
+    }
+})
+
+test_that("sparse inheritance keeps ordinary package topics on the prose indexing path", {
+    uri <- "file:///pkg/R/sparse.R"
+    plain <- as.vector(rbind("#' Ordinary topic.", "#' @param x,y A group.",
+            sprintf("f%d <- function(x, y) x", 1:20)))
+    lines <- c(plain, "#' Title only.", "#' @inherit f2 title", "first <- function(x, y) x",
+        "#' @inherit f1 params details", "#' @inheritParams f2 y", "second <- function(x, y) x",
+        "#' Final topic.", "last <- function(x) x")
+    parsed <- parse(text = lines, keep.source = TRUE)
+    data <- utils::getParseData(parsed)
+    expected <- member_roxygen_type_index(lines, data, uri = uri)
+    full <- roxygen_topic_tags
+    counted <- new.env(parent = emptyenv())
+    counted$blocks <- 0L
+    testthat::local_mocked_bindings(roxygen_topic_tags = function(...) {
+        counted$blocks <- counted$blocks + 1L
+        full(...)
+    }, .package = "languageserver")
+    actual <- member_roxygen_type_index(lines, data, uri = uri, parsed = parsed)
+    expect_identical(actual, expected)
+    expect_identical(counted$blocks, 2L)
+
+    # Verification also covers owners which cannot use the simple assignment path.
+    for (extra in list(
+        c("#' @inherit f1 title", "object <- 1L"),
+        c("outer <- function() {", "    #' @inherit f2 params", "    inner <- function(x) x", "}"),
+        c("#' @noRd", "#' @inherit f1 params", "hidden <- function(x) x"),
+        c('text <- r"(first', "#' @inherit f1 title", 'last)"'),
+        c("#' @name other", "#' @inherit f1 details", "NULL")
+    )) {
+        content <- c(lines, extra)
+        parsed <- parse(text = content, keep.source = TRUE)
+        data <- utils::getParseData(parsed)
+        expect_identical(member_roxygen_type_index(content, data, uri = uri, parsed = parsed),
+            member_roxygen_type_index(content, data, uri = uri))
     }
 })

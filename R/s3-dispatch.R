@@ -435,7 +435,7 @@ s3_context <- function(uri, workspace, document, at) {
             all(vapply(context$sources, function(source) !is.null(source$content_key), logical(1L)))) {
         context$binding_cache <- analysis_cache(document, "s3-bindings",
             list(metadata = metadata$identity(), revision = metadata$revision(), namespace = namespace$key,
-                member_metadata = s3_member_metadata_key(workspace), roxygen = roxygen_type_hints_enabled()),
+                member_metadata = s3_member_metadata_key(workspace), roxygen = roxygen_hint_mode()),
             max_bytes = 4 * 1024^2)
         context$binding_keys <- new.env(parent = emptyenv())
         context$source_uris <- vapply(context$sources, `[[`, "", "uri")
@@ -637,7 +637,7 @@ resolve_s3_call <- function(uri, workspace, document, point, hover = FALSE, call
     }
     revision <- if (is.function(workspace$s3_metadata$revision)) workspace$s3_metadata$revision() else NULL
     identity <- list(s3 = if (is.function(workspace$s3_metadata$identity)) workspace$s3_metadata$identity() else workspace$s3_metadata,
-        members = s3_member_metadata_key(workspace), roxygen = roxygen_type_hints_enabled())
+        members = s3_member_metadata_key(workspace), roxygen = roxygen_hint_mode())
     if (!identical(document$s3_identity, identity)) {
         document$s3_calls$clear()
         document$s3_identity <- identity
@@ -1077,7 +1077,7 @@ s3_member_constructor_ready <- function(workspace, document, location, packages)
 s3_hint_worker_waiting <- function(workspace, document, manager, types = NULL) {
     if (is.null(workspace$s3_hint_workers) || !workspace$s3_hint_workers$has(document$uri) || !manager$has(document$uri)) return(FALSE)
     data <- document$parse_data$member_data
-    packages <- if (is.null(types)) data$type_hint_packages else unique(unlist(data$type_hint_dependencies[types], use.names = FALSE))
+    packages <- if (is.null(types)) roxygen_document_hint_packages(data) else roxygen_type_dependency_packages(data, types)
     metadata <- workspace$member_metadata
     any(vapply(packages, function(package) {
         catalog <- if (is.function(metadata$catalog)) metadata$catalog(package) else if (is.function(metadata$get)) metadata$get(package, NULL)

@@ -1,5 +1,5 @@
-# Persist donor consumers and distinguish advisory mentions in class references.
-index_cache_version <- 23L
+# Topic summaries record general inheritance references and their parameter sections.
+index_cache_version <- 26L
 
 #' Recognize a package without recursively searching a workspace
 #' @noRd

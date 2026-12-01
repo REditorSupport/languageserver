@@ -184,6 +184,12 @@ test_that("the first LSP reply uses a closed package donor and follows its unsav
         intersect(vapply(reply$items, `[[`, "", "label"), c("old_member", "new_member"))
     }
     open(path, use)
+    expect_length(members(), 0L)
+    notify(client, "workspace/didChangeConfiguration", list(settings = list(roxygen_advisory_type_hints = TRUE)))
+    expect_identical(members(), "old_member")
+    notify(client, "workspace/didChangeConfiguration", list(settings = list(r = list(lsp = list(roxygen_advisory_type_hints = FALSE)))))
+    expect_length(members(), 0L)
+    notify(client, "workspace/didChangeConfiguration", list(settings = list(roxygen_advisory_type_hints = TRUE)))
     expect_identical(members(), "old_member")
     signature <- respond_signature(client, path, c(1L, nchar("use <- function(x) x$old_member(")), retry = FALSE)
     expect_identical(signature$signatures[[1L]]$label, "old_member(count = 1L)")

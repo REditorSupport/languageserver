@@ -1,4 +1,11 @@
+local_advisory_hints <- function() {
+    old <- lsp_settings$get("roxygen_advisory_type_hints")
+    withr::defer(lsp_settings$set("roxygen_advisory_type_hints", old), envir = parent.frame())
+    lsp_settings$set("roxygen_advisory_type_hints", TRUE)
+}
+
 test_that("documented links require class evidence from the named package", {
+    local_advisory_hints()
     linked <- function(types, proof = types) structure(types, roxygen_class_links = proof)
     index <- member_generic_index("")
     index$hint_packages <- c("base", "stats", "registered")
@@ -41,6 +48,7 @@ test_that("documented links require class evidence from the named package", {
 })
 
 test_that("advisory formal, return and field types suggest members without selecting dispatch", {
+    local_advisory_hints()
     definitions <- c('Box <- R6::R6Class("Box", public = list(item = 1L, step = function() self))',
         'paint <- function(x, ...) UseMethod("paint")',
         "paint.Box <- function(x, stroke = TRUE) x", "paint.article <- function(x, bad = TRUE) x",
@@ -94,6 +102,7 @@ test_that("advisory formal, return and field types suggest members without selec
 })
 
 test_that("donor caches distinguish linked topics and explicit nominal types in the same declaration", {
+    local_advisory_hints()
     f <- provider_fixture(c("article <- function() NULL", "donor <- function(left, right) NULL"))
     direct <- list(types = "article", uri = f$uri, row = 1L, col = 0L)
     linked <- direct
@@ -112,6 +121,7 @@ test_that("donor caches distinguish linked topics and explicit nominal types in 
 })
 
 test_that("qualified Polars class links retain the returned group-by methods", {
+    local_advisory_hints()
     skip_if_not_installed("polars")
     f <- provider_fixture(c("#' @param data [`polars::polars_data_frame`] Input.",
             "aggregate <- function(data, grp) data$group_by(grp)$agg()"))
@@ -126,6 +136,7 @@ test_that("qualified Polars class links retain the returned group-by methods", {
 })
 
 test_that("warm advisory receiver shapes never establish references, rename or a generic's return", {
+    local_advisory_hints()
     lines <- c('Box <- R6::R6Class("Box", public = list(step = function() self))',
         "#' @param x [`Box`] A receiver.", "weak <- function(x) x$step()",
         "#' @param x (`Box`) A receiver.", "strong <- function(x) x$step()",
@@ -170,6 +181,7 @@ test_that("the original spelling of each class occurrence governs its rename", {
 })
 
 test_that("advisory class links do not select S7 method results", {
+    local_advisory_hints()
     skip_if_not_installed("S7")
     lines <- c("library(S7)", 'render <- new_generic("render", "x")',
         "#' @returns (`list`) Output.",
@@ -191,6 +203,7 @@ test_that("advisory class links do not select S7 method results", {
 })
 
 test_that("an unused advisory argument preserves an independently established S3 class", {
+    local_advisory_hints()
     lines <- c('Box <- R6::R6Class("Box", public = list(item = TRUE))',
         'ignore <- function(unused) structure(list(), class = "record")',
         "forward <- function(value) value", 'render <- function(x, ...) UseMethod("render")',

@@ -451,6 +451,25 @@ noncallable_definitions <- function(definitions, names) {
     names[!vapply(definitions[names], function(def) identical(def$type, "function"), logical(1L))]
 }
 
+# These base functions force the listed arguments in the caller's environment.
+# Order matters for tryCatch(), whose finally expression runs on exit.
+base_wrapper_arguments <- list(
+    system.time = "expr", try = "expr", tryCatch = c("expr", "finally"),
+    withCallingHandlers = "expr", withRestarts = "expr", allowInterrupts = "expr",
+    suspendInterrupts = "expr", suppressPackageStartupMessages = "expr",
+    suppressMessages = "expr", suppressWarnings = "expr",
+    force = "x", identity = "x", invisible = "x"
+)
+
+wrapper_argument_positions <- function(expr, name) {
+    fn <- get(name, envir = baseenv(), inherits = FALSE)
+    if (is.primitive(fn)) fn <- args(fn)
+    positions <- as.list(expr)
+    positions[-1L] <- seq_along(expr)[-1L]
+    call <- tryCatch(match.call(fn, as.call(positions), expand.dots = FALSE), error = function(e) NULL)
+    unlist(as.list(call)[intersect(base_wrapper_arguments[[name]], names(call))], use.names = TRUE)
+}
+
 parser_hooks <- list(
     "{" = function(expr, action) {
         children <- as.list(expr)[-1L]
@@ -542,17 +561,7 @@ parser_hooks <- list(
             packages <- vapply(call[["..."]], as.character, character(1L))
             action$update(packages = packages)
         }
-    },
-    "system.time" = function(expr, action) action$parse_args("expr"),
-    "try" = function(expr, action) action$parse_args("expr"),
-    "tryCatch" = function(expr, action) action$parse_args(c("expr", "finally")),
-    "withCallingHandlers" = function(expr, action) action$parse_args("expr"),
-    "withRestarts" = function(expr, action) action$parse_args("expr"),
-    "allowInterrupts" = function(expr, action) action$parse_args("expr"),
-    "suspendInterrupts" = function(expr, action) action$parse_args("expr"),
-    "suppressPackageStartupMessages" = function(expr, action) action$parse_args("expr"),
-    "suppressMessages" = function(expr, action) action$parse_args("expr"),
-    "suppressWarnings" = function(expr, action) action$parse_args("expr")
+    }
 )
 
 parse_expr <- function(content, expr, env, srcref = attr(expr, "srcref")) {
@@ -576,7 +585,11 @@ parse_expr <- function(content, expr, env, srcref = attr(expr, "srcref")) {
     } else if (is_simple_call(expr)) {
         f <- fun_string(expr[[1L]])
         fun <- parser_hooks[[f]]
-        if (is.function(fun)) {
+        if (!is.null(base_wrapper_arguments[[f]])) {
+            for (i in wrapper_argument_positions(expr, f)) {
+                if (is.call(expr[[i]])) parse_expr(content, expr[[i]], env, srcref)
+            }
+        } else if (is.function(fun)) {
             action <- list(
                 update = function(...) {
                     updates <- list(...)
@@ -660,17 +673,6 @@ parse_expr <- function(content, expr, env, srcref = attr(expr, "srcref")) {
                         parse_expr(content, expr, env, srcref_override)
                     } else {
                         parse_expr(content, expr, env, srcref)
-                    }
-                },
-                parse_args = function(args) {
-                    fn <- tryCatch(eval(expr[[1L]], globalenv()), error = function(e) NULL)
-                    if (is.function(fn)) {
-                        call <- match.call(fn, expr, expand.dots = FALSE)
-                        for (arg in args) {
-                            if (is.call(call[[arg]])) {
-                                parse_expr(content, call[[arg]], env, srcref)
-                            }
-                        }
                     }
                 }
             )
@@ -863,7 +865,9 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
     hints <- member_type_hint_uri(member_merge_type_hints(if (is_rmarkdown) literate$type_hints else recovery$type_hints, hints), uri)
     env$member_data <- member_document_index(content, expr, data, recovery$incomplete_lines,
         defer_small_scopes = is_rmarkdown && length(incomplete_lines) > 0L, value_source = value_source,
-        verified = verified, type_hints = hints)
+        verified = verified, type_hints = hints,
+        recovered_imports = if (!is.null(recovery)) member_projected_imports(expr, incomplete_lines, env$syntax_data),
+        wrapper_syntax = env$syntax_data)
     env$member_data$hint_comments <- if (is_rmarkdown) literate$hint_comments else recovery$hint_comments
     env$member_data$damaged_type_blocks <- if (is_rmarkdown) literate$damaged_type_blocks else recovery$damaged_type_blocks
     if (is_rmarkdown && length(literate$member_packages)) {
@@ -968,7 +972,8 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
         env$member_data$type_hint_packages <- unique(unlist(dependencies, use.names = FALSE))
         sites <- attr(hints, "occurrences", exact = TRUE)
         if (any(sites$advisory)) {
-            explicit <- unique(sites$type[!sites$advisory])
+            explicit <- unique(sites$type[!sites$advisory_hint])
+            env$member_data$advisory_only_types <- setdiff(names(dependencies), explicit)
             env$member_data$s3_hint_packages <- as.character(unique(unlist(dependencies[explicit], use.names = FALSE)))
         }
     }
@@ -994,16 +999,33 @@ s3_document_hint_packages <- function(data) {
     if (is.null(data$s3_hint_packages)) data$type_hint_packages else data$s3_hint_packages
 }
 
-member_package_request <- function(parse_data) {
-    namespaces <- parse_data$member_data$packages
-    only <- parse_data$member_data$hint_only_packages
-    if (length(only)) {
-        if (!roxygen_type_hints_enabled()) namespaces <- setdiff(namespaces, only)
-        else if (!isTRUE(lsp_settings$get("member_completion"))) {
-            explicit <- if (isTRUE(lsp_settings$get("s3_dispatch"))) s3_document_hint_packages(parse_data$member_data)
-            namespaces <- setdiff(namespaces, setdiff(only, explicit))
-        }
+# Only enabled providers need models from documentation. Executable code
+# always retains its namespaces, including packages also mentioned in prose.
+roxygen_document_hint_packages <- function(data, members = isTRUE(lsp_settings$get("member_completion"))) {
+    if (!roxygen_type_hints_enabled()) return(NULL)
+    if (members && (is.null(data$s3_hint_packages) || isTRUE(lsp_settings$get("roxygen_advisory_type_hints")))) {
+        return(data$type_hint_packages)
     }
+    if (members || isTRUE(lsp_settings$get("s3_dispatch"))) s3_document_hint_packages(data)
+}
+
+roxygen_type_dependency_packages <- function(data, types) {
+    if (length(data$advisory_only_types) && !isTRUE(lsp_settings$get("roxygen_advisory_type_hints"))) {
+        types <- setdiff(types, data$advisory_only_types)
+    }
+    unique(unlist(data$type_hint_dependencies[types], use.names = FALSE))
+}
+
+member_request_namespaces <- function(data, namespaces = data$packages) {
+    only <- data$hint_only_packages
+    if (length(only)) {
+        namespaces <- setdiff(namespaces, setdiff(only, roxygen_document_hint_packages(data)))
+    }
+    namespaces
+}
+
+member_package_request <- function(parse_data) {
+    namespaces <- member_request_namespaces(parse_data$member_data)
     list(
         packages = normalize_package_request(parse_data$packages),
         namespace_packages = normalize_package_request(unique(namespaces))
@@ -1490,8 +1512,8 @@ resolve_task <- function(self, uri, document, packages, delay = 0, namespace_pac
     package_requests <- length(packages) > 0L || length(namespace_packages) > 0L
     prepare_s3 <- isTRUE(lsp_settings$get("s3_dispatch"))
     members_enabled <- isTRUE(lsp_settings$get("member_completion"))
-    hinted <- if (roxygen_type_hints_enabled()) document$parse_data$member_data$type_hint_packages
-    member_packages <- if (!members_enabled && prepare_s3 && roxygen_type_hints_enabled()) s3_document_hint_packages(document$parse_data$member_data)
+    hinted <- roxygen_document_hint_packages(document$parse_data$member_data, members_enabled)
+    member_packages <- if (!members_enabled && prepare_s3 && roxygen_type_hints_enabled()) hinted
     prepare_members <- package_requests && (members_enabled || length(member_packages) > 0L)
     if (prepare_members && length(hinted)) {
         workspace <- self$get_workspace(uri)

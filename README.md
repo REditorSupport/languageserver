@@ -276,8 +276,7 @@ directory. Document links also recognize static paths assembled with
 
 Start a roxygen `@param`, `@return`, or `@returns` description with a type
 marker. For new documentation, use a parenthesized code span such as
-`` (`Book`) `` or `` (`Book | Film`) ``. The server also reads a leading
-Markdown class link such as `` [`Book`] `` or an Rd marker such as
+`` (`Book`) `` or `` (`Book | Film`) ``. The server also reads an Rd marker such as
 `[\code{Book}]`. The description can begin on the next roxygen line. One
 marker after `@param left,right` applies to both arguments.
 
@@ -291,7 +290,7 @@ item_title <- function(item) item$title
 #' @inheritParams item_title
 has_title <- function(item) nzchar(item$title)
 
-#' @param left,right [`Book`] Books to compare.
+#' @param left,right (`Book`) Books to compare.
 same_title <- function(left, right) identical(left$title, right$title)
 
 #' @return
@@ -311,8 +310,11 @@ resolve these members without executing `unserialize()`. When the body itself
 reveals a more specific result, such as a list with known fields, the providers
 keep that information. A later assignment updates the inferred type.
 
-For member completion, a Markdown link supplies a type when its target resolves to a known class
-or built-in type in the declaration's scope. In `` [`Book`] or [`Film`] ``
+Enable `r.lsp.roxygen_advisory_type_hints`, or set
+`options(languageserver.roxygen_advisory_type_hints = TRUE)` in `.Rprofile`, to
+use Markdown class links and class descriptions for member completion. With
+this option enabled, a link supplies a type when its target resolves to a
+known class or built-in type in the declaration's scope. In `` [`Book`] or [`Film`] ``
 both alternatives must resolve. The server also recognizes an opening phrase
 such as ``An object of class [`Book`].`` or ``The [`Book`] object to read.``
 A description such as ``A list of [`Book`] objects.`` leaves the type to
@@ -322,24 +324,27 @@ treating a documented class name as a variable reference. Markdown topics and
 natural-language class descriptions provide advisory evidence for completion.
 
 Set `r.lsp.roxygen_type_hints` to `false` to disable documentation-derived
-inference independently of member completion and S3 dispatch. The setting
-takes effect on open files. The parenthesized form can name a user-defined S3 class
+inference independently of member completion and S3 dispatch. Both settings
+take effect on open files. The parenthesized form can name a user-defined S3 class
 which has no generator binding.
 
 `has_title()` inherits the same union for `item` from `item_title()`. The server
 follows `@inheritParams` between source topics in the same file or indexed
-package, including unsaved edits. The class names resolve where the parameter
-was documented. A local `@param` takes precedence, even if it contains only
-prose. With multiple donors, the first applicable description wins. Parameter
+package, including unsaved edits. `@inherit item_title params` and unrestricted
+`@inherit item_title` also inherit parameters. `@inherit item_title title`
+inherits only the title. The class names resolve where the parameter was
+documented. A local `@param` takes precedence, even if it contains only prose.
+With multiple donors, the first applicable description wins. Parameter
 inheritance also supports named selections such as `@inheritParams item_title item`,
 exclusions, and ranges of documented names. Grouped parameters are inherited
 together. Return hints are declared separately. A donor must have a unique
-source topic, usually its function name. The lookup skips `@noRd` donors,
-external installed topics and multi-block shared help pages. Reading these
-hints works without installing `roxygen2`. Renaming an implicitly named donor
-also updates verified `@inheritParams` uses. Explicit `@name` topics keep
-their documented names. Rename declines edits that would capture another
-topic or invalidate an inherited parameter or selector.
+source topic, usually its function name. A qualified donor such as
+`mypkg::item_title` refers to installed help even when editing `mypkg`.
+The server skips installed help, `@noRd` donors and multi-block shared pages.
+Reading source hints works without installing `roxygen2`. Renaming an
+implicitly named donor also updates verified `@inheritParams` uses. Explicit
+`@name` topics keep their documented names. Rename declines edits that would
+capture another topic or invalidate an inherited parameter or selector.
 
 Renaming the `Book` generator updates its references in the type annotations.
 An ordinary comment or blank line between a roxygen block and the function
@@ -546,6 +551,7 @@ settings | default | description
 `r.lsp.completion_label_details` | `false` | show inline function signatures and value/type tips for members and ordinary symbols when supported by the editor; selected-item details remain available
 `r.lsp.max_completions` | 200 | maximum number of completion items
 `r.lsp.roxygen_type_hints` | `true` | use documented types alongside ordinary code and class inference
+`r.lsp.roxygen_advisory_type_hints` | `false` | also use verified Markdown class links and class descriptions for member completion when roxygen type hints are enabled
 `r.lsp.s3_dispatch` | `true` | use static S3 dispatch for argument completion, hover and signature help, independently of member completion
 `r.lsp.member_completion` | `true` | use static analysis for `$` member and S4 `@` slot completion, named arguments, signature help, hover and go-to-definition when a source location is available
 `r.lsp.lint_cache` | `false` | toggle caching of lint results

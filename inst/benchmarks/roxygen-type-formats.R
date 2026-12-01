@@ -34,6 +34,8 @@ for (file in intersect(selected, names(sources))) {
     cat(sprintf("%-23s  sites %3d  index %7.3f ms\n", file, NROW(sites), milliseconds(index, 10L)))
 }
 
+# Include opt-in evidence when timing its completion paths.
+invisible(ns$lsp_settings$set("roxygen_advisory_type_hints", TRUE))
 workspace <- ns$Workspace$new(NULL)
 formats <- c(canonical = "(`Box`)", markdown = "[`Box`]", rd = "[\\code{Box}]", class = "An object of class [Box].")
 if (!exists("roxygen_leading_types", ns, inherits = FALSE)) formats <- formats["canonical"]

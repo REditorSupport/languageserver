@@ -59,7 +59,7 @@ member_type_generator <- function(name, package, index, bindings, budget) {
 # calling constructors or inspecting the user's session.
 member_hinted_value <- function(types, index, bindings, budget, class_links = attr(types, "roxygen_class_links", exact = TRUE)) {
     if (!length(types) || length(types) > max_type_hint_alternatives || !roxygen_type_hints_enabled() ||
-            (length(class_links) && isTRUE(budget$explicit_hints_only))) return(NULL)
+            (length(class_links) && !roxygen_advisory_allowed(budget))) return(NULL)
     resolve <- function(type) {
         previous <- budget$resolving_hints
         if (type %in% previous || length(previous) >= 32L || isTRUE(budget$exhausted)) {
@@ -195,9 +195,48 @@ member_class_hint <- function(types, index, bindings) {
     list(types = types, bindings = bindings[intersect(names(bindings), keys)], uri = index$dispatch_document$uri)
 }
 
+member_s7_generic_hints <- function(value, expr, index, bindings) {
+    fn <- value$function_expr
+    hints <- roxygen_inference_hints(fn)
+    tags <- roxygen_inference_hints(expr, "member_class_hints")
+    if (length(tags$params) || length(tags$returns)) {
+        # A generated generic has no function literal on which to store its
+        # declaration's annotations. A wrapper around a named function can
+        # also supply more specific documentation at the factory call.
+        params <- intersect(names(tags$params), names(fn[[2L]]))
+        if (length(params)) hints$params[params] <- tags$params[params]
+        if (length(tags$returns)) hints$returns <- tags$returns
+        attr(fn, "member_type_hints") <- hints
+        value$function_expr <- fn
+    }
+    if (length(hints$returns)) value$s7_return_hint <- member_class_hint(hints$returns, index, bindings)
+    value
+}
+
+# Translate S7 declaration documentation into the same scoped property hints
+# used by member reads. Redeclaring a property also masks its inherited hint.
+member_s7_property_hints <- function(expr, descriptor, index, bindings, inherited_args) {
+    hints <- descriptor$parent$slot_hints
+    if (length(hints)) hints[descriptor$own] <- NULL
+    docs <- roxygen_inference_hints(expr, "member_class_hints")
+    if (length(docs$prop) || length(docs$params)) {
+        # Generated constructors store ordinary arguments directly. A custom
+        # constructor, getter or setter can give the property a different type.
+        args <- if (!descriptor$custom && length(docs$params)) names(descriptor$constructor[[2L]])
+        if (length(args) && !inherited_args) args <- intersect(args, descriptor$own)
+        for (key in intersect(names(descriptor$properties), union(names(docs$prop), names(docs$params)))) {
+            property <- descriptor$properties[[key]]
+            if (!identical(property$class$kind, "any") || !is.null(property$alias)) next
+            types <- docs$prop[[key]]
+            if (is.null(types) && key %in% args && !property$getter && !property$setter) types <- docs$params[[key]]
+            if (!is.null(types)) hints[[key]] <- member_class_hint(types, index, bindings)
+        }
+    }
+    if (length(hints)) hints
+}
+
 member_refine_class_hint <- function(value, hint, index, budget = NULL) {
-    if (is.null(hint) || (isTRUE(budget$explicit_hints_only) &&
-                length(attr(hint$types, "roxygen_class_links", exact = TRUE)))) return(value)
+    if (is.null(hint) || (length(attr(hint$types, "roxygen_class_links", exact = TRUE)) && !roxygen_advisory_allowed(budget))) return(value)
     if (!member_needs_call_hint(value)) {
         if (isTRUE(budget$class_hint_probe)) budget$used_member_hint <- TRUE
         return(value)

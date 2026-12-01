@@ -269,7 +269,7 @@ roxygen_field_batches <- function(s, groups, terminals, text, content, source, r
             pos <- start[i, "class"] + offset
             source_row <- line[i] + row_offset - 1L
             attr(values, "occurrences") <- data.frame(type = types, row = source_row, start = pos, end = pos + size[i, "class"],
-                advisory = weak, directive = "field", parameter = field[i], parameter_row = source_row, parameter_start = start[i, "field"] + offset,
+                advisory = weak, advisory_hint = weak, directive = "field", parameter = field[i], parameter_row = source_row, parameter_start = start[i, "field"] + offset,
                 stringsAsFactors = FALSE)
         }
         records[[keys[[entries[[1L]]]]]] <- list(values = values, fields = field[run])

@@ -103,6 +103,8 @@ test_that("Attachment contexts and local bindings remain independent of cached g
     fixture$metadata$set(masked$package, member_index_freeze(masked))
     expect_length(fixture$resolve()$value$possible_returns, 1L)
     fixture$update(append(fixture$content, "library(maskingfixture)", after = length(fixture$content) - 1L))
+    expect_length(fixture$resolve()$value$possible_returns, 1L)
+    fixture$update(append(fixture$content, "library(maskingfixture)", after = 1L))
     result <- fixture$resolve()
     expect_identical(result$value$type, "other")
     expect_gt(20000L - result$budget$remaining, 50L)

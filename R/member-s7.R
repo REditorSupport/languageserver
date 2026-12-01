@@ -135,11 +135,13 @@ member_s7_value <- function(..., s7 = FALSE, s7_descriptor = NULL, s7_generator 
 }
 
 member_attached_root <- function(index, name, at) {
-    changes <- index$s7_attachments
-    if (length(changes) && !is.null(at) && !member_before(changes[[length(changes)]]$end, at) &&
-            name %in% index$s7_attachment_names) {
-        next_change <- member_history_position(changes, at) + 1L
-        return(changes[[next_change]]$previous[[name]])
+    if (length(index$attachment_history) && !is.null(at) && !identical(at, index$import_at) &&
+            name %in% index$attachment_names) {
+        for (change in index$attachment_history) {
+            value <- member_lookup(change$roots, name)
+            if (!is.null(value) && member_import_reached(change$item, at)) return(value)
+        }
+        return(member_lookup(index$startup_roots, name))
     }
     member_lookup(index$attached_roots, name)
 }
@@ -156,12 +158,13 @@ member_s7_method <- function(expr, index, bindings) {
     at <- bindings$.__member_position__
     history <- member_lookup(index$document_bindings, name)
     if (length(history) && (is.null(at) || member_history_position(history, at) > 0L)) return(NULL)
-    attached <- member_attached_root(index, name, at)
+    import_at <- bindings$.__member_import_at__ %s3_or% at
+    attached <- member_attached_root(index, name, import_at)
     if (is.null(index$document_bindings) && name %in% names(index$definitions) && !identical(index$package, "S7")) return(NULL)
     method <- if (!is.null(attached)) {
         if (identical(attached$metadata, "S7") && isTRUE(attached$function_key %in% member_s7_intrinsics)) attached$function_key
     } else if ((isTRUE(index$s7_attached) &&
-                (is.null(at) || is.null(index$s7_attached_at) || member_before(index$s7_attached_at, at))) ||
+                (is.null(import_at) || is.null(index$s7_attachment) || member_import_reached(index$s7_attachment, import_at))) ||
             (is.null(index$document_bindings) && name %in% index$intrinsics)) {
         name
     }
@@ -485,22 +488,8 @@ member_s7_call <- function(expr, index, bindings, budget, method = member_s7_met
             constructor = constructor, custom = custom, own = own, forward = if (!custom) forward else FALSE,
             modes = modes[c("class_ref", "overrides")])
         descriptor$origin <- attr(expr, "class_origin", exact = TRUE)
-        hints <- parent$slot_hints
-        if (length(hints)) hints[own] <- NULL
-        docs <- roxygen_inference_hints(expr, "member_class_hints")
-        if (length(docs$prop) || length(docs$params)) {
-            for (key in intersect(names(properties), union(names(docs$prop), names(docs$params)))) {
-                property <- properties[[key]]
-                if (!identical(property$class$kind, "any") || !is.null(property$alias)) next
-                types <- docs$prop[[key]]
-                # A generated constructor assigns ordinary arguments directly.
-                # A custom constructor or setter may store a different value.
-                if (is.null(types) && !custom && key %in% names(formals) && !property$getter && !property$setter &&
-                        (root || key %in% own || !isTRUE(parent$custom))) types <- docs$params[[key]]
-                if (!is.null(types)) hints[[key]] <- member_class_hint(types, index, bindings)
-            }
-        }
-        if (length(hints)) descriptor$slot_hints <- hints
+        descriptor$slot_hints <- member_s7_property_hints(expr, descriptor, index, bindings,
+            inherited_args = !custom && (root || !isTRUE(parent$custom)))
         return(member_s7_generator(descriptor, bindings))
     }
     if (method == "prop") {
