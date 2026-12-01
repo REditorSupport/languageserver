@@ -1,5 +1,9 @@
 # languageserver (development)
 
+- Offer member completion for package objects when `library()` or `require()`
+  is called inside `suppressPackageStartupMessages()`, `try()`, `tryCatch()`,
+  or another supported base R wrapper, including on the first completion request.
+
 - Fix a native symbol collision that broke `collections` stack operations
   when languageserver was loaded first in webR (#902).
 

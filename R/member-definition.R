@@ -260,13 +260,15 @@ member_binding_declaration <- function(entry, budget) {
 
 # Recovery normally needs only an AST. Collect member token ranges when that
 # fragment contains a potential declaration; its first line may start mid-line.
-member_parse_recovered <- function(lines, uri, row, col = 0L, edit = NULL, type_hints = NULL, hint_comments = NULL) {
-    origins <- !is.null(uri) && any(grepl("=|<-|->", lines))
+member_parse_recovered <- function(lines, uri, row, col = 0L, edit = NULL, type_hints = NULL, hint_comments = NULL, imports = FALSE) {
+    assignments <- (!is.null(uri) || imports) && any(grepl("=|<-|->", lines))
+    origins <- assignments && !is.null(uri)
+    positioned <- assignments && imports && any(grepl("library|require", lines))
     # A bounded fragment may begin inside a multiline literal. Only comments
     # actually seen by the document's lexer can add types during repair.
     local_hints <- length(hint_comments) > 0L && roxygen_has_type_span(lines)
     typed <- (length(type_hints) || local_hints) && any(grepl("function|\\\\", lines))
-    if (!origins && !typed) return(str2expression(lines))
+    if (!origins && !positioned && !typed) return(str2expression(lines))
     parsed <- parse(text = normalize_parse_content(lines), keep.source = TRUE)
     if (typed) {
         parsed <- member_attach_type_hints(parsed, type_hints, row, col)
@@ -278,6 +280,7 @@ member_parse_recovered <- function(lines, uri, row, col = 0L, edit = NULL, type_
             parsed <- member_attach_type_hints(parsed, local)
         }
     }
+    if (positioned) parsed <- member_mark_statement_positions(parsed, row, col)
     if (origins) parsed <- member_source_origins(parsed, NULL, uri, row, col, edit = edit)
     member_strip_srcref(parsed)
 }
