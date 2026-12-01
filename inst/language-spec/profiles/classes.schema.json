@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://r-editor-support.example/language-spec/0.1/profiles/classes.schema.json",
+  "$ref": "#/$defs/effect",
+  "$defs": {
+    "effect": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "op": {"const": "classes.declare"},
+            "name": {"$ref": "../manifest.schema.json#/$defs/source"},
+            "parent": {"$ref": "../manifest.schema.json#/$defs/source"},
+            "descriptor_type": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9.]*::[A-Za-z][A-Za-z0-9._-]*$"},
+            "instance_type": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9.]*::[A-Za-z][A-Za-z0-9._-]*$"},
+            "coverage": {"enum": ["declared_only", "all_properties"]},
+            "sections": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "from": {"$ref": "../manifest.schema.json#/$defs/source"},
+                  "entry_kind": {"enum": ["function_or_field", "active", "property"]},
+                  "visibility": {"enum": ["public", "private"]},
+                  "value_from": {"enum": ["initializer", "declared_class"]}
+                },
+                "required": ["from", "entry_kind", "visibility"],
+                "allOf": [
+                  {
+                    "if": {"properties": {"value_from": {"const": "initializer"}}, "required": ["value_from"]},
+                    "then": {"properties": {"entry_kind": {"const": "function_or_field"}}}
+                  },
+                  {
+                    "if": {"properties": {"value_from": {"const": "declared_class"}}, "required": ["value_from"]},
+                    "then": {"properties": {"entry_kind": {"const": "property"}}}
+                  }
+                ],
+                "additionalProperties": false
+              }
+            },
+            "method_scope": {
+              "type": "array",
+              "minItems": 0,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "symbol": {"type": "string", "minLength": 1},
+                  "from": {"enum": ["instance", "declaring_parent"]},
+                  "visibility": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {"enum": ["public", "private"]},
+                    "uniqueItems": true
+                  },
+                  "kinds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {"enum": ["field", "method", "active", "property"]},
+                    "uniqueItems": true
+                  }
+                },
+                "required": ["symbol", "from", "visibility", "kinds"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["op", "name", "parent", "descriptor_type", "instance_type", "coverage", "sections"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {"const": "classes.instantiate"},
+            "descriptor": {"$ref": "../manifest.schema.json#/$defs/source"}
+          },
+          "required": ["op", "descriptor"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {"const": "classes.member"},
+            "object": {"$ref": "../manifest.schema.json#/$defs/source"},
+            "key": {"$ref": "../manifest.schema.json#/$defs/source"},
+            "key_form": {"enum": ["token", "string"]},
+            "instance_type": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9.]*::[A-Za-z][A-Za-z0-9._-]*$"},
+            "kinds": {
+              "type": "array",
+              "minItems": 1,
+              "items": {"enum": ["field", "method", "active", "property"]},
+              "uniqueItems": true
+            }
+          },
+          "required": ["op", "object", "key", "key_form", "instance_type", "kinds"],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

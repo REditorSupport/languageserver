@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://r-editor-support.example/language-spec/0.1/profiles/modules.schema.json",
+  "title": "modules@1 effect vocabulary",
+  "$defs": {
+    "effect": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "declarations",
+            "module_type",
+            "path_operator",
+            "attach_operator",
+            "wildcard",
+            "relative_prefixes",
+            "candidates",
+            "export_tag",
+            "legacy"
+          ],
+          "properties": {
+            "op": {"const": "modules.import"},
+            "declarations": {"$ref": "../manifest.schema.json#/$defs/source"},
+            "module_type": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9.]*::[A-Za-z][A-Za-z0-9._-]*$"},
+            "path_operator": {"const": "/"},
+            "attach_operator": {"const": "["},
+            "wildcard": {"const": "..."},
+            "relative_prefixes": {"const": [".", ".."]},
+            "candidates": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {"enum": ["{path}.r", "{path}.R", "{path}/__init__.r", "{path}/__init__.R"]}
+            },
+            "export_tag": {"const": "@export"},
+            "legacy": {"enum": ["visible-top-level", "unknown"]}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "names"],
+          "properties": {
+            "op": {"const": "modules.exports"},
+            "names": {"$ref": "../manifest.schema.json#/$defs/source"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "module", "key", "s3_method"],
+          "properties": {
+            "op": {"const": "modules.member"},
+            "module": {"$ref": "../manifest.schema.json#/$defs/source"},
+            "key": {"$ref": "../manifest.schema.json#/$defs/source"},
+            "s3_method": {"type": "string", "minLength": 1}
+          },
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "$ref": "#/$defs/effect"
+}

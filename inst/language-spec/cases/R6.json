@@ -1,0 +1,47 @@
+{
+  "package": "R6",
+  "cases": [
+    {
+      "id": "public-view",
+      "code": "Widget <- R6::R6Class(\"Widget\", public = list(read = function() private$secret), private = list(secret = 42L))\nw <- Widget$new()\nw$read()",
+      "query": {"kind": "completion", "at": "w$read", "offset": 2},
+      "expect": {"include": ["read"], "exclude": ["secret"]}
+    },
+    {
+      "id": "private-origin",
+      "code": "Widget <- R6::R6Class(\"Widget\", public = list(read = function() private$secret), private = list(secret = 42L))\nw <- Widget$new()\nw$read()",
+      "query": {"kind": "definition", "at": "private$secret"},
+      "expect": {"origin": "secret = 42L", "origin_offset": 0}
+    },
+    {
+      "id": "instance-override",
+      "code": "Base <- R6::R6Class(\"Base\", public = list(get = function() 1L))\nChild <- R6::R6Class(\"Child\", inherit = Base, public = list(get = function() 2L, previous = function() super$get()))\nx <- Child$new()\nx$get()",
+      "query": {"kind": "definition", "at": "x$get"},
+      "expect": {"origin": "get = function() 2L", "origin_offset": 0}
+    },
+    {
+      "id": "super-origin",
+      "code": "Base <- R6::R6Class(\"Base\", public = list(get = function() 1L))\nChild <- R6::R6Class(\"Child\", inherit = Base, public = list(get = function() 2L, previous = function() super$get()))\nChild$new()$previous()",
+      "query": {"kind": "definition", "at": "super$get"},
+      "expect": {"origin": "get = function() 1L", "origin_offset": 0}
+    },
+    {
+      "id": "ordinary-formal-shadows-method-binding",
+      "code": "Device <- R6::R6Class(\"Device\", public = list(run = function(self) self$caption))\nDevice$new()",
+      "query": {"kind": "binding", "at": "self$caption", "offset": 2},
+      "expect": {"kind": "lexical"}
+    },
+    {
+      "id": "unresolved-generator-update",
+      "code": "G <- R6::R6Class(\"G\", public = list(read = function() 1L))\nalter_generator(G)\nG$new()$read()",
+      "query": {"kind": "definition", "at": "G$new()$read"},
+      "expect": {"origin": null}
+    },
+    {
+      "id": "shadowed-constructor",
+      "code": "R6Class <- function(...) other_generator\nG <- R6Class(\"G\", public = list(read = function() 1L))\nG$new()$read()",
+      "query": {"kind": "definition", "at": "G$new()$read"},
+      "expect": {"origin": null}
+    }
+  ]
+}

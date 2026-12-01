@@ -1,0 +1,81 @@
+{
+  "format": "r-package-semantics",
+  "version": "0.1",
+  "package": {"name": "data.table", "version_range": ">= 1.18.6.1, < 1.18.6.2"},
+  "rules": [
+    {
+      "id": "constructor",
+      "requires": ["table@1"],
+      "match": {"kind": "call", "export": "data.table"},
+      "when": [
+        {"test": "omitted", "source": {"ref": "arg", "name": "key"}},
+        {"test": "omitted", "source": {"ref": "arg", "name": "check.names"}},
+        {"test": "omitted", "source": {"ref": "arg", "name": "keep.rownames"}},
+        {"test": "omitted", "source": {"ref": "arg", "name": "stringsAsFactors"}}
+      ],
+      "effects": [
+        {
+          "op": "table.construct",
+          "fields": {"ref": "dots"},
+          "grammar": "named-scalars",
+          "identity": "fresh"
+        },
+        {"op": "core.type", "id": "data.table::table"}
+      ]
+    },
+    {
+      "id": "copy",
+      "requires": ["table@1"],
+      "match": {"kind": "call", "export": "copy"},
+      "when": [{"test": "type", "source": {"ref": "arg", "name": "x"}, "id": "data.table::table"}],
+      "effects": [
+        {"op": "table.copy", "input": {"ref": "arg", "name": "x"}},
+        {"op": "core.type", "id": "data.table::table"}
+      ]
+    },
+    {
+      "id": "subset",
+      "requires": ["table@1"],
+      "match": {
+        "kind": "operator",
+        "name": "[",
+        "receiver_type": "data.table::table",
+        "dispatch": {"s3_method": "[.data.table"}
+      },
+      "when": [
+        {"test": "omitted", "source": {"ref": "arg", "name": "env"}},
+        {"test": "omitted", "source": {"ref": "arg", "name": "on"}},
+        {"test": "omitted", "source": {"ref": "arg", "name": "by"}},
+        {"test": "omitted", "source": {"ref": "arg", "name": "keyby"}},
+        {"test": "omitted", "source": {"ref": "arg", "name": "with"}},
+        {"test": "omitted", "source": {"ref": "arg", "name": "which"}}
+      ],
+      "effects": [
+        {
+          "op": "table.scope",
+          "at": {"ref": "arg", "name": "i"},
+          "input": {"ref": "operand", "position": 1},
+          "mode": "subscript-i"
+        },
+        {
+          "op": "table.scope",
+          "at": {"ref": "arg", "name": "j"},
+          "input": {"ref": "operand", "position": 1},
+          "mode": "subscript-j"
+        },
+        {
+          "op": "table.scope",
+          "at": {"ref": "arg", "name": ".SDcols"},
+          "input": {"ref": "operand", "position": 1},
+          "mode": "column-string"
+        },
+        {
+          "op": "table.assign",
+          "input": {"ref": "operand", "position": 1},
+          "at": {"ref": "arg", "name": "j"},
+          "syntax": "infix-symbol-or-literal"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "format": "r-package-semantics",
+  "version": "0.1",
+  "package": {"name": "box", "version_range": ">= 1.2.2, < 1.2.3"},
+  "rules": [
+    {
+      "id": "use-module",
+      "requires": ["modules@1"],
+      "match": {"kind": "call", "export": "use"},
+      "effects": [
+        {
+          "op": "modules.import",
+          "declarations": {"ref": "dots"},
+          "module_type": "box::module",
+          "path_operator": "/",
+          "attach_operator": "[",
+          "wildcard": "...",
+          "relative_prefixes": [".", ".."],
+          "candidates": ["{path}.r", "{path}.R", "{path}/__init__.r", "{path}/__init__.R"],
+          "export_tag": "@export",
+          "legacy": "visible-top-level"
+        }
+      ]
+    },
+    {
+      "id": "explicit-exports",
+      "requires": ["modules@1"],
+      "match": {"kind": "call", "export": "export"},
+      "effects": [{"op": "modules.exports", "names": {"ref": "dots"}}]
+    },
+    {
+      "id": "read-export",
+      "requires": ["modules@1"],
+      "match": {"kind": "operator", "name": "$", "receiver_type": "box::module"},
+      "effects": [
+        {
+          "op": "modules.member",
+          "module": {"ref": "operand", "position": 1},
+          "key": {"ref": "operand", "position": 2},
+          "s3_method": "$.box$mod"
+        }
+      ]
+    }
+  ]
+}

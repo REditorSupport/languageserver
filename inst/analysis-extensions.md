@@ -2,6 +2,8 @@
 
 An extension describes what a quoted argument can refer to at a particular position in R source. The host uses the same names and declaration locations for completion and Go to Definition. It owns parsing, lexical bindings, quoted text edits, position encoding, request scheduling and caches. The first implementation handles member selectors such as `polars::pl$col("…")` and explicitly qualified functions such as `grDevices::hcl.colors(5, palette = "…")`.
 
+The [tool-independent declarative draft](language-spec/README.md) models package behavior with data and includes examples for Polars, dplyr, data.table, ggplot2, box, R6 and S7.
+
 ## Install and try the Polars example
 
 From the languageserver source checkout, install the host and the example in the R library used by your editor.

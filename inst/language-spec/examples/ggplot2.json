@@ -1,0 +1,92 @@
+{
+  "format": "r-package-semantics",
+  "version": "0.1",
+  "package": {"name": "ggplot2", "version_range": ">= 4.0.4, < 4.0.5"},
+  "rules": [
+    {
+      "id": "capture-mapping",
+      "requires": ["context@1", "table@1"],
+      "match": {"kind": "call", "export": "aes"},
+      "effects": [
+        {
+          "op": "context.capture",
+          "inputs": [{"ref": "arg", "name": "x"}, {"ref": "arg", "name": "y"}, {"ref": "dots"}],
+          "role": "ggplot2::layer-data",
+          "keys": ["x", "y", "colour", "size", "group"],
+          "aliases": {"color": "colour", "col": "colour", "fg": "colour", "cex": "size"}
+        },
+        {"op": "core.type", "id": "ggplot2::mapping"}
+      ]
+    },
+    {
+      "id": "plot-defaults",
+      "requires": ["context@1", "table@1"],
+      "match": {"kind": "call", "export": "ggplot", "dispatch": {"s3_method": "ggplot.default"}},
+      "when": [{"test": "type", "source": {"ref": "arg", "name": "data"}, "id": "base::data.frame"}],
+      "effects": [
+        {
+          "op": "context.defaults",
+          "data": {"ref": "arg", "name": "data"},
+          "mapping": {"ref": "arg", "name": "mapping"},
+          "role": "ggplot2::layer-data"
+        },
+        {"op": "core.type", "id": "ggplot2::plot"}
+      ]
+    },
+    {
+      "id": "point-layer",
+      "requires": ["context@1", "table@1"],
+      "match": {"kind": "call", "export": "geom_point"},
+      "when": [
+        {"test": "omitted", "source": {"ref": "dots"}},
+        {"test": "omitted", "source": {"ref": "arg", "name": "stat"}},
+        {"test": "omitted", "source": {"ref": "arg", "name": "position"}}
+      ],
+      "effects": [
+        {
+          "op": "context.override",
+          "data": {"ref": "arg", "name": "data"},
+          "mapping": {"ref": "arg", "name": "mapping"},
+          "inherit": {"ref": "arg", "name": "inherit.aes"},
+          "role": "ggplot2::layer-data"
+        },
+        {"op": "core.type", "id": "ggplot2::layer"}
+      ]
+    },
+    {
+      "id": "add-layer",
+      "requires": ["context@1", "table@1"],
+      "match": {"kind": "operator", "name": "+", "receiver_type": "ggplot2::plot"},
+      "when": [{"test": "type", "source": {"ref": "operand", "position": 2}, "id": "ggplot2::layer"}],
+      "effects": [
+        {
+          "op": "context.compose",
+          "parent": {"ref": "operand", "position": 1},
+          "child": {"ref": "operand", "position": 2},
+          "role": "ggplot2::layer-data",
+          "dispatch": [
+            {
+              "generic": "base::+",
+              "owner": "ggplot2",
+              "signature": ["ggplot2::ggplot", "ANY"],
+              "dispatch_on": ["parent", "child"]
+            },
+            {
+              "generic": "ggplot2::ggplot_add",
+              "owner": "ggplot2",
+              "s3_method": "ggplot_add.default",
+              "dispatch_on": ["child"]
+            },
+            {
+              "generic": "ggplot2::update_ggplot",
+              "owner": "ggplot2",
+              "signature": ["S3:Layer", "ggplot2::ggplot"],
+              "dispatch_on": ["child", "parent"]
+            }
+          ]
+        },
+        {"op": "core.type", "id": "ggplot2::plot"}
+      ]
+    }
+  ]
+}

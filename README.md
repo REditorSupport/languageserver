@@ -299,6 +299,10 @@ projections and aliases in an unsaved script. Extensions are optional.
 
 [Install the example and write an extension](inst/analysis-extensions.md)
 
+The [declarative package semantics draft](inst/language-spec/README.md) describes
+how an R package could publish the same analysis rules for multiple tools. It
+includes seven package manifests and portable conformance examples.
+
 ## S3 method information
 
 Argument completion, hover and signature help select an ordinary S3 method when

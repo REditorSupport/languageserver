@@ -1,0 +1,89 @@
+{
+  "package": "polars",
+  "cases": [
+    {
+      "id": "filtered-output",
+      "code": "df <- polars::pl$DataFrame(revenue = 10, cost = 6)\nq <- df$with_columns((polars::pl$col(\"revenue\") - polars::pl$col(\"cost\"))$alias(\"profit\"))\ns <- q$select(\"profit\")\ns$filter(polars::pl$col(\"profit\") > 0)",
+      "query": {"kind": "schema", "at": "s$filter(polars::pl$col(\"profit\") > 0)"},
+      "expect": {"names": ["profit"], "knowledge": "complete"}
+    },
+    {
+      "id": "alias-definition",
+      "code": "df <- polars::pl$DataFrame(revenue = 10, cost = 6)\nq <- df$with_columns((polars::pl$col(\"revenue\") - polars::pl$col(\"cost\"))$alias(\"profit\"))\ns <- q$select(\"profit\")\ns$filter(polars::pl$col(\"profit\") > 0)",
+      "query": {"kind": "definition", "at": "\"profit\") >", "offset": 3},
+      "expect": {"origin": "$alias(\"profit\")", "origin_offset": 8}
+    },
+    {
+      "id": "post-projection-completion",
+      "code": "df <- polars::pl$DataFrame(revenue = 10, cost = 6)\nq <- df$with_columns((polars::pl$col(\"revenue\") - polars::pl$col(\"cost\"))$alias(\"profit\"))\ns <- q$select(\"profit\")\ns$filter(polars::pl$col(\"\") > 0)",
+      "query": {"kind": "completion", "at": "\"\"", "offset": 1},
+      "expect": {"include": ["profit"], "exclude": ["cost", "revenue"]}
+    },
+    {
+      "id": "zero-match-alias",
+      "code": "df <- polars::pl$DataFrame(revenue = 10, cost = 6)\ndf$select(polars::pl$col(\"^missing$\")$alias(\"ghost\"))",
+      "query": {"kind": "schema", "at": "df$select(polars::pl$col(\"^missing$\")$alias(\"ghost\"))"},
+      "expect": {"names": [], "knowledge": "complete"}
+    },
+    {
+      "id": "many-aliases-collide",
+      "code": "df <- polars::pl$DataFrame(revenue = 10, cost = 6)\ndf$select(polars::pl$col(\"*\")$alias(\"ghost\"))",
+      "query": {"kind": "schema", "at": "df$select(polars::pl$col(\"*\")$alias(\"ghost\"))"},
+      "expect": {"names": [], "knowledge": "unknown"}
+    },
+    {
+      "id": "wildcard",
+      "code": "df <- polars::pl$DataFrame(revenue = 10, cost = 6)\ndf$select(polars::pl$col(\"*\"))",
+      "query": {"kind": "schema", "at": "df$select(polars::pl$col(\"*\"))"},
+      "expect": {"names": ["revenue", "cost"], "knowledge": "complete"}
+    },
+    {
+      "id": "unknown-input-add",
+      "code": "x <- polars::pl$scan_parquet(\"absent.parquet\")\nx$with_columns(added = \"revenue\")",
+      "query": {"kind": "schema", "at": "x$with_columns(added = \"revenue\")"},
+      "expect": {"names": ["added"], "knowledge": "partial"}
+    },
+    {
+      "id": "unknown-input-project",
+      "code": "x <- polars::pl$scan_parquet(\"absent.parquet\")\nx$select(\"revenue\")",
+      "query": {"kind": "schema", "at": "x$select(\"revenue\")"},
+      "expect": {"names": ["revenue"], "knowledge": "complete"}
+    },
+    {
+      "id": "dynamic-selector",
+      "code": "df <- polars::pl$DataFrame(revenue = 10, cost = 6)\ndf$select(\"cost\", make_selector())",
+      "query": {"kind": "schema", "at": "df$select(\"cost\", make_selector())"},
+      "expect": {"names": ["cost"], "knowledge": "partial"}
+    },
+    {
+      "id": "standalone-selector",
+      "code": "df <- polars::pl$DataFrame(revenue = 10, cost = 6)\npolars::pl$col(\"revenue\")",
+      "query": {"kind": "definition", "at": "\"revenue\"", "offset": 3},
+      "expect": {"origin": null}
+    },
+    {
+      "id": "shadowed-selector",
+      "code": "df <- polars::pl$DataFrame(revenue = 10, cost = 6)\npl <- other_api()\ndf$filter(pl$col(\"net\") > 0)",
+      "query": {"kind": "definition", "at": "\"net\"", "offset": 2},
+      "expect": {"origin": null}
+    },
+    {
+      "id": "diagnose-missing-literal",
+      "code": "x <- polars::pl$DataFrame(cost = 1L)\nx$filter(polars::pl$col(\"amount\") > 0)",
+      "query": {"kind": "diagnostic", "at": "\"amount\"", "offset": 2},
+      "expect": {"code": "unknown-column", "present": true}
+    },
+    {
+      "id": "uncertain-input-diagnostic",
+      "code": "x <- polars::pl$scan_parquet(\"absent.parquet\")\ny <- x$with_columns(known = \"cost\")\ny$filter(polars::pl$col(\"amount\") > 0)",
+      "query": {"kind": "diagnostic", "at": "\"amount\"", "offset": 2},
+      "expect": {"code": "unknown-column", "present": false}
+    },
+    {
+      "id": "empty-expansion-diagnostic",
+      "code": "x <- polars::pl$DataFrame(cost = 1L)\nx$select(polars::pl$col(\"^missing$\"))",
+      "query": {"kind": "diagnostic", "at": "\"^missing$\"", "offset": 3},
+      "expect": {"code": "unknown-column", "present": false}
+    }
+  ]
+}

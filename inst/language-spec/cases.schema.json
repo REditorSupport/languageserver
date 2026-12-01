@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://r-editor-support.example/language-spec/0.1/cases.schema.json",
+  "title": "Portable R source conformance cases",
+  "type": "object",
+  "properties": {
+    "package": {"type": "string", "minLength": 1, "pattern": "^[A-Za-z](?:[A-Za-z0-9.]*[A-Za-z0-9])?$"},
+    "cases": {"type": "array", "items": {"$ref": "#/$defs/case"}, "minItems": 1}
+  },
+  "required": ["package", "cases"],
+  "additionalProperties": false,
+  "$defs": {
+    "case": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "pattern": "^[A-Za-z][A-Za-z0-9._-]*$"},
+        "files": {"type": "object", "additionalProperties": {"type": "string"}},
+        "code": {"type": "string", "minLength": 1},
+        "query": {
+          "type": "object",
+          "properties": {
+            "kind": {"enum": ["schema", "completion", "definition", "binding", "diagnostic"]},
+            "at": {"type": "string", "minLength": 1},
+            "offset": {"type": "integer", "minimum": 0}
+          },
+          "required": ["kind", "at"],
+          "additionalProperties": false
+        },
+        "expect": {"type": "object"}
+      },
+      "required": ["id", "code", "query", "expect"],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"properties": {"query": {"properties": {"kind": {"const": "schema"}}}}},
+          "then": {
+            "properties": {
+              "expect": {
+                "type": "object",
+                "properties": {
+                  "knowledge": {"enum": ["complete", "partial", "unknown"]},
+                  "names": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+                },
+                "required": ["knowledge", "names"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"query": {"properties": {"kind": {"const": "completion"}}}}},
+          "then": {
+            "properties": {
+              "expect": {
+                "type": "object",
+                "properties": {
+                  "include": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+                  "exclude": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+                },
+                "required": ["include", "exclude"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"query": {"properties": {"kind": {"const": "binding"}}}}},
+          "then": {
+            "properties": {
+              "expect": {
+                "type": "object",
+                "properties": {"kind": {"enum": ["column", "lexical", "member", "module", "unknown"]}},
+                "required": ["kind"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"query": {"properties": {"kind": {"const": "definition"}}}}},
+          "then": {
+            "properties": {
+              "expect": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {"origin": {"type": "null"}},
+                    "required": ["origin"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "origin": {"type": "string", "minLength": 1},
+                      "origin_offset": {"type": "integer", "minimum": 0},
+                      "file": {"type": "string", "minLength": 1}
+                    },
+                    "required": ["origin"],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"query": {"properties": {"kind": {"const": "diagnostic"}}}}},
+          "then": {
+            "properties": {
+              "expect": {
+                "type": "object",
+                "properties": {"code": {"type": "string", "minLength": 1}, "present": {"type": "boolean"}},
+                "required": ["code", "present"],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

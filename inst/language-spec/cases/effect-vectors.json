@@ -1,0 +1,326 @@
+{
+  "format": "r-package-semantics/effect-vectors",
+  "version": "0.1",
+  "cases": [
+    {
+      "id": "dplyr-preserve-partial",
+      "package": "dplyr",
+      "target_version": "1.2.1",
+      "site": {"kind": "call", "export": "filter", "dispatch": {"s3_method": "filter.data.frame"}},
+      "inputs": {
+        "args": {
+          ".data": {
+            "type": "base::data.frame",
+            "schema": {"knowledge": "partial", "fields": [{"name": "revenue", "origin": "sales.revenue"}]}
+          }
+        }
+      },
+      "expect": {
+        "type": "base::data.frame",
+        "schema": {"knowledge": "partial", "fields": [{"name": "revenue", "origin": "sales.revenue"}]},
+        "scopes": [
+          {"at": {"ref": "dots"}, "input": {"ref": "arg", "name": ".data"}, "mode": "data-mask"},
+          {
+            "at": {"ref": "arg", "name": ".by"},
+            "input": {"ref": "arg", "name": ".data"},
+            "mode": "tidy-select"
+          }
+        ]
+      }
+    },
+    {
+      "id": "dplyr-decline-custom-method",
+      "package": "dplyr",
+      "target_version": "1.2.1",
+      "site": {"kind": "call", "export": "filter", "dispatch": {"s3_method": "filter.custom"}},
+      "inputs": {
+        "args": {
+          ".data": {
+            "type": "base::data.frame",
+            "schema": {"knowledge": "partial", "fields": [{"name": "revenue", "origin": "sales.revenue"}]}
+          }
+        }
+      },
+      "expect": null
+    },
+    {
+      "id": "dplyr-decline-unproved-data-type",
+      "package": "dplyr",
+      "target_version": "1.2.1",
+      "site": {"kind": "call", "export": "filter", "dispatch": {"s3_method": "filter.data.frame"}},
+      "inputs": {
+        "args": {
+          ".data": {
+            "type": "other::table",
+            "schema": {
+              "knowledge": "complete",
+              "fields": [{"name": "revenue", "origin": "sales.revenue"}, {"name": "cost", "origin": "sales.cost"}]
+            }
+          }
+        }
+      },
+      "expect": null
+    },
+    {
+      "id": "polars-preserve-names-and-origins",
+      "package": "polars",
+      "target_version": "2.1.0",
+      "site": {"kind": "member", "receiver_type": "polars::frame", "name": "lazy"},
+      "inputs": {
+        "receiver": {
+          "type": "polars::frame",
+          "schema": {
+            "knowledge": "complete",
+            "fields": [{"name": "revenue", "origin": "sales.revenue"}, {"name": "cost", "origin": "sales.cost"}]
+          }
+        }
+      },
+      "expect": {
+        "type": "polars::frame",
+        "schema": {
+          "knowledge": "complete",
+          "fields": [{"name": "revenue", "origin": "sales.revenue"}, {"name": "cost", "origin": "sales.cost"}]
+        }
+      }
+    },
+    {
+      "id": "polars-file-schema-unknown",
+      "package": "polars",
+      "target_version": "2.1.0",
+      "site": {"kind": "member", "root": "pl", "name": "scan_parquet"},
+      "inputs": {},
+      "expect": {"type": "polars::frame", "schema": {"knowledge": "unknown", "fields": []}}
+    },
+    {
+      "id": "polars-decline-other-release",
+      "package": "polars",
+      "target_version": "2.1.1",
+      "site": {"kind": "member", "root": "pl", "name": "scan_parquet"},
+      "inputs": {},
+      "expect": null
+    },
+    {
+      "id": "literal-inherits-origin",
+      "package": "polars",
+      "target_version": "2.1.0",
+      "site": {"kind": "member", "root": "pl", "name": "col"},
+      "inputs": {
+        "args": {"names": {"literal": "revenue"}},
+        "enclosing": {
+          "table.input": {
+            "schema": {
+              "knowledge": "complete",
+              "fields": [{"name": "revenue", "origin": "sales.revenue"}, {"name": "cost", "origin": "sales.cost"}]
+            }
+          }
+        }
+      },
+      "expect": {
+        "type": "polars::expr",
+        "expression": {"knowledge": "complete", "fields": [{"name": "revenue", "origin": "sales.revenue"}]}
+      }
+    },
+    {
+      "id": "literal-from-unknown-input",
+      "package": "polars",
+      "target_version": "2.1.0",
+      "site": {"kind": "member", "root": "pl", "name": "col"},
+      "inputs": {
+        "args": {"names": {"literal": "revenue"}},
+        "enclosing": {"table.input": {"schema": {"knowledge": "unknown", "fields": []}}}
+      },
+      "expect": {
+        "type": "polars::expr",
+        "expression": {"knowledge": "complete", "fields": [{"name": "revenue", "origin": null}]}
+      }
+    },
+    {
+      "id": "no-match-has-zero-fields",
+      "package": "polars",
+      "target_version": "2.1.0",
+      "site": {"kind": "member", "root": "pl", "name": "col"},
+      "inputs": {
+        "args": {"names": {"literal": "^missing$"}},
+        "enclosing": {
+          "table.input": {
+            "schema": {
+              "knowledge": "complete",
+              "fields": [{"name": "revenue", "origin": "sales.revenue"}, {"name": "cost", "origin": "sales.cost"}]
+            }
+          }
+        }
+      },
+      "expect": {"type": "polars::expr", "expression": {"knowledge": "complete", "fields": []}}
+    },
+    {
+      "id": "star-with-unknown-input",
+      "package": "polars",
+      "target_version": "2.1.0",
+      "site": {"kind": "member", "root": "pl", "name": "col"},
+      "inputs": {
+        "args": {"names": {"literal": "*"}},
+        "enclosing": {"table.input": {"schema": {"knowledge": "unknown", "fields": []}}}
+      },
+      "expect": {"type": "polars::expr", "expression": {"knowledge": "unknown", "fields": []}}
+    },
+    {
+      "id": "alias-establishes-declaration",
+      "package": "polars",
+      "target_version": "2.1.0",
+      "site": {"kind": "member", "receiver_type": "polars::expr", "name": "alias"},
+      "inputs": {
+        "receiver": {
+          "type": "polars::expr",
+          "expression": {"knowledge": "complete", "fields": [{"name": "revenue", "origin": "sales.revenue"}]}
+        },
+        "args": {"name": {"literal": "profit", "origin": "alias.profit"}}
+      },
+      "expect": {
+        "type": "polars::expr",
+        "expression": {"knowledge": "complete", "fields": [{"name": "profit", "origin": "alias.profit"}]}
+      }
+    },
+    {
+      "id": "alias-of-zero-stays-empty",
+      "package": "polars",
+      "target_version": "2.1.0",
+      "site": {"kind": "member", "receiver_type": "polars::expr", "name": "alias"},
+      "inputs": {
+        "receiver": {"type": "polars::expr", "expression": {"knowledge": "complete", "fields": []}},
+        "args": {"name": {"literal": "profit", "origin": "alias.profit"}}
+      },
+      "expect": {"type": "polars::expr", "expression": {"knowledge": "complete", "fields": []}}
+    },
+    {
+      "id": "alias-of-unknown-stays-unknown",
+      "package": "polars",
+      "target_version": "2.1.0",
+      "site": {"kind": "member", "receiver_type": "polars::expr", "name": "alias"},
+      "inputs": {
+        "receiver": {"type": "polars::expr", "expression": {"knowledge": "unknown", "fields": []}},
+        "args": {"name": {"literal": "profit", "origin": "alias.profit"}}
+      },
+      "expect": {"type": "polars::expr", "expression": {"knowledge": "unknown", "fields": []}}
+    },
+    {
+      "id": "project-alias-drops-input",
+      "package": "polars",
+      "target_version": "2.1.0",
+      "site": {"kind": "member", "receiver_type": "polars::frame", "name": "select"},
+      "inputs": {
+        "receiver": {
+          "type": "polars::frame",
+          "schema": {
+            "knowledge": "complete",
+            "fields": [{"name": "revenue", "origin": "sales.revenue"}, {"name": "cost", "origin": "sales.cost"}]
+          }
+        },
+        "dots": [
+          {
+            "expression": {"knowledge": "complete", "fields": [{"name": "profit", "origin": "alias.profit"}]}
+          }
+        ]
+      },
+      "expect": {
+        "type": "polars::frame",
+        "schema": {"knowledge": "complete", "fields": [{"name": "profit", "origin": "alias.profit"}]},
+        "scopes": [{"at": {"ref": "dots"}, "input": {"ref": "receiver"}, "mode": "expression"}]
+      }
+    },
+    {
+      "id": "project-zero-expansion",
+      "package": "polars",
+      "target_version": "2.1.0",
+      "site": {"kind": "member", "receiver_type": "polars::frame", "name": "select"},
+      "inputs": {
+        "receiver": {
+          "type": "polars::frame",
+          "schema": {
+            "knowledge": "complete",
+            "fields": [{"name": "revenue", "origin": "sales.revenue"}, {"name": "cost", "origin": "sales.cost"}]
+          }
+        },
+        "dots": [{"expression": {"knowledge": "complete", "fields": []}}]
+      },
+      "expect": {
+        "type": "polars::frame",
+        "schema": {"knowledge": "complete", "fields": []},
+        "scopes": [{"at": {"ref": "dots"}, "input": {"ref": "receiver"}, "mode": "expression"}]
+      }
+    },
+    {
+      "id": "project-known-and-unknown",
+      "package": "polars",
+      "target_version": "2.1.0",
+      "site": {"kind": "member", "receiver_type": "polars::frame", "name": "select"},
+      "inputs": {
+        "receiver": {
+          "type": "polars::frame",
+          "schema": {
+            "knowledge": "complete",
+            "fields": [{"name": "revenue", "origin": "sales.revenue"}, {"name": "cost", "origin": "sales.cost"}]
+          }
+        },
+        "dots": [
+          {
+            "expression": {"knowledge": "complete", "fields": [{"name": "revenue", "origin": "sales.revenue"}]}
+          },
+          {"expression": {"knowledge": "unknown", "fields": []}}
+        ]
+      },
+      "expect": {
+        "type": "polars::frame",
+        "schema": {"knowledge": "partial", "fields": [{"name": "revenue", "origin": "sales.revenue"}]},
+        "scopes": [{"at": {"ref": "dots"}, "input": {"ref": "receiver"}, "mode": "expression"}]
+      }
+    },
+    {
+      "id": "selector-without-enclosing-input",
+      "package": "polars",
+      "target_version": "2.1.0",
+      "site": {"kind": "member", "root": "pl", "name": "col"},
+      "inputs": {"args": {"names": {"literal": "revenue"}}},
+      "expect": {"type": "polars::expr", "expression": {"knowledge": "unknown", "fields": []}}
+    },
+    {
+      "id": "exact-regex-hit-in-partial-input",
+      "package": "polars",
+      "target_version": "2.1.0",
+      "site": {"kind": "member", "root": "pl", "name": "col"},
+      "inputs": {
+        "args": {"names": {"literal": "^revenue$"}},
+        "enclosing": {
+          "table.input": {
+            "schema": {"knowledge": "partial", "fields": [{"name": "revenue", "origin": "sales.revenue"}]}
+          }
+        }
+      },
+      "expect": {
+        "type": "polars::expr",
+        "expression": {"knowledge": "complete", "fields": [{"name": "revenue", "origin": "sales.revenue"}]}
+      }
+    },
+    {
+      "id": "empty-selector-is-outside-field-domain",
+      "package": "polars",
+      "target_version": "2.1.0",
+      "site": {"kind": "member", "root": "pl", "name": "col"},
+      "inputs": {
+        "args": {"names": {"literal": ""}},
+        "enclosing": {"table.input": {"schema": {"knowledge": "unknown", "fields": []}}}
+      },
+      "expect": {"type": "polars::expr", "expression": {"knowledge": "unknown", "fields": []}}
+    },
+    {
+      "id": "no-fields-with-unresolved-alias",
+      "package": "polars",
+      "target_version": "2.1.0",
+      "site": {"kind": "member", "receiver_type": "polars::expr", "name": "alias"},
+      "inputs": {
+        "receiver": {"type": "polars::expr", "expression": {"knowledge": "complete", "fields": []}},
+        "args": {"name": {}}
+      },
+      "expect": {"type": "polars::expr", "expression": {"knowledge": "complete", "fields": []}}
+    }
+  ]
+}

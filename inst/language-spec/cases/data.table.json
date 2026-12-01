@@ -1,0 +1,59 @@
+{
+  "package": "data.table",
+  "cases": [
+    {
+      "id": "alias-update",
+      "code": "DT <- data.table::data.table(cost = 4L, revenue = 8L)\nalias <- DT\nalias[, gross := revenue - cost]\nDT[]",
+      "query": {"kind": "schema", "at": "DT[]"},
+      "expect": {"names": ["cost", "revenue", "gross"], "knowledge": "complete"}
+    },
+    {
+      "id": "alias-declaration",
+      "code": "DT <- data.table::data.table(cost = 4L, revenue = 8L)\nalias <- DT\nalias[, gross := revenue - cost]\nDT[, .SD, .SDcols = \"gross\"]",
+      "query": {"kind": "definition", "at": "\"gross\"", "offset": 3},
+      "expect": {"origin": "gross := revenue", "origin_offset": 0}
+    },
+    {
+      "id": "remove",
+      "code": "DT <- data.table::data.table(cost = 4L, revenue = 8L)\nalias <- DT\nalias[, gross := revenue - cost]\nDT[, cost := NULL]\nalias[]",
+      "query": {"kind": "schema", "at": "alias[]"},
+      "expect": {"names": ["revenue", "gross"], "knowledge": "complete"}
+    },
+    {
+      "id": "copy-boundary",
+      "code": "DT <- data.table::data.table(cost = 4L, revenue = 8L)\nisolated <- data.table::copy(DT)\nisolated[, extra := 1L]\nDT[]",
+      "query": {"kind": "schema", "at": "DT[]"},
+      "expect": {"names": ["cost", "revenue"], "knowledge": "complete"}
+    },
+    {
+      "id": "single-i-symbol",
+      "code": "DT <- data.table::data.table(cost = 4L, revenue = 8L)\ncost <- 1L\nDT[cost]",
+      "query": {"kind": "binding", "at": "[cost]", "offset": 2},
+      "expect": {"kind": "lexical"}
+    },
+    {
+      "id": "compound-i",
+      "code": "DT <- data.table::data.table(cost = 4L, revenue = 8L)\nDT[cost > 1L]",
+      "query": {"kind": "binding", "at": "cost > 1L", "offset": 2},
+      "expect": {"kind": "column"}
+    },
+    {
+      "id": "j-escape",
+      "code": "DT <- data.table::data.table(cost = 4L, revenue = 8L)\nvars <- \"cost\"\nDT[, ..vars]",
+      "query": {"kind": "binding", "at": "..vars", "offset": 3},
+      "expect": {"kind": "lexical"}
+    },
+    {
+      "id": "possible-alias",
+      "code": "DT <- data.table::data.table(cost = 4L, revenue = 8L)\nother <- data.table::data.table(cost = 3L)\nmaybe <- if (flag) DT else other\nmaybe[, gross := 1L]\nDT[]",
+      "query": {"kind": "schema", "at": "DT[]"},
+      "expect": {"names": ["cost", "revenue"], "knowledge": "partial"}
+    },
+    {
+      "id": "dynamic-name-write",
+      "code": "DT <- data.table::data.table(cost = 4L, revenue = 8L)\ncols <- make_names()\nDT[, (cols) := NULL]\nDT[]",
+      "query": {"kind": "schema", "at": "DT[]"},
+      "expect": {"names": [], "knowledge": "unknown"}
+    }
+  ]
+}

@@ -1,0 +1,82 @@
+{
+  "format": "r-package-semantics",
+  "version": "0.1",
+  "package": {"name": "R6", "version_range": ">= 2.6.1, < 2.6.2"},
+  "rules": [
+    {
+      "id": "define-generator",
+      "requires": ["classes@1"],
+      "match": {"kind": "call", "export": "R6Class"},
+      "when": [
+        {"test": "omitted", "source": {"ref": "arg", "name": "portable"}},
+        {"test": "omitted", "source": {"ref": "arg", "name": "class"}}
+      ],
+      "effects": [
+        {
+          "op": "classes.declare",
+          "descriptor_type": "R6::generator",
+          "instance_type": "R6::instance",
+          "name": {"ref": "arg", "name": "classname"},
+          "parent": {"ref": "arg", "name": "inherit"},
+          "coverage": "declared_only",
+          "sections": [
+            {
+              "from": {"ref": "arg", "name": "public"},
+              "visibility": "public",
+              "entry_kind": "function_or_field",
+              "value_from": "initializer"
+            },
+            {
+              "from": {"ref": "arg", "name": "private"},
+              "visibility": "private",
+              "entry_kind": "function_or_field",
+              "value_from": "initializer"
+            },
+            {"from": {"ref": "arg", "name": "active"}, "visibility": "public", "entry_kind": "active"}
+          ],
+          "method_scope": [
+            {
+              "symbol": "self",
+              "from": "instance",
+              "visibility": ["public"],
+              "kinds": ["field", "method", "active"]
+            },
+            {
+              "symbol": "private",
+              "from": "instance",
+              "visibility": ["private"],
+              "kinds": ["field", "method"]
+            },
+            {
+              "symbol": "super",
+              "from": "declaring_parent",
+              "visibility": ["public", "private"],
+              "kinds": ["method", "active"]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "construct-instance",
+      "requires": ["classes@1"],
+      "match": {"kind": "member", "receiver_type": "R6::generator", "name": "new"},
+      "effects": [{"op": "classes.instantiate", "descriptor": {"ref": "receiver"}}]
+    },
+    {
+      "id": "instance-member",
+      "requires": ["classes@1"],
+      "match": {"kind": "operator", "name": "$", "receiver_type": "R6::instance"},
+      "effects": [
+        {
+          "op": "classes.member",
+          "instance_type": "R6::instance",
+          "object": {"ref": "operand", "position": 1},
+          "key": {"ref": "operand", "position": 2},
+          "key_form": "token",
+          "kinds": ["field", "method", "active"]
+        }
+      ]
+    }
+  ]
+}
