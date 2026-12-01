@@ -204,13 +204,14 @@ member_import_visible <- function(item, bindings, at) {
 member_index_bindings <- function(items) {
     bindings <- new.env(hash = TRUE, parent = emptyenv())
     aliases <- new.env(hash = TRUE, parent = emptyenv())
-    record <- function(name, rhs, item, write = FALSE, field = NULL, subset = FALSE, setter = NULL, slot = FALSE) {
+    record <- function(name, rhs, item, write = FALSE, field = NULL, subset = FALSE, setter = NULL, slot = FALSE, conditional = FALSE) {
         history <- bindings[[name]]
         last <- length(history)
         entry <- list(expr = rhs, start = item$start, end = item$end, cache_prefix = item$cache_prefix)
         if (!is.null(item$declaration)) entry$declaration <- item$declaration
         if (write) {
             entry$writer <- name
+            if (conditional || (last && isTRUE(history[[last]]$uncertain_owner))) entry$uncertain_owner <- TRUE
             entry$field <- field
             if (!is.null(setter)) entry$setter <- setter
             if (subset) entry$subset <- TRUE
@@ -277,7 +278,7 @@ member_index_bindings <- function(items) {
             }
         } else if (is.call(expr)) {
             for (name in member_assigned_names(expr)) {
-                record(name, quote(.__unknown_branch_write__), item, write = TRUE)
+                record(name, quote(.__unknown_branch_write__), item, write = TRUE, conditional = TRUE)
                 if (!is.null(aliases[[name]])) rm(list = name, envir = aliases)
             }
             if (is.null(control)) {
@@ -410,6 +411,9 @@ member_document_index <- function(content, parsed = NULL, syntax = NULL, incompl
         for (i in seq_along(statements)) {
             item <- member_statement_item(statements[[i]], refs[[i]], offset)
             if (offset && !is.null(member_evaluated_wrapper(item$expr))) item$line_offset <- offset
+            if (offset && length(type_hints) && !is.null(attr(item$expr, "member_type_names", exact = TRUE))) {
+                item$hint_row_offset <- offset
+            }
             items[[length(items) + 1L]] <<- item
         }
     }
@@ -1285,7 +1289,7 @@ member_resolve_document <- function(name, index, bindings, budget, depth, trail)
 }
 
 member_cursor_value <- function(parsed, sentinel, index, bindings, budget, name = NULL, accessor = "$", context = NULL,
-    path = NULL, source = NULL, key_helper = NULL, s4_new = FALSE, s7_update_list = NULL, s7_call = NULL) {
+    path = NULL, source = NULL, key_helper = NULL, s4_new = FALSE, s7_update_list = NULL, s7_call = NULL, before_formals = FALSE) {
     result <- NULL
     # Find the cursor once, including formal defaults. Replaying a lexical
     # scope must not recursively visit every earlier RHS or sibling method.
@@ -1417,6 +1421,10 @@ member_cursor_value <- function(parsed, sentinel, index, bindings, budget, name 
             return(invisible(NULL))
         }
         if (member_head(node, "function")) {
+            if (before_formals && !length(path)) {
+                result <<- member_infer(as.name(name), index, env, budget = budget)
+                return(invisible(NULL))
+            }
             hints <- roxygen_inference_hints(node)$params
             if (length(hints)) lexical <- env
             for (formal in names(node[[2L]])) {

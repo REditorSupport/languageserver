@@ -867,6 +867,7 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
         recovered_imports = if (!is.null(recovery)) member_projected_imports(expr, incomplete_lines, env$syntax_data),
         wrapper_syntax = env$syntax_data)
     env$member_data$hint_comments <- if (is_rmarkdown) literate$hint_comments else recovery$hint_comments
+    env$member_data$damaged_type_blocks <- if (is_rmarkdown) literate$damaged_type_blocks else recovery$damaged_type_blocks
     if (is_rmarkdown && length(literate$member_packages)) {
         env$member_data$packages <- union(env$member_data$packages, literate$member_packages)
         env$member_data$hint_only_packages <- setdiff(env$member_data$hint_only_packages, literate$member_packages)
