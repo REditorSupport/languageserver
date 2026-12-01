@@ -1,5 +1,5 @@
-# Topic summaries locate @inheritParams donors across package source files.
-index_cache_version <- 22L
+# Topic summaries record general inheritance references and their parameter sections.
+index_cache_version <- 25L
 
 #' Recognize a package without recursively searching a workspace
 #' @noRd

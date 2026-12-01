@@ -1,5 +1,9 @@
 # languageserver (development)
 
+- Offer member completion for package objects when `library()` or `require()`
+  is called inside `suppressPackageStartupMessages()`, `try()`, `tryCatch()`,
+  or another supported base R wrapper, including on the first completion request.
+
 - Fix a native symbol collision that broke `collections` stack operations
   when languageserver was loaded first in webR (#902).
 
@@ -8,10 +12,10 @@
   `copy_box(Box$new())$` at the call site both offer `value`. A function that
   sometimes returns `NULL` can use `` @return (`Box | NULL`) ``.
   Renaming a generator updates its references in type annotations.
-  A function can also use `@inheritParams` to share argument hints with a
-  source topic in the same file or package. Renaming a donor function updates
-  references to its default topic name in `@inheritParams`. Explicit local parameter
-  documentation takes precedence. R6 `@field`, S4 `@slot` and S7 `@prop`
+  A function can inherit argument hints from a local source topic with
+  `@inheritParams donor`, `@inherit donor params`, or `@inherit donor`.
+  Local `@param` descriptions take precedence. Renaming a donor function
+  also updates verified references to its default topic name in these tags. R6 `@field`, S4 `@slot` and S7 `@prop`
   support the same syntax. In the example below, completion inside
   `stored_value()` follows the `ANY` slot and offers the box's `value` field.
 

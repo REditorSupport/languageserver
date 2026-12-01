@@ -10,15 +10,17 @@ roxygen_update_uri_membership <- function(store, uri, old, new) {
     invisible(NULL)
 }
 
-# Sparse, source-backed edges. The physical range covers just the terminal
-# topic name, so package qualifications, selectors and multiline layout survive.
+# Index local donor names for Rename. Qualified references point to installed
+# help and stay in the topic record for inference to handle in source order.
 roxygen_topic_uses <- function(hints, content, partial = FALSE, verified = NULL) {
     uses <- list()
-    if (isTRUE(attr(hints, "has_inheritance", exact = TRUE))) {
+    if (roxygen_has_topic_uses(hints)) {
         for (record in attr(hints, "topics", exact = TRUE)) {
             for (i in seq_along(record$inherit)) {
                 edge <- record$inherit[[i]]
-                if (!is.null(record$inherit_ranges)) edge$range <- record$inherit_ranges[i, ]
+                if (grepl("::", edge$topic, fixed = TRUE)) next
+                if (!is.null(record$param_order) && !i %in% record$param_order && !isTRUE(record$unverified_owner)) edge$params <- FALSE
+                if (!isTRUE(record$unverified_owner) && !isTRUE(edge$unverified) && !is.null(record$inherit_ranges)) edge$range <- record$inherit_ranges[i, ]
                 edge$needed <- setdiff(record$formals, record$documented)
                 name <- edge$topic
                 uses[[name]] <- c(uses[[name]], list(edge))
@@ -29,9 +31,10 @@ roxygen_topic_uses <- function(hints, content, partial = FALSE, verified = NULL)
     # The lexer can keep the documentation while dropping an unfinished
     # declaration. An unclaimed matching use prevents a partial workspace edit.
     lines <- if (is.null(verified)) grep("^\\s*#'", content) else sort(unique(verified))
-    tags <- lines[grepl("^\\s*#'\\s*@inheritParams(?:\\s|$)", content[lines], perl = TRUE)]
+    tags <- lines[grepl("^\\s*#'\\s*@inherit(?:Params)?(?:\\s|$)", content[lines], perl = TRUE)]
     for (line in tags) {
-        value <- sub("^\\s*#'\\s*@inheritParams\\s*", "", content[[line]], perl = TRUE)
+        general <- grepl("^\\s*#'\\s*@inherit(?:\\s|$)", content[[line]], perl = TRUE)
+        value <- sub("^\\s*#'\\s*@inherit(?:Params)?\\s*", "", content[[line]], perl = TRUE)
         while (!nzchar(trimws(value)) && line < length(content)) {
             line <- line + 1L
             if (!nzchar(trimws(content[[line]]))) next
@@ -41,8 +44,9 @@ roxygen_topic_uses <- function(hints, content, partial = FALSE, verified = NULL)
             }
             value <- sub("^\\s*#'\\s*", "", content[[line]], perl = TRUE)
         }
-        topic <- sub("[[:space:]].*$", "", trimws(value))
-        if (!nzchar(topic) || !grepl(r"((*UCP)^([[:alpha:]][[:alnum:].]*::)?[[:alnum:]_.-]+$)", topic, perl = TRUE)) next
+        target <- roxygen_inherit_target(trimws(value), general)
+        topic <- target$name
+        if (!length(topic) || !nzchar(topic) || grepl("::", topic, fixed = TRUE)) next
         found <- any(vapply(uses[[topic]], function(edge) length(edge$range) && edge$range[[1L]] == line - 1L, logical(1L)))
         if (!found) uses[[topic]] <- c(uses[[topic]], list(list(topic = topic, uncertain = TRUE)))
     }
@@ -64,14 +68,10 @@ roxygen_topic_rename <- function(workspace, document, old, new, formal = NULL, o
         if (!donor) return(NULL)
         names <- c(old, new)
         root <- summary$package_root
-        if (!is.null(root)) {
-            pkg <- tryCatch(read.dcf(file.path(root, "DESCRIPTION"), fields = "Package")[[1L]], error = function(e) NULL)
-            names <- c(names, if (!is.null(pkg)) paste(pkg, names, sep = "::"))
-        }
         consumers <- unique(unlist(lapply(names, index$roxygen_inherit_uris), use.names = FALSE))
         in_scope <- function(uri) identical(uri, key) || (!is.null(root) && identical(index$package_root_for_uri(uri), root))
         if (any(vapply(consumers, in_scope, logical(1L))) || index$package_topics_pending(root)) {
-            return(list(problem = "A current donor declaration is needed to verify @inheritParams before renaming"))
+            return(list(problem = "A current donor declaration is needed to verify documentation inheritance before renaming"))
         }
         return(NULL)
     }
@@ -170,9 +170,7 @@ roxygen_topic_rename <- function(workspace, document, old, new, formal = NULL, o
         rows
     }
     resolve <- function(name) {
-        part <- strsplit(name, "::", fixed = TRUE)[[1L]]
-        if (length(part) == 2L && !identical(part[[1L]], pkg)) return(NULL)
-        name <- utils::tail(part, 1L)
+        if (grepl("::", name, fixed = TRUE)) return(NULL)
         matches <- lookup(name)
         if (any(vapply(matches, is.null, logical(1L)))) return(NULL)
         owners <- Filter(function(t) identical(t$topic, name), matches)
@@ -182,7 +180,7 @@ roxygen_topic_rename <- function(workspace, document, old, new, formal = NULL, o
         if (!any(vapply(matches, is.null, logical(1L))) &&
                 sum(vapply(matches, function(t) identical(t$page, owner$page), logical(1L))) == 1L) owner
     }
-    if (!is.null(formal) && length(record$inherit) && !old %in% record$documented) {
+    if (!is.null(formal) && roxygen_inherits_params(record) && !old %in% record$documented) {
         may_inherit <- function(topic, name) {
             inherited <- roxygen_inherited_groups(topic, here, resolve)
             !inherited$complete || name %in% unlist(lapply(inherited$groups, `[[`, "names"), use.names = FALSE)
@@ -190,21 +188,25 @@ roxygen_topic_rename <- function(workspace, document, old, new, formal = NULL, o
         after <- record
         after$formals[after$formals == old] <- new
         if (may_inherit(record, old) || may_inherit(after, new)) {
-            return(failure("Renaming this parameter may change documentation inherited through @inheritParams"))
+            return(failure("Renaming this parameter may change inherited parameter documentation"))
         }
     }
     if (is.null(record$topic)) return(NULL)
     names <- if (is.null(formal)) c(old, new) else record$topic
-    names <- unique(c(names, if (!is.null(pkg)) paste(pkg, names, sep = "::")))
     result <- list()
     checked <- FALSE
     for (uri in peers(names, TRUE)) {
         file <- snapshot(uri)
-        if (is.null(file)) return(failure("A current package source is needed to verify @inheritParams before renaming"))
+        if (is.null(file)) return(failure("A current package source is needed to verify documentation inheritance before renaming"))
         for (ref in intersect(names(file$uses), names)) {
+            edges <- file$uses[[ref]]
+            if (!is.null(formal)) {
+                edges <- Filter(function(edge) !isFALSE(edge$params), edges)
+                if (!length(edges)) next
+            }
             if (!checked) {
                 owner <- resolve(record$topic)
-                if (is.null(owner) || !identical(owner$uri, here)) return(failure("An @inheritParams donor has ambiguous source documentation"))
+                if (is.null(owner) || !identical(owner$uri, here)) return(failure("An inheritance donor has ambiguous source documentation"))
                 if (is.null(formal)) {
                     conflict <- lookup(new)
                     changes_target <- function(t) {
@@ -213,16 +215,16 @@ roxygen_topic_rename <- function(workspace, document, old, new, formal = NULL, o
                     if (any(vapply(conflict, changes_target, logical(1L)))) {
                         return(failure("The new name conflicts with another documentation topic or page"))
                     }
-                    if (!grepl(roxygen_topic_name_pattern, new, perl = TRUE)) return(failure("The new name cannot be written in @inheritParams"))
+                    if (!grepl(roxygen_topic_name_pattern, new, perl = TRUE)) return(failure("The new name cannot be written in a roxygen inheritance directive"))
                 }
                 checked <- TRUE
             }
-            if (is.null(formal) && !identical(sub("^.*::", "", ref), old)) {
-                return(failure("The new name would capture an existing @inheritParams topic reference"))
+            if (is.null(formal) && !identical(ref, old)) {
+                return(failure("The new name would capture an existing inheritance reference"))
             }
-            for (edge in file$uses[[ref]]) {
+            for (edge in edges) {
                 span <- edge$range
-                if (!length(span)) return(failure("Incomplete R code prevents verifying an @inheritParams directive"))
+                if (!length(span)) return(failure("Incomplete or unsupported source prevents verifying an inheritance directive"))
                 if (!is.null(formal)) {
                     spelling <- c(old, new, sub("^[.]", "", c(old, new)), paste0(".", c(old, new)))
                     terms <- strsplit(edge$selector, "[^[:alnum:]_.]+", perl = TRUE)[[1L]]
@@ -231,12 +233,12 @@ roxygen_topic_rename <- function(workspace, document, old, new, formal = NULL, o
                     available <- unlist(record$groups, use.names = FALSE)
                     selected <- roxygen_selected_params(available, edge$selector)
                     if (is.null(selected) || any(vapply(record$groups, function(group) old %in% group && any(group %in% selected), logical(1L)))) {
-                        return(failure("Renaming this parameter would change @inheritParams documentation"))
+                        return(failure("Renaming this parameter would change inherited parameter documentation"))
                     }
                     next
                 }
                 line <- file$content[[span[[1L]] + 1L]]
-                if (!identical(substr(line, span[[2L]] + 1L, span[[3L]]), old)) return(failure("The source range of an @inheritParams directive has changed"))
+                if (!identical(substr(line, span[[2L]] + 1L, span[[3L]]), old)) return(failure("The source range of an inheritance directive has changed"))
                 loc <- location(file$uri, range(position(span[[1L]], code_point_to_unit(line, span[[2L]])),
                         position(span[[1L]], code_point_to_unit(line, span[[3L]]))))
                 attr(loc, "roxygen_label") <- new

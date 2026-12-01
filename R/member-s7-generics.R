@@ -25,17 +25,6 @@ member_s7_generic <- function(expr, method, index, bindings, budget) {
         fn <- infer(args$fun)$function_expr
         if (!member_head(fn, "function") || !identical(names(fn[[2L]])[seq_along(dispatch)], dispatch)) return(member_value())
     }
-    tags <- roxygen_inference_hints(expr, "member_class_hints")
-    if (length(tags$params) || length(tags$returns)) {
-        # A generated generic has no function literal on which to store its
-        # declaration's annotations. A wrapper around a named function can
-        # also supply more specific documentation at the factory call.
-        hints <- roxygen_inference_hints(fn)
-        params <- intersect(names(tags$params), names(fn[[2L]]))
-        if (length(params)) hints$params[params] <- tags$params[params]
-        if (length(tags$returns)) hints$returns <- tags$returns
-        attr(fn, "member_type_hints") <- hints
-    }
     # The generic itself is an S7 function object. Its available properties
     # are described by the installed class, just like other S7 instances.
     class <- member_lookup(index$namespace_indices, "S7")$s7_capabilities$generic_class
@@ -46,8 +35,7 @@ member_s7_generic <- function(expr, method, index, bindings, budget) {
         value$slots$dispatch_args <- member_literal(dispatch)
     }
     value$function_expr <- fn
-    hints <- roxygen_inference_hints(fn)
-    if (length(hints$returns)) value$s7_return_hint <- member_class_hint(hints$returns, index, bindings)
+    value <- member_s7_generic_hints(value, expr, index, bindings)
     value$s7_dispatch_args <- dispatch
     # A custom generic can transform its arguments before S7_dispatch().
     if (is.null(args$fun) && method == "new_generic") value$s7_methods <- list()
