@@ -1423,19 +1423,18 @@ completion_reply <- function(id, uri, workspace, document, point, capabilities, 
     }
 
     t0 <- Sys.time()
-    snippet_support <- isTRUE(capabilities$completionItem$snippetSupport) &&
-        lsp_settings$get("snippet_support")
-    nmax <- lsp_settings$get("max_completions")
     if (is.null(namespace) && isTRUE(lsp_settings$get("member_completion"))) {
-        members <- tryCatch(member_completion(uri, workspace, document, point,
-                snippet_support, nmax, completion_label_details_enabled(capabilities)), error = function(e) {
+        members <- tryCatch(member_completion_reply(id, uri, workspace, document, point, capabilities),
+            error = function(e) {
                 logger$info("static member completion:", e)
                 NULL
             })
-        if (!is.null(members)) return(Response$new(id, result = list(
-            isIncomplete = isTRUE(attr(members, "truncated")), items = unname(members))))
+        if (!is.null(members)) return(members)
     }
 
+    snippet_support <- isTRUE(capabilities$completionItem$snippetSupport) &&
+        lsp_settings$get("snippet_support")
+    nmax <- lsp_settings$get("max_completions")
     token_result <- if (is.null(namespace)) completion_token(document, point) else list(
         package = namespace$receiver, accessor = namespace$operator, token = namespace$prefix,
         full_token = paste0(namespace$receiver, namespace$operator, namespace$prefix),

@@ -16,6 +16,8 @@ parser.add_argument("--lines", type=int, default=20000)
 parser.add_argument("--providers", action="store_true")
 parser.add_argument("--semantic-edits", action="store_true",
     help="Measure didChange to semantic tokens for the viewport containing an incomplete R edit")
+parser.add_argument("--member-read-edits", metavar="SOURCE", type=Path,
+    help="Time completion while editing a standalone member prefix, checking complete responses after a worker barrier")
 parser.add_argument("--namespace-edits", metavar="SOURCE", type=Path,
     help="Open an R source file and measure completion and outline while editing stats::median at EOF")
 parser.add_argument("--selection-edits", metavar="SOURCE", type=Path,
@@ -49,9 +51,12 @@ if args.semantic_edits and (args.glue or args.burst or args.warm_request or args
 if args.namespace_edits and (args.semantic_edits or args.glue or args.glue_every):
     parser.error("--namespace-edits requires ordinary R source")
 
-if args.selection_edits and any((args.semantic_edits, args.namespace_edits, args.glue, args.glue_every,
-                                 args.fresh_rounds, args.burst, args.warm_request, args.providers)):
-    parser.error("--selection-edits runs a separate current-range replay")
+if args.selection_edits or args.member_read_edits:
+    if args.selection_edits and args.member_read_edits:
+        parser.error("choose one edit replay")
+    if any((args.semantic_edits, args.namespace_edits, args.glue, args.glue_every,
+            args.fresh_rounds, args.burst, args.warm_request, args.providers)):
+        parser.error("selection and member edit replays run separately")
 
 root = Path(tempfile.mkdtemp(prefix="completion-fixture-"))
 file = root / "script.R"
@@ -69,6 +74,9 @@ last_line = prefix + '}")' if args.glue else ""
 if args.selection_edits:
     lines = args.selection_edits.read_text(encoding="utf-8").splitlines()
     lines.extend(["bench <- function(arg) {", "    arg + 12345L", "}"])
+elif args.member_read_edits:
+    lines = args.member_read_edits.read_text(encoding="utf-8").splitlines()
+    lines.extend(["bench_box <- list(alpha = 1L, amber = function(value) TRUE, other = 2L)", "bench_box$old"])
 elif args.namespace_edits:
     lines = args.namespace_edits.read_text(encoding="utf-8").splitlines() + [""]
 else:
@@ -241,6 +249,32 @@ def selection_edit(version, previous):
     return value
 
 
+def member_read_edit(version, previous):
+    import hashlib
+    col = len("bench_box$")
+    token = "a" + "x" * (version - 1)
+    edit = {"range": {"start": {"line": cursor_line, "character": col},
+                      "end": {"line": cursor_line, "character": col + len(previous)}}, "text": token}
+    params = {**doc, "position": {"line": cursor_line, "character": col + 1}}
+    started = time.monotonic()
+    send("textDocument/didChange", {"textDocument": {"uri": uri, "version": version},
+        "contentChanges": [edit]}, False)
+    result = receive(send("textDocument/completion", params))
+    elapsed = (time.monotonic() - started) * 1000
+    receive(send("textDocument/codeLens", doc))
+    settled = receive(send("textDocument/completion", params))
+    items = result.get("items", [])
+    wanted = {"start": {"line": cursor_line, "character": col},
+              "end": {"line": cursor_line, "character": col + len(token)}}
+    if (result != settled or {item["label"] for item in items} != {"alpha", "amber"} or
+            any(item["textEdit"]["range"] != wanted for item in items)):
+        raise RuntimeError(f"Wrong current member completion on version {version}")
+    payload = json.dumps(result, sort_keys=True).replace(uri, "file:///fixed.R")
+    print(json.dumps({"version": version, "elapsed_ms": round(elapsed, 3),
+        "sha256": hashlib.sha256(payload.encode()).hexdigest()}), flush=True)
+    return token
+
+
 # Editors keep consuming stdout between keystrokes. Continuously drain the
 # pipe here too, otherwise large background responses block the server during
 # the pauses and artificially inflate the following completion measurement.
@@ -269,12 +303,19 @@ try:
         tokens = ["stats::", "stats::med", "stats::medi", "stats::median"]
     else:
         tokens = ["v", "va", "val", "valu", "value", "value_", "value_0", "value_00"]
+    if args.member_read_edits:
+        receive(send("textDocument/documentSymbol", doc))
+        previous = "old"
     for round_number in range(1, args.rounds + 1):
         if args.selection_edits:
             # Start each edit with the preceding version accepted by the worker.
             receive(send("textDocument/documentSymbol", doc))
             version += 1
             previous = selection_edit(version, previous)
+            continue
+        if args.member_read_edits:
+            version += 1
+            previous = member_read_edit(version, previous)
             continue
         if args.fresh_rounds:
             version += 1
