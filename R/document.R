@@ -928,8 +928,9 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
         (length(namespace_imports) > 0L || "S7" %in% env$member_data$packages || "S7" %in% env$packages)
     overlay <- !is.null(recovery) || (is_rmarkdown && length(literate$incomplete_lines) > 0L)
     class_imports <- if (use_hint_imports) member_namespace_imports(uri) else namespace_imports
+    class_index <- new.env(hash = TRUE, parent = emptyenv())
     classes <- class_source_declarations(env$syntax_data, content, uri, incomplete_lines, class_imports, attachment_exclusions,
-        navigation = env$navigation_data)
+        navigation = env$navigation_data, class_index = class_index)
     env$definitions <- class_binding_definitions(env$definitions, classes, env)
     env$semantic_data <- semantic_parse_data(data, content, env$syntax_data, assignments,
         encode = !overlay, classes = classes)
@@ -987,7 +988,7 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
     if (include_xml) env$xml_data <- syntax_xml(env$syntax_data)
     xml <- function() if (is.null(env$xml_data)) syntax_xml(env$syntax_data) else env$xml_data
     env$class_data <- tryCatch(class_parse_data(uri, content, xml(),
-            env$syntax_data, env$definitions), error = function(e) NULL)
+            env$syntax_data, env$definitions, class_index), error = function(e) NULL)
     env$class_data$declarations <- classes
     if (isTRUE(env$member_data$has_type_hints)) {
         dependencies <- member_type_hint_packages(env)
