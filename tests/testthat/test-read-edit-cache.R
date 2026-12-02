@@ -99,3 +99,33 @@ test_that("warm document links check external ownership once per name", {
     link()
     expect_identical(count$n, 2L)
 })
+
+test_that("pending class-dependent providers revalidate package exports on every request", {
+    lines <- c("#' @param x input", "f <- function(x) {", "  x$field", "}", 'colour <- "#112233"')
+    f <- provider_fixture(lines)
+    doc <- f$document
+    doc$did_open()
+    p <- doc$parse_data
+    f$workspace$get_definitions_for_uri <- function(...) doc$parse_data$definitions
+    catalog <- new.env(parent = emptyenv())
+    catalog$current <- TRUE
+    testthat::local_mocked_bindings(class_s7_exports = function(...) c(new_class = catalog$current))
+    attr(p$class_data$declarations, "source_exports") <- list(S7 = c(new_class = TRUE))
+    p$semantic_result_id <- "accepted-class-exports"
+    view <- range(position(0L, 0L), position(length(lines), 0L))
+    doc$apply_content_changes(2L, list(list(range = range(position(2L, 4L), position(2L, 9L)), text = "changed")))
+    replies <- function() {
+        list(document_symbol_reply(1L, f$uri, f$workspace, doc, list()),
+            linked_editing_range_reply(2L, f$uri, f$workspace, doc, position(0L, 10L)),
+            semantic_tokens_full_reply(3L, f$uri, f$workspace, doc),
+            semantic_tokens_range_reply(4L, f$uri, f$workspace, doc, view),
+            semantic_tokens_delta_reply(5L, f$uri, f$workspace, doc, p$semantic_result_id))
+    }
+    expect_true(all(!vapply(replies(), is.null, logical(1L))))
+    # Workspace catalog data can change while both editor and worker versions
+    # stay fixed, even after a successful early reply was cached.
+    catalog$current <- FALSE
+    expect_true(all(vapply(replies(), is.null, logical(1L))))
+    expect_length(document_color_reply(6L, f$uri, f$workspace, doc)$result, 1L)
+    expect_true(length(document_folding_range_reply(7L, f$uri, f$workspace, doc)$result) > 0L)
+})
