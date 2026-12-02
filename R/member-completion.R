@@ -387,13 +387,14 @@ member_merge_imports <- function(imports, recovered) {
 member_document_index <- function(content, parsed = NULL, syntax = NULL, incomplete_lines = NULL,
     defer_small_scopes = FALSE, value_source = NULL, verified = NULL,
     type_hints = member_roxygen_type_index(content, if (is.null(syntax)) utils::getParseData(parsed) else syntax),
-    recovered_imports = NULL, wrapper_syntax = syntax_parse_data(syntax)) {
+    recovered_imports = NULL, wrapper_syntax = syntax_parse_data(syntax), reuse_projection = FALSE) {
     parsed <- member_attach_type_hints(parsed, type_hints)
     verified <- member_attach_type_hints(verified, type_hints)
     complete <- !is.null(parsed) && is.null(incomplete_lines)
     recovery_start <- 1L
     if (!complete && !is.null(parsed)) {
-        recovery_start <- member_recovery_start(content, syntax, incomplete_lines, length(verified) > 0L)
+        recovery_start <- if (reuse_projection) length(content) + 1L else
+            member_recovery_start(content, syntax, incomplete_lines, length(verified) > 0L)
         if (recovery_start > 1L && length(verified)) {
             refs <- attr(verified, "srcref")
             later <- vapply(refs, `[[`, integer(1L), 8L) >= recovery_start

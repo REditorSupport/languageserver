@@ -865,7 +865,9 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
         defer_small_scopes = is_rmarkdown && length(incomplete_lines) > 0L, value_source = value_source,
         verified = verified, type_hints = member_merge_type_hints(if (is_rmarkdown) literate$type_hints else recovery$type_hints, hints),
         recovered_imports = if (!is.null(recovery)) member_projected_imports(expr, incomplete_lines, env$syntax_data),
-        wrapper_syntax = env$syntax_data)
+        wrapper_syntax = env$syntax_data,
+        reuse_projection = !is.null(recovery) && !is_rmarkdown && !env$has_line_directive &&
+            member_projection_reusable(content, recovery, expr, incomplete_lines))
     env$member_data$hint_comments <- if (is_rmarkdown) literate$hint_comments else recovery$hint_comments
     env$member_data$damaged_type_blocks <- if (is_rmarkdown) literate$damaged_type_blocks else recovery$damaged_type_blocks
     if (is_rmarkdown && length(literate$member_packages)) {

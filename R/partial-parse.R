@@ -237,6 +237,37 @@ projection_statement_gap <- function(data, line, col) {
     any(data$parent == inner & data$token == "'{'")
 }
 
+standalone_accessor_line <- function(text) {
+    grepl("^[[:blank:]]*([[:alpha:]]|[.](?![[:digit:]]))[[:alnum:]_.]*(:::?|[$@])[[:blank:]]*$",
+        text, perl = TRUE)
+}
+
+# A lone unfinished accessor reads a receiver but introduces no binding. Keep
+# the R expressions on either side when the projection erased only that read.
+# In particular, a long function before the gap still owns its local writes.
+member_projection_reusable <- function(content, recovery, expr, incomplete_lines) {
+    if (length(incomplete_lines) != 1L || !length(expr) ||
+            !identical(incomplete_lines, recovery$incomplete_lines)) return(FALSE)
+    line <- incomplete_lines[[1L]] + 1L
+    if (!standalone_accessor_line(content[[line]]) ||
+            nzchar(trimws(recovery$content[[line]])) ||
+            !identical(content[-line], recovery$content[-line]) ||
+            !projection_statement_gap(recovery$syntax, line, 1L)) return(FALSE)
+
+    refs <- attr(expr, "srcref")
+    enclosing <- which(vapply(refs, function(ref) ref[[7L]] <= line && line <= ref[[8L]], logical(1L)))
+    if (!length(enclosing)) return(length(refs) == length(expr))
+    if (length(enclosing) != 1L) return(FALSE)
+    i <- enclosing[[1L]]
+    item <- expr[[i]]
+    # A standalone read just before the closing brace of a named function
+    # leaves the signature, lexical scope and following declarations intact.
+    length(item) == 3L && member_head(item, "<-") && is.symbol(item[[2L]]) &&
+        member_head(item[[3L]], "function") && length(item[[3L]]) >= 3L &&
+        member_head(item[[3L]][[3L]], "{") && line + 1L == refs[[i]][[8L]] &&
+        grepl("^[[:blank:]]*}[[:blank:]]*$", content[[line + 1L]])
+}
+
 # Retain the completed top-level prefix, including comments and earlier
 # semicolon-separated statements on the broken line. The first detached
 # operator/delimiter belongs to the unfinished expression, as does an
