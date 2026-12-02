@@ -90,3 +90,24 @@ test_that("member semantic waits are preserved for dependencies and edits of oth
             info = setup)
     }
 })
+
+test_that("an accepted receiver uses the live package catalog on every pending request", {
+    f <- pending_member_fixture(c("library(recoveryfixture)", "observations$old"))
+    f$workspace$member_metadata <- MemberMetadataCache$new(32 * 1024^2)
+    set_field <- function(name) {
+        index <- member_generic_index("recoveryfixture")
+        index$roots <- list(observations = member_value(type = "list",
+                fields = stats::setNames(list(member_literal(1L)), name)))
+        f$workspace$member_metadata$set("recoveryfixture", member_index_freeze(index))
+    }
+    pending_member_edit(f, 1L, "observations$field")
+    for (name in c("old_field", "fresh_field")) {
+        set_field(name)
+        result <- pending_member_request(f, 1L, 13L)
+        expect_identical(vapply(result$items, `[[`, "", "label"), name)
+    }
+    parsed <- parse_document(f$uri, f$document$content, include_xml = FALSE)
+    parsed$version <- f$document$version
+    f$document$update_parse_data(parsed)
+    expect_identical(result, pending_member_request(f, 1L, 13L))
+})
