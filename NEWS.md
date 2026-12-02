@@ -12,6 +12,10 @@
   `copy_box(Box$new())$` at the call site both offer `value`. A function that
   sometimes returns `NULL` can use `` @return (`Box | NULL`) ``.
   Renaming a generator updates its references in type annotations.
+  A function can inherit argument hints from a local source topic with
+  `@inheritParams donor`, `@inherit donor params`, or `@inherit donor`.
+  Local `@param` descriptions take precedence. Renaming a donor function
+  also updates verified references to its default topic name in these tags.
 
   ```r
   Box <- R6::R6Class("Box", public = list(value = 1L))

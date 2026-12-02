@@ -43,19 +43,6 @@ test_that("S3 dispatch follows documented parameter and return types through cal
     expect_null(roxygen_s3_call(c(generic, choose, "draw(choose(opaque()), @@)")))
 })
 
-test_that("union parameter and return types only select an agreed S3 method", {
-    generic <- c('draw <- function(x, ...) UseMethod("draw")', "draw.numeric <- function(x, digits = 2L, ...) x")
-    param <- c("#' @param x (`integer | double`) A numeric vector.", "use <- function(x) draw(x, @@)")
-    result <- c("#' @return (`integer | double`) A numeric vector.", "read <- function() opaque()",
-        "use <- function() draw(read(), @@)")
-    for (code in list(param, result)) {
-        call <- roxygen_s3_call(c(generic, code))
-        expect_identical(call$method$name, "draw.numeric")
-        expect_match(call$description, "`integer` or `double`", fixed = TRUE)
-        expect_null(roxygen_s3_call(c(generic, "draw.integer <- function(x, other = TRUE) x", code)))
-    }
-})
-
 test_that("numeric hints use storage dispatch when startup S4 metadata is warm", {
     storage <- c("numeric", "integer", "double")
     descriptors <- lapply(stats::setNames(storage, storage), function(name) {
@@ -103,6 +90,19 @@ test_that("numeric hints require a shared integer and double dispatch target", {
     expect_identical(roxygen_s3_call(c(split, wrapper, "draw(pass(1.5), @@)"))$method$name, "draw.double")
     local <- c('numeric <- R6::R6Class("Measure")', "draw.Measure <- function(x, ...) x")
     expect_identical(roxygen_s3_call(c(split, local, param))$method$name, "draw.Measure")
+})
+
+test_that("union parameter and return types only select an agreed S3 method", {
+    generic <- c('draw <- function(x, ...) UseMethod("draw")', "draw.numeric <- function(x, digits = 2L, ...) x")
+    param <- c("#' @param x (`integer | double`) A numeric vector.", "use <- function(x) draw(x, @@)")
+    result <- c("#' @return (`integer | double`) A numeric vector.", "read <- function() opaque()",
+        "use <- function() draw(read(), @@)")
+    for (code in list(param, result)) {
+        call <- roxygen_s3_call(c(generic, code))
+        expect_identical(call$method$name, "draw.numeric")
+        expect_match(call$description, "`integer` or `double`", fixed = TRUE)
+        expect_null(roxygen_s3_call(c(generic, "draw.integer <- function(x, other = TRUE) x", code)))
+    }
 })
 
 test_that("documented S3 dispatch observes known ancestry and proven return alternatives", {
