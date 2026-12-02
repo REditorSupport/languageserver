@@ -1,10 +1,13 @@
 # R_LIBS=/path/to/library Rscript --vanilla inst/benchmarks/viewport-read-edits.R out.rds [rounds] [reference.rds]
 # Time one changed-version provider per edit. Compare its response with the same
 # request after a code-lens barrier, which requires the current semantic worker.
+# Optional fourth argument exercises decimal, comment or a non-final-number
+# control. Pass "" as the third argument when recording the first reference.
 args <- commandArgs(TRUE)
-stopifnot(length(args) >= 1L, length(args) <= 3L)
+stopifnot(length(args) >= 1L, length(args) <= 4L)
 rounds <- if (length(args) >= 2L) as.integer(args[[2L]]) else 3L
 stopifnot(rounds > 0L)
+mode <- if (length(args) >= 4L) match.arg(args[[4L]], c("accessor", "decimal", "comment", "control")) else "accessor"
 ns <- asNamespace("languageserver")
 
 replay <- function() {
@@ -23,7 +26,11 @@ replay <- function() {
         "  box <- list(field = alpha)", '  "\U0001f600"; shade <- "#112233"',
         '  "\U0001f600"; source("other.R")', "  box$field", "  fn_1(10, 20)", "  alpha", "}")
     row <- annotation + 5L
-    last_name <- "field"
+    prefix <- switch(mode, accessor = "  box$", decimal = "  mean(alpha, trim = ",
+        comment = "  result <- alpha + 4 ", control = "  result <- ")
+    last_name <- switch(mode, accessor = "field", decimal = "0.1", comment = "# note", control = "4")
+    suffix <- switch(mode, decimal = ")", control = " + alpha", "")
+    lines[[row + 1L]] <- paste0(prefix, last_name, suffix)
     writeLines(lines, path, useBytes = TRUE)
 
     old <- setwd(root)
@@ -80,10 +87,10 @@ replay <- function() {
     barrier()
     names <- c("semanticTokens/range", "semanticTokens/full", "semanticTokens/full/delta", "inlineValue",
         "documentLink", "documentColor", "linkedEditingRange", "documentSymbol", "foldingRange")
+    if (mode != "accessor") names <- names[seq_len(3L)]
     methods <- paste0("textDocument/", names)
     responses <- list()
     samples <- list()
-    prefix <- "  box$"
     start <- nchar(prefix)
     for (round in seq_len(rounds)) {
         for (i in if (round %% 2L) seq_along(names) else rev(seq_along(names))) {
@@ -99,7 +106,10 @@ replay <- function() {
             }
 
             version <- version + 1L
-            field <- paste0(if (version %% 2L) "x" else "field_longer_", version)
+            field <- switch(mode, accessor = paste0(if (version %% 2L) "x" else "field_longer_", version),
+                decimal = if (version %% 2L) paste0("0.", version) else paste0("0.000", version),
+                comment = if (version %% 2L) paste0("# short", version) else paste0("# ordinary comment ", version),
+                control = as.character(100L + version))
             edit <- list(range = list(start = position(row, start), end = position(row, start + nchar(last_name))),
                 text = field)
             t <- as.numeric(Sys.time())
@@ -171,6 +181,6 @@ replay <- function() {
     list(responses = responses, samples = do.call(rbind, samples))
 }
 result <- replay()
-if (length(args) >= 3L) stopifnot(identical(result$responses, readRDS(args[[3L]])$responses))
+if (length(args) >= 3L && nzchar(args[[3L]])) stopifnot(identical(result$responses, readRDS(args[[3L]])$responses))
 saveRDS(result, args[[1L]])
 print(aggregate(cbind(edit_ms, accepted_ms, repeat_ms) ~ name, result$samples, median), row.names = FALSE)
