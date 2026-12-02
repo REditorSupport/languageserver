@@ -305,3 +305,158 @@ SEXP ls_tree_gap(SEXP ptr, SEXP row) {
     if (strcmp(owner, "program") && strcmp(owner, "braced_expression")) return R_NilValue;
     return Rf_mkString(owner);
 }
+
+/* Strings and numeric constants can have internal lexer nodes in tree-sitter.
+ * R exposes each as one terminal, including quotation marks and suffixes. */
+static bool selection_literal(const char *type) {
+    return !strcmp(type, "string") || !strcmp(type, "integer") ||
+        !strcmp(type, "complex") || !strcmp(type, "na");
+}
+
+static TSRange node_span(TSNode node) {
+    return (TSRange){ts_node_start_point(node), ts_node_end_point(node),
+        ts_node_start_byte(node), ts_node_end_byte(node)};
+}
+
+/* Leave the cursor on the terminal (or on the owner of an invisible ';'). */
+static bool selection_token(const DocumentTree *doc, TSTreeCursor *cursor, TSNode root,
+                            uint32_t byte, TSPoint point, TSRange *span, bool *semicolon) {
+    ts_tree_cursor_reset(cursor, root);
+    *semicolon = false;
+    for (;;) {
+        TSNode node = ts_tree_cursor_current_node(cursor);
+        if (ts_node_start_byte(node) > byte || ts_node_end_byte(node) <= byte) return false;
+        const char *type = ts_node_type(node);
+        if (selection_literal(type) || (!ts_node_child_count(node) && !ts_node_is_error(node) && strcmp(type, "program"))) {
+            *span = node_span(node);
+            if (!strcmp(type, "]]")) {
+                /* R has a separate terminal for each closing bracket. */
+                span->start_byte = byte;
+                span->end_byte = byte + 1;
+                span->start_point = point;
+                span->end_point = (TSPoint){point.row, point.column + 1};
+            }
+            return true;
+        }
+        if (ts_tree_cursor_goto_first_child_for_byte(cursor, byte) >= 0) {
+            TSNode child = ts_tree_cursor_current_node(cursor);
+            if (ts_node_start_byte(child) <= byte && byte < ts_node_end_byte(child)) continue;
+            ts_tree_cursor_goto_parent(cursor);
+        }
+        if (doc->text[byte] != ';') return false;
+        *semicolon = true;
+        *span = (TSRange){point, (TSPoint){point.row, point.column + 1}, byte, byte + 1};
+        return true;
+    }
+}
+
+/* Preserve R's terminal + expr ranges for literals and identifiers. Names
+ * serving as formal/argument labels or accessor keys are bare terminals. */
+static bool selection_expr_wrapper(TSNode token, TSNode parent, const char *field) {
+    const char *type = ts_node_type(token);
+    if (!ts_node_is_named(token) || !strcmp(type, "comment") || !strcmp(type, "comma") ||
+            !strcmp(type, "special")) return false;
+    const char *owner = ts_node_type(parent);
+    return strcmp(owner, "namespace_operator") &&
+        !(field && (!strcmp(field, "variable") || !strcmp(field, "name") ||
+                (!strcmp(owner, "extract_operator") && !strcmp(field, "rhs"))));
+}
+
+static bool selection_at(const DocumentTree *doc, TSTreeCursor *cursor, TSNode root,
+                         uint32_t byte, TSPoint point, TSRange *span, bool *semicolon) {
+    if (byte < doc->length && selection_token(doc, cursor, root, byte, point, span, semicolon)) {
+        /* R gives a string priority when probing one character ahead. Just
+         * before the parenthesis in f("x"), the accepted index selects f. */
+        if (!point.column || span->start_byte != byte || span->end_byte != byte + 1 ||
+                byte + 1 >= doc->length || !strchr("\"'rR", doc->text[byte + 1])) return true;
+        TSRange following;
+        bool separator;
+        if (selection_token(doc, cursor, root, byte + 1, (TSPoint){point.row, point.column + 1},
+                &following, &separator) && !strcmp(ts_node_type(ts_tree_cursor_current_node(cursor)), "string") &&
+                following.start_byte == byte + 1 && selection_token(doc, cursor, root, byte - 1,
+                (TSPoint){point.row, point.column - 1}, span, semicolon)) return true;
+        return selection_token(doc, cursor, root, byte, point, span, semicolon);
+    }
+    /* At end of line or immediately before whitespace, try the left token. */
+    return point.column && selection_token(doc, cursor, root, byte - 1,
+        (TSPoint){point.row, point.column - 1}, span, semicolon);
+}
+
+/* Endpoints are visited in source order, so a deeply nested expression
+ * written on one line only needs one UTF-8 scan per set of endpoints. */
+static void selection_endpoint(const DocumentTree *doc, TSPoint point, TSPoint *previous,
+                               int *units, int *out) {
+    if (point.row != previous->row) {
+        previous->column = 0;
+        *units = 0;
+    }
+    uint32_t line = doc->line_starts[point.row];
+    for (uint32_t i = previous->column; i < point.column; i++) {
+        unsigned char ch = (unsigned char)doc->text[line + i];
+        if ((ch & 0xc0) != 0x80) *units += ch >= 0xf0 ? 2 : 1;
+    }
+    *previous = point;
+    out[0] = (int)point.row;
+    out[1] = *units;
+}
+
+SEXP ls_tree_selection(SEXP ptr, SEXP position) {
+    DocumentTree *doc = get_document(ptr);
+    TSPoint point;
+    uint32_t at;
+    if (!doc || !read_point(doc, position, &point, &at)) return R_NilValue;
+    TSTree *tree = current_tree(doc);
+    if (!tree) return R_NilValue;
+    TSNode root = ts_tree_root_node(tree);
+    TSTreeCursor cursor = ts_tree_cursor_new(root);
+    TSRange token;
+    bool semicolon;
+    if (!selection_at(doc, &cursor, root, at, point, &token, &semicolon)) {
+        ts_tree_cursor_delete(&cursor);
+        return R_NilValue;
+    }
+
+    /* One range per ancestor, with room for R's leaf wrapper and forcond
+     * (the parenthesized header) at each enclosing for statement. */
+    size_t depth = ts_tree_cursor_current_depth(&cursor);
+    TSRange *ranges = (TSRange *)R_alloc(2 * depth + 3, sizeof(*ranges));
+    size_t n = 0;
+    ranges[n++] = token;
+    bool parent = semicolon;
+    if (!semicolon) {
+        TSNode leaf = ts_tree_cursor_current_node(&cursor);
+        const char *field = ts_tree_cursor_current_field_name(&cursor);
+        parent = ts_tree_cursor_goto_parent(&cursor);
+        if (parent && selection_expr_wrapper(leaf, ts_tree_cursor_current_node(&cursor), field))
+            ranges[n++] = token;
+    }
+    while (parent) {
+        TSNode node = ts_tree_cursor_current_node(&cursor);
+        const char *type = ts_node_type(node);
+        if (!strcmp(type, "program") || ts_node_is_error(node)) break;
+        if (!strcmp(type, "for_statement")) {
+            TSNode open = ts_node_child_by_field_name(node, "open", 4);
+            TSNode close = ts_node_child_by_field_name(node, "close", 5);
+            if (!ts_node_is_null(open) && !ts_node_is_null(close) &&
+                    ts_node_start_byte(open) <= token.start_byte && token.end_byte <= ts_node_end_byte(close)) {
+                ranges[n++] = (TSRange){ts_node_start_point(open), ts_node_end_point(close),
+                    ts_node_start_byte(open), ts_node_end_byte(close)};
+            }
+        }
+        if (strcmp(type, "arguments") && strcmp(type, "argument") &&
+                strcmp(type, "parameters") && strcmp(type, "parameter")) ranges[n++] = node_span(node);
+        parent = ts_tree_cursor_goto_parent(&cursor);
+    }
+    ts_tree_cursor_delete(&cursor);
+
+    SEXP out = PROTECT(Rf_allocMatrix(INTSXP, 4, (int)n));
+    TSPoint start = {0}, end = {0};
+    int start_units = 0, end_units = 0;
+    for (size_t i = 0; i < n; i++) {
+        size_t j = n - 1 - i;
+        selection_endpoint(doc, ranges[j].start_point, &start, &start_units, INTEGER(out) + 4 * j);
+        selection_endpoint(doc, ranges[i].end_point, &end, &end_units, INTEGER(out) + 4 * i + 2);
+    }
+    UNPROTECT(1);
+    return out;
+}
