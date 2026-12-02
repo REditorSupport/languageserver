@@ -115,12 +115,58 @@ tree_read_edit <- function(document, parsed, row) {
         old_width = code_point_to_unit(previous, nchar(previous)), width = code_point_to_unit(name, nchar(name)))
 }
 
+# Reuse the accepted role only for a final semantic token whose source extent
+# is otherwise unchanged. Punctuation after a number cannot shift another
+# color, inline variable or semantic token on this line.
+tree_plain_token_edit <- function(document, parsed, row) {
+    data <- parsed$semantic_data
+    if (!length(data$lines)) return(FALSE)
+    rows <- range_line_indices(data$lines, row, row)
+    if (!length(rows)) return(FALSE)
+    i <- rows[[length(rows)]]
+    type <- data$types[[i]]
+    comment <- type == SemanticTokenTypes$comment
+    if ((!comment && type != SemanticTokenTypes$number) || data$modifiers[[i]] != 0L) return(FALSE)
+
+    previous <- document$parsed_content[[row + 1L]]
+    current <- document$line0(row)
+    col <- data$cols[[i]]
+    start <- code_point_from_unit(previous, col)
+    kind <- if (comment) "COMMENT" else "NUM_CONST"
+    token <- navigation_token(parsed, row + 1L, start + 1L, prefer_start = kind)
+    s <- parsed$syntax_data
+    if (!token || s$token[[token]] != kind || s$line1[[token]] != row + 1L ||
+            s$col1[[token]] != start + 1L || s$line2[[token]] != row + 1L) return(FALSE)
+    old <- s$text[[token]]
+    old_width <- data$lengths[[i]]
+    if (code_point_to_unit(old, nchar(old)) != old_width ||
+            !identical(substr(previous, start + 1L, s$col2[[token]]), old)) return(FALSE)
+    session <- document_tree_session(document, row)
+    if (is.null(session)) return(FALSE)
+    point <- tree_byte_point(list(row = session$row, col = start), previous)
+    text <- .Call("ls_tree_plain_token", session$tree, point, PACKAGE = "languageserver")
+    if (is.null(text) || !identical(current, paste0(substr(previous, 1L, start), text,
+                substring(previous, s$col2[[token]] + 1L)))) return(FALSE)
+    if (comment) {
+        # Roxygen splits tags into semantic spans; line directives can remap
+        # source references beyond the edited line.
+        if (!startsWith(text, "#") || any(grepl("^#[[:blank:]]*('|line)", c(old, text)))) return(FALSE)
+    } else {
+        decimal <- "^([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$"
+        suffix <- substring(previous, s$col2[[token]] + 1L)
+        if (!all(grepl(decimal, c(old, text))) || nzchar(trimws(chartr(")]}", "   ", suffix)))) return(FALSE)
+    }
+    list(row = row, col = col, old_width = old_width,
+        width = code_point_to_unit(text, nchar(text)), standalone = FALSE)
+}
+
 document_read_edit <- function(document, parsed) {
     row <- document$single_edit_line
     if (is.null(row) || !isTRUE(document$is_open) || !identical(parsed, document$parse_data) ||
             is.null(parsed$syntax_data) || isTRUE(parsed$parse_error) || isTRUE(parsed$has_line_directive)) return(NULL)
     if (is.null(document$read_edit)) {
-        document$read_edit <- tree_read_edit(document, parsed, row)
+        edit <- tree_read_edit(document, parsed, row)
+        document$read_edit <- if (isFALSE(edit)) tree_plain_token_edit(document, parsed, row) else edit
         rekey_read_edit_caches(document, parsed, document$read_edit)
     }
     if (!isFALSE(document$read_edit)) document$read_edit
