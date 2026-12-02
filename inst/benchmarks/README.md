@@ -361,6 +361,22 @@ follow-up versus 2.42 MB on the base in a worker that also loaded data.table,
 dplyr and shiny. The additional dispatch metadata is still present after
 the lookup optimizations.
 
+## Class worker
+
+Measure class member and inheritance indexing with the same source checkout
+and saved output reference for both installations. The script checks the
+complete class maps, declarations, semantic tokens, definitions and reference
+positions. It includes shifted declarations, a changed member and a nested
+class that takes the XML fallback.
+
+```sh
+R_LIBS=/path/to/parent Rscript --vanilla inst/benchmarks/class-worker.R /path/to/source parent.csv class-facts.rds
+R_LIBS=/path/to/branch Rscript --vanilla inst/benchmarks/class-worker.R /path/to/source branch.csv class-facts.rds
+```
+
+`total_ms` measures the full worker parse, `class_ms` measures final class map
+assembly, and `xml` counts source XML encodings during the parse.
+
 ## Member metadata workers
 
 Run these against separately installed revisions, without concurrent tests or
