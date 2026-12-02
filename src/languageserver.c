@@ -14,6 +14,8 @@
 #include "json.h"
 #include "member.h"
 #include "parse_xml.h"
+#include "document-tree.h"
+#include <R_ext/Visibility.h>
 
 #ifdef _WIN32
 
@@ -36,6 +38,11 @@ SEXP process_is_detached(void) {
 #endif
 
 static const R_CallMethodDef CallEntries[] = {
+    {"ls_tree_new", (DL_FUNC) &ls_tree_new, 1},
+    {"ls_tree_release", (DL_FUNC) &ls_tree_release, 1},
+    {"ls_tree_edit", (DL_FUNC) &ls_tree_edit, 4},
+    {"ls_tree_cursor", (DL_FUNC) &ls_tree_cursor, 2},
+    {"ls_tree_gap", (DL_FUNC) &ls_tree_gap, 2},
     {"find_unbalanced_bracket", (DL_FUNC) &find_unbalanced_bracket, 4},
     {"new_bracket_scan_cache_c", (DL_FUNC) &new_bracket_scan_cache_c, 0},
     {"find_unbalanced_bracket_cached_c", (DL_FUNC) &find_unbalanced_bracket_cached_c, 5},
@@ -96,7 +103,7 @@ static const R_CallMethodDef CallEntries[] = {
     {NULL, NULL, 0}
 };
 
-void R_init_languageserver(DllInfo *dll) {
+void attribute_visible R_init_languageserver(DllInfo *dll) {
 #ifdef _WIN32
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
