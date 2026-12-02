@@ -64,6 +64,7 @@ test_that("unindexed calls retain the legacy XML interpretation", {
         c('P <- other::R6Class("Other", public = list(foo = 1))'),
         c('"Piped" |> methods::setClass(contains = "Root")'),
         c('Child <- R6::R6Class("Child", inherit = pkg::Parent)'),
+        c('Child <- R6::R6Class("Child", public = list(NULL = 1))'),
         c('Child <- R6::R6Class("Child", public = other::list(field = 1))')
     )
     for (lines in cases) class_worker_fixture(lines, expect_xml = TRUE)
