@@ -334,31 +334,37 @@ partial_token_context <- function(data, incomplete_lines) {
 # Certify only an exact, line-separated prefix with the same root extents in
 # the successful projection. An orphaned child of an unreduced expression
 # must never become a top-level binding when recovery discards its parent.
-member_prefix_verified <- function(content, projected, incomplete, original, recovered) {
-    if (!length(incomplete) || !length(original$id) || !length(recovered$id)) return(FALSE)
+member_verified_restart <- function(content, projected, incomplete, original, recovered) {
+    if (!length(incomplete) || !length(original$id) || !length(recovered$id)) return(NULL)
     line <- incomplete[[1L]] + 1L
-    if (line <= 1L) return(FALSE)
+    expr <- c("expr", "expr_or_assign_or_help")
+    projected_roots <- which(recovered$parent == 0L & recovered$token %in% expr)
+    enclosing <- projected_roots[recovered$line1[projected_roots] < line & recovered$line2[projected_roots] >= line]
+    # The enclosing expression may have been repaired. Restart at its header,
+    # leaving its entire body to the usual bounded recovery.
+    if (length(enclosing)) line <- min(recovered$line1[enclosing])
+    if (line <= 1L) return(NULL)
     before <- seq_len(line - 1L)
-    if (!identical(content[before], projected[before])) return(FALSE)
+    if (!identical(content[before], projected[before])) return(NULL)
     significant <- !original$token %in% c("COMMENT", "LINE_DIRECTIVE", "';'")
     roots <- which(original$parent == 0L & significant & original$line1 < line)
-    expr <- c("expr", "expr_or_assign_or_help")
     if (!length(roots) || any(!original$token[roots] %in% expr) || any(original$line2[roots] >= line)) {
-        return(FALSE)
+        return(NULL)
     }
     # Do not certify the start of a continued expression or a child of a
     # missing parent that the original parser never reduced.
     prefix_nodes <- original$line1 < line & significant
     unresolved <- original$parent > 0L & !original$parent %in% original$id
-    if (any(prefix_nodes & unresolved)) return(FALSE)
+    if (any(prefix_nodes & unresolved)) return(NULL)
     # A complete expression can share the damaged physical line after a
     # semicolon. Leave split-line recovery to the existing bounded path.
-    if (any(original$token == "';'" & original$line1 == line)) return(FALSE)
-    current <- which(recovered$parent == 0L & recovered$token %in% expr & recovered$line1 < line)
-    if (length(current) != length(roots) || any(recovered$line2[current] >= line)) return(FALSE)
-    all(vapply(c("line1", "col1", "line2", "col2"), function(key) {
+    if (any(original$token == "';'" & original$line1 == line)) return(NULL)
+    current <- projected_roots[recovered$line1[projected_roots] < line]
+    if (length(current) != length(roots) || any(recovered$line2[current] >= line)) return(NULL)
+    matched <- all(vapply(c("line1", "col1", "line2", "col2"), function(key) {
         identical(original[[key]][roots], recovered[[key]][current])
     }, logical(1L)))
+    if (matched) line
 }
 
 recover_partial_content <- function(content, srcfile, error, include_tokens = TRUE, member_hints = FALSE, row_offset = 0L, verify_member_prefix = FALSE) {
@@ -474,8 +480,8 @@ recover_partial_content <- function(content, srcfile, error, include_tokens = TR
         through <- max(c(0L, data$line2[data$terminal])) - 1L
         inlay_lines <- inlay_lines[inlay_lines < through]
     }
-    verified_prefix <- !is.null(original) && member_prefix_verified(content, projected, incomplete, original, syntax)
-    list(content = projected, expr = expr, syntax = syntax, verified_member_prefix = verified_prefix,
+    restart <- if (!is.null(original)) member_verified_restart(content, projected, incomplete, original, syntax)
+    list(content = projected, expr = expr, syntax = syntax, member_restart = restart,
         token_data = partial_token_context(tokens, incomplete), incomplete_lines = incomplete,
         inlay_fallback_lines = inlay_lines, member_packages = member_packages, type_hints = type_hints, hint_comments = hint_comments,
         damaged_type_blocks = damaged_type_blocks)
