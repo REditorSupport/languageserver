@@ -53,13 +53,13 @@ test_that("verified reads distinguish name edits from changes in syntax and scop
         doc <- f$document
         doc$did_open()
         row <- match(old, content) - 1L
-        doc$apply_content_changes(2L, list(list(range = range(position(row, 0L),
-                    doc$to_lsp_position(row, nchar(old))), text = new)))
+        edit <- range(position(row, 0L), doc$to_lsp_position(row, nchar(old)))
+        doc$apply_content_changes(2L, list(list(range = edit, text = new)))
         document_read_edit(doc, doc$parse_data)
     }
-    for (pair in list(c("x$a","y$a"), c("x$a","x$a()"), c("pkg::alpha","pkg::if"),
-            c("pkg::a","pkg:::b"), c("x$a <- 1","x$b <- 1"), c("x$a","x$"),
-            c("x$a","x$\u0060field name\u0060"), c("log(x$a)","log(x$b)"), c("'x$a'","'x$b'"))) {
+    for (pair in list(c("x$a", "y$a"), c("x$a", "x$a()"), c("pkg::alpha", "pkg::if"),
+            c("pkg::a", "pkg:::b"), c("x$a <- 1", "x$b <- 1"), c("x$a", "x$"),
+            c("x$a", "x$`field name`"), c("log(x$a)", "log(x$b)"), c("'x$a'", "'x$b'"))) {
         expect_null(proof(pair[[1L]], pair[[2L]]))
     }
     for (op in c("$", "@", "::", ":::")) {
@@ -67,7 +67,7 @@ test_that("verified reads distinguish name edits from changes in syntax and scop
         expect_identical(edit$row, 1L)
         expect_identical(edit$width, 5L)
     }
-    f <- provider_fixture(c("x$a","y$b"))
+    f <- provider_fixture(c("x$a", "y$b"))
     doc <- f$document
     doc$did_open()
     doc$apply_content_changes(2L, list(
@@ -81,16 +81,18 @@ test_that("assignment RHS edits preserve lexical data and refresh binding-depend
     f <- provider_fixture(content)
     f$document$did_open()
     doc <- f$document
-    doc$apply_content_changes(2L, list(list(range = range(position(1L, 17L), position(1L, 17L)),
-        text = "lphabet")))
+    caret <- position(1L, 17L)
+    doc$apply_content_changes(2L, list(list(range = range(caret, caret), text = "lphabet")))
     edit <- document_read_edit(doc, doc$parse_data)
     expect_false(edit$standalone)
     expect_null(document_symbol_reply(1L, f$uri, f$workspace, doc, list()))
     expect_null(linked_editing_range_reply(2L, f$uri, f$workspace, doc, position(0L, 0L)))
     area <- range(position(0L, 0L), position(5L, 0L))
-    results <- function() list(tokens = semantic_tokens_range_reply(1L, f$uri, f$workspace, doc, area)$result,
-        variables = inline_value_reply(2L, f$uri, f$workspace, doc, area)$result,
-        colors = document_color_reply(3L, f$uri, f$workspace, doc)$result)
+    results <- function() {
+        list(tokens = semantic_tokens_range_reply(1L, f$uri, f$workspace, doc, area)$result,
+            variables = inline_value_reply(2L, f$uri, f$workspace, doc, area)$result,
+            colors = document_color_reply(3L, f$uri, f$workspace, doc)$result)
+    }
     changed <- results()
     expect_true(all(lengths(changed) > 0L))
     parsed <- parse_document(f$uri, doc$content, include_xml = FALSE)

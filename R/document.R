@@ -199,6 +199,7 @@ Document <- R6::R6Class(
         },
 
         update_parse_data = function(parse_data) {
+            accept_read_edit_caches(self, parse_data)
             self$read_edit <- NULL
             self$glue_semantic_cache <- NULL
             self$single_edit_line <- NULL
