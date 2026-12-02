@@ -88,7 +88,9 @@ class_index_record <- function(document, syntax, row, helper, call, args, cls) {
             group <- args[[section]]
             if (!length(group)) next
             fields <- syntax_call_arguments(syntax, group)
+            tags <- fields$tags[fields$tags > 0L]
             if (!identical(fields$name, "list") || any(fields$values == 0L) ||
+                    any(!syntax$token[tags] %in% c("SYMBOL_SUB", "STR_CONST")) ||
                     (!is.null(fields$package) && fields$package != "base")) return(NULL)
         }
         members <- cls$children
