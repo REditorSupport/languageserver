@@ -30,6 +30,12 @@ definition_reply <- function(id, uri, workspace, document, point,
         }
     }
 
+    if (!isFALSE(lsp_settings$get("package_semantics"))) {
+        decl <- spec_site(workspace, document, point)
+        if (!is.null(decl) && (!is.null(decl$mark$schema) || isTRUE(decl$mark$profile))) {
+            return(Response$new(id, result = decl$mark$origin))
+        }
+    }
     site <- data_mask_site(document$parse_data, point)
     if (!is.null(site)) {
         if (site$env) return(symbol_definition_reply(id, uri, workspace, document, point,

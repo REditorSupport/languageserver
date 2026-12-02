@@ -460,6 +460,7 @@ Workspace <- R6::R6Class("Workspace",
         type_hierarchy_cache = NULL,
         member_metadata = NULL,
         analysis_caches = NULL,
+        spec_cache = NULL,
         s3_metadata = NULL,
         s3_revision = 0L,
 

@@ -6,6 +6,8 @@ test_that("a configured extension serves quoted completions and definitions over
     callr::rcmd("INSTALL", c("--no-multiarch", "--no-test-load", paste0("--library=", library), companion),
         stdout = "|", stderr = "|", system_profile = FALSE, user_profile = FALSE)
     client <- language_client(root, lib_paths = library)
+    # This test isolates the opt-in executable callback from bundled declarative models.
+    notify(client, "workspace/didChangeConfiguration", list(settings = list(package_semantics = FALSE)))
     path <- file.path(root, "sales.R")
     uri <- path_to_uri(path)
     # The file stays unsaved. Constructor values may have arbitrary effects if evaluated.

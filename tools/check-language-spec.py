@@ -117,7 +117,8 @@ def check_cases(doc, validator):
 
 def main():
     schemas = {"manifest.schema.json": load(ROOT / "manifest.schema.json"),
-               "cases.schema.json": load(ROOT / "cases.schema.json")}
+               "cases.schema.json": load(ROOT / "cases.schema.json"),
+               "config.schema.json": load(ROOT / "config.schema.json")}
     for name in PROFILES:
         path = f"profiles/{name}.schema.json"
         schemas[path] = load(ROOT / path)
@@ -137,6 +138,14 @@ def main():
             invalid(f"package identity mismatch in {pkg}")
         check_manifest(m, model)
         check_cases(c, fixture)
+    config_model = Draft202012Validator(schemas["config.schema.json"], registry=registry)
+    config_examples = re.findall(r"```json\n(.+?)\n```", (ROOT / "configuration.md").read_text(encoding="utf-8"), re.S)
+    for block in config_examples:
+        example = json.loads(block, object_pairs_hook=unique_object)
+        if "rules" in example:
+            check_manifest(example, model)
+        elif "packages" in example:
+            config_model.validate(example)
     checks = load(ROOT / "validation-cases.json")
     index_ids(checks, "format-validation cases")
     for example in checks:

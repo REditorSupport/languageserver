@@ -7,6 +7,7 @@
       "id": "define-generator",
       "requires": ["classes@1"],
       "match": {"kind": "call", "export": "R6Class"},
+      "formals": ["classname", "public", "private", "active", "inherit", "lock_objects", "class", "portable", "lock_class", "cloneable", "parent_env"],
       "when": [
         {"test": "omitted", "source": {"ref": "arg", "name": "portable"}},
         {"test": "omitted", "source": {"ref": "arg", "name": "class"}}
@@ -61,6 +62,7 @@
       "id": "construct-instance",
       "requires": ["classes@1"],
       "match": {"kind": "member", "receiver_type": "R6::generator", "name": "new"},
+      "formals": ["..."],
       "effects": [{"op": "classes.instantiate", "descriptor": {"ref": "receiver"}}]
     },
     {

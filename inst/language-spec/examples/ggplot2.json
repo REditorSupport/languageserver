@@ -5,6 +5,7 @@
   "rules": [
     {
       "id": "capture-mapping",
+      "formals": ["x", "y", "..."],
       "requires": ["context@1", "table@1"],
       "match": {"kind": "call", "export": "aes"},
       "effects": [
@@ -20,6 +21,7 @@
     },
     {
       "id": "plot-defaults",
+      "formals": ["data", "mapping", "...", "environment"],
       "requires": ["context@1", "table@1"],
       "match": {"kind": "call", "export": "ggplot", "dispatch": {"s3_method": "ggplot.default"}},
       "when": [{"test": "type", "source": {"ref": "arg", "name": "data"}, "id": "base::data.frame"}],
@@ -35,6 +37,7 @@
     },
     {
       "id": "point-layer",
+      "formals": ["mapping", "data", "stat", "position", "...", "na.rm", "show.legend", "inherit.aes"],
       "requires": ["context@1", "table@1"],
       "match": {"kind": "call", "export": "geom_point"},
       "when": [

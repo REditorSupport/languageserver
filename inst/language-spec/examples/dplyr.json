@@ -5,6 +5,7 @@
   "rules": [
     {
       "id": "filter",
+      "formals": [".data", "...", ".by", ".preserve"],
       "requires": ["table@1"],
       "match": {"kind": "call", "export": "filter", "dispatch": {"s3_method": "filter.data.frame"}},
       "when": [{"test": "type", "source": {"ref": "arg", "name": ".data"}, "id": "base::data.frame"}],
@@ -22,11 +23,12 @@
           "mode": "tidy-select"
         },
         {"op": "table.preserve", "input": {"ref": "arg", "name": ".data"}},
-        {"op": "core.type", "id": "base::data.frame"}
+        {"op": "core.type", "id": "base::data.frame", "s3_classes": ["data.frame"]}
       ]
     },
     {
       "id": "select",
+      "formals": [".data", "..."],
       "requires": ["table@1"],
       "match": {"kind": "call", "export": "select", "dispatch": {"s3_method": "select.data.frame"}},
       "when": [{"test": "type", "source": {"ref": "arg", "name": ".data"}, "id": "base::data.frame"}],
@@ -44,11 +46,12 @@
           "syntax": "selection",
           "mode": "select"
         },
-        {"op": "core.type", "id": "base::data.frame"}
+        {"op": "core.type", "id": "base::data.frame", "s3_classes": ["data.frame"]}
       ]
     },
     {
       "id": "rename",
+      "formals": [".data", "..."],
       "requires": ["table@1"],
       "match": {"kind": "call", "export": "rename", "dispatch": {"s3_method": "rename.data.frame"}},
       "when": [{"test": "type", "source": {"ref": "arg", "name": ".data"}, "id": "base::data.frame"}],
@@ -66,7 +69,7 @@
           "syntax": "selection",
           "mode": "rename"
         },
-        {"op": "core.type", "id": "base::data.frame"}
+        {"op": "core.type", "id": "base::data.frame", "s3_classes": ["data.frame"]}
       ]
     }
   ]

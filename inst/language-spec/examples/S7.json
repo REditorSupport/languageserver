@@ -7,6 +7,7 @@
       "id": "define-class",
       "requires": ["classes@1"],
       "match": {"kind": "call", "export": "new_class"},
+      "formals": ["name", "parent", "package", "properties", "abstract", "constructor", "validator"],
       "when": [
         {"test": "omitted", "source": {"ref": "arg", "name": "constructor"}},
         {"test": "omitted", "source": {"ref": "arg", "name": "abstract"}}
@@ -55,6 +56,7 @@
       "id": "property-string",
       "requires": ["classes@1"],
       "match": {"kind": "call", "export": "prop"},
+      "formals": ["object", "name"],
       "effects": [
         {
           "op": "classes.member",

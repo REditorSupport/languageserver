@@ -5,6 +5,7 @@
   "rules": [
     {
       "id": "construct-dataframe",
+      "formals": ["...", ".schema_overrides", ".strict"],
       "requires": ["table@1"],
       "match": {"kind": "member", "root": "pl", "name": "DataFrame"},
       "when": [{"test": "omitted", "source": {"ref": "arg", "name": ".schema_overrides"}}],
@@ -20,6 +21,7 @@
     },
     {
       "id": "construct-lazyframe",
+      "formals": ["...", ".schema_overrides", ".strict"],
       "requires": ["table@1"],
       "match": {"kind": "member", "root": "pl", "name": "LazyFrame"},
       "when": [{"test": "omitted", "source": {"ref": "arg", "name": ".schema_overrides"}}],
@@ -35,12 +37,14 @@
     },
     {
       "id": "scan-parquet",
+      "formals": ["source", "...", "n_rows", "row_index_name", "row_index_offset", "parallel", "use_statistics", "hive_partitioning", "glob", "schema", "hive_schema", "try_parse_hive_dates", "low_memory", "cache", "storage_options", "include_file_paths", "missing_columns"],
       "requires": ["table@1"],
       "match": {"kind": "member", "root": "pl", "name": "scan_parquet"},
       "effects": [{"op": "table.unknown"}, {"op": "core.type", "id": "polars::frame"}]
     },
     {
       "id": "selector",
+      "formals": ["names"],
       "requires": ["table@1"],
       "match": {"kind": "member", "root": "pl", "name": "col"},
       "effects": [
@@ -55,6 +59,7 @@
     },
     {
       "id": "alias",
+      "formals": ["name"],
       "requires": ["table@1"],
       "match": {"kind": "member", "receiver_type": "polars::expr", "name": "alias"},
       "effects": [
@@ -64,6 +69,7 @@
     },
     {
       "id": "lazy",
+      "formals": [],
       "requires": ["table@1"],
       "match": {"kind": "member", "receiver_type": "polars::frame", "name": "lazy"},
       "effects": [
@@ -73,6 +79,7 @@
     },
     {
       "id": "collect",
+      "formals": ["...", "engine", "optimizations"],
       "requires": ["table@1"],
       "match": {"kind": "member", "receiver_type": "polars::frame", "name": "collect"},
       "effects": [
@@ -82,6 +89,7 @@
     },
     {
       "id": "filter",
+      "formals": ["..."],
       "requires": ["table@1"],
       "match": {"kind": "member", "receiver_type": "polars::frame", "name": "filter"},
       "effects": [
@@ -92,6 +100,7 @@
     },
     {
       "id": "select",
+      "formals": ["..."],
       "requires": ["table@1"],
       "match": {"kind": "member", "receiver_type": "polars::frame", "name": "select"},
       "effects": [
@@ -108,6 +117,7 @@
     },
     {
       "id": "with-columns",
+      "formals": ["..."],
       "requires": ["table@1"],
       "match": {"kind": "member", "receiver_type": "polars::frame", "name": "with_columns"},
       "effects": [

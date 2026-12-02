@@ -33,6 +33,16 @@
               "uniqueItems": true,
               "items": {"enum": ["{path}.r", "{path}.R", "{path}/__init__.r", "{path}/__init__.R"]}
             },
+            "search": {
+              "type": "object",
+              "required": ["environment", "option", "package_subdir"],
+              "properties": {
+                "environment": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+                "option": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9._-]*$"},
+                "package_subdir": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"}
+              },
+              "additionalProperties": false
+            },
             "export_tag": {"const": "@export"},
             "legacy": {"enum": ["visible-top-level", "unknown"]}
           },

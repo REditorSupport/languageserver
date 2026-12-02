@@ -16,6 +16,7 @@ Settings <- R6::R6Class("Settings",
             glue_highlight_functions = list(),
             member_completion = TRUE,
             extensions = character(),
+            package_semantics = TRUE,
             s3_dispatch = TRUE,
             lint_cache = FALSE,
             diagnostics_cache_ttl = 5,
@@ -52,6 +53,7 @@ Settings <- R6::R6Class("Settings",
     ),
     public = list(
         extension_providers = NULL,
+        semantics_revision = 0,
         update_from_options = function() {
             # update default settings
             for (key in names(private$settings)) {
@@ -78,6 +80,9 @@ Settings <- R6::R6Class("Settings",
             return(private$settings[[key]])
         },
         set = function(key, value) {
+            if (identical(key, "package_semantics") && !identical(private$settings[[key]], value)) {
+                self$semantics_revision <- self$semantics_revision + 1
+            }
             if (identical(key, "extensions")) {
                 value <- extension_package_names(value)
                 if (!identical(private$settings$extensions, value)) {

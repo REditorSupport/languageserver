@@ -5,6 +5,7 @@
   "rules": [
     {
       "id": "constructor",
+      "formals": ["...", "keep.rownames", "check.names", "key", "stringsAsFactors"],
       "requires": ["table@1"],
       "match": {"kind": "call", "export": "data.table"},
       "when": [
@@ -20,21 +21,23 @@
           "grammar": "named-scalars",
           "identity": "fresh"
         },
-        {"op": "core.type", "id": "data.table::table"}
+        {"op": "core.type", "id": "data.table::table", "s3_classes": ["data.table", "data.frame"]}
       ]
     },
     {
       "id": "copy",
+      "formals": ["x"],
       "requires": ["table@1"],
       "match": {"kind": "call", "export": "copy"},
       "when": [{"test": "type", "source": {"ref": "arg", "name": "x"}, "id": "data.table::table"}],
       "effects": [
         {"op": "table.copy", "input": {"ref": "arg", "name": "x"}},
-        {"op": "core.type", "id": "data.table::table"}
+        {"op": "core.type", "id": "data.table::table", "s3_classes": ["data.table", "data.frame"]}
       ]
     },
     {
       "id": "subset",
+      "formals": ["x", "i", "j", "by", "keyby", "with", "nomatch", "mult", "roll", "rollends", "which", ".SDcols", "verbose", "allow.cartesian", "drop", "on", "env", "showProgress"],
       "requires": ["table@1"],
       "match": {
         "kind": "operator",

@@ -7,6 +7,7 @@
       "id": "use-module",
       "requires": ["modules@1"],
       "match": {"kind": "call", "export": "use"},
+      "formals": ["..."],
       "effects": [
         {
           "op": "modules.import",
@@ -17,6 +18,7 @@
           "wildcard": "...",
           "relative_prefixes": [".", ".."],
           "candidates": ["{path}.r", "{path}.R", "{path}/__init__.r", "{path}/__init__.R"],
+          "search": {"environment": "R_BOX_PATH", "option": "box.path", "package_subdir": "mod"},
           "export_tag": "@export",
           "legacy": "visible-top-level"
         }
@@ -26,6 +28,7 @@
       "id": "explicit-exports",
       "requires": ["modules@1"],
       "match": {"kind": "call", "export": "export"},
+      "formals": ["..."],
       "effects": [{"op": "modules.exports", "names": {"ref": "dots"}}]
     },
     {

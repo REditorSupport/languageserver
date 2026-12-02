@@ -1405,6 +1405,10 @@ basic_name_completion_reply <- function(id, workspace, document, point, capabili
 completion_reply <- function(id, uri, workspace, document, point, capabilities, embedded = FALSE, extensions = TRUE) {
     context <- if (!embedded) glue_cursor_context(document, point, workspace)
     if (!is.null(context)) return(glue_completion_reply(id, uri, workspace, context, capabilities))
+    if (extensions && !isFALSE(lsp_settings$get("package_semantics")) && !length(lsp_settings$extension_providers)) {
+        result <- spec_completion(workspace, document, point, capabilities)
+        if (!is.null(result)) return(Response$new(id, result = result))
+    }
     if (!check_scope(uri, document, point) &&
             (!isTRUE(lsp_settings$get("member_completion")) || is.null(member_cursor(document, point)))) {
         paths <- source_path_completion(document, point, workspace)

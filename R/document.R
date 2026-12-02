@@ -33,6 +33,7 @@ Document <- R6::R6Class(
         member_workspace_view = NULL,
         member_source_cache = NULL,
         analysis_caches = NULL,
+        spec_model = NULL,
         s3_calls = NULL,
         s3_identity = NULL,
         member_revision = NULL,

@@ -290,18 +290,18 @@ is not synchronized across aliases or the saved receivers for `private` and
 completion on `alias$data$` may still use the earlier `data` value. The same
 can occur when a private or superclass method returns `self$data`.
 
-## Experimental analysis extensions
+## Package semantics
 
-An installed R package can supply names and declaration locations inside quoted
-arguments. The server uses these facts for completion and Go to Definition.
-The example Polars package follows column names through constructors, filters,
-projections and aliases in an unsaved script. Extensions are optional.
+Languageserver reads versioned JSON manifests for package-specific completion,
+Go to Definition and missing-column diagnostics. It includes models for selected
+dplyr, Polars, data.table, ggplot2, box, R6 and S7 releases. A project can
+choose an alternate manifest or add team rules alongside a package's own model.
 
-[Install the example and write an extension](inst/analysis-extensions.md)
+[Choose a base and overlays](inst/language-spec/configuration.md) ·
+[Language specification and package examples](inst/language-spec/README.md)
 
-The [declarative package semantics draft](inst/language-spec/README.md) describes
-how an R package could publish the same analysis rules for multiple tools. It
-includes seven package manifests and portable conformance examples.
+The separate [experimental callback interface](inst/analysis-extensions.md)
+allows an explicitly enabled R extension to contribute quoted argument analysis.
 
 ## S3 method information
 
@@ -422,6 +422,7 @@ settings | default | description
 `r.lsp.completion_label_details` | `false` | show inline function signatures and value/type tips for members and ordinary symbols when supported by the editor; selected-item details remain available
 `r.lsp.max_completions` | 200 | maximum number of completion items
 `r.lsp.s3_dispatch` | `true` | use static S3 dispatch for argument completion, hover and signature help, independently of member completion
+`r.lsp.package_semantics` | `true` | discover declarative package models, disable them with `false`, or supply a configuration object or project-relative configuration file
 `r.lsp.extensions` | `[]` | ordered list of installed analysis extension packages enabled for this server
 `r.lsp.member_completion` | `true` | use static analysis for `$` member and S4 `@` slot completion, named arguments, signature help, hover and go-to-definition when a source location is available
 `r.lsp.lint_cache` | `false` | toggle caching of lint results

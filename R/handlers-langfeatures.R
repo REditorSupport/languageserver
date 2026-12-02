@@ -157,6 +157,8 @@ text_document_completion  <- function(self, id, params) {
     if (glue_cursor_request(self, id, params, "textDocument/completion", workspace, document, point)) return(invisible(NULL))
     if (length(lsp_settings$extension_providers) &&
             extension_completion_request(self, id, params, workspace, document, point)) return(invisible(NULL))
+    if (!isFALSE(lsp_settings$get("package_semantics")) &&
+            spec_completion_request(self, id, params, workspace, document, point)) return(invisible(NULL))
     if (isTRUE(params$context$triggerCharacter %in% c("'", "\""))) {
         key <- if (isTRUE(lsp_settings$get("member_completion"))) member_bracket_cursor(document, point)
         if (is.null(key) || point$col != key$start + 1L) {
