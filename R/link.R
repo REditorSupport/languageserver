@@ -4,11 +4,8 @@
 document_link_reply <- function(id, uri, workspace, document, rootPath) {
     result <- NULL
 
-    parse_data <- workspace$get_parse_data(uri)
-    if (is.null(parse_data) ||
-            (!is.null(parse_data$version) && parse_data$version != document$version)) {
-        return(NULL)
-    }
+    parse_data <- read_range_parse_data(uri, workspace, document, standalone = TRUE)
+    if (is.null(parse_data)) return(NULL)
 
     indexed <- parse_data$range_data$strings
     xdoc <- if (is.null(indexed)) parse_data_xml(parse_data)

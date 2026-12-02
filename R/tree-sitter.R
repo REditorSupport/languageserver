@@ -74,6 +74,52 @@ tree_sitter_edit <- function(tree, edit, first) {
         PACKAGE = "languageserver")
 }
 
+# The only changed text must be the right-hand identifier of a complete,
+# standalone accessor. R's accepted token supplies its old role and extent.
+# No string, declaration or enclosing scope can begin or end on that leaf.
+tree_read_edit <- function(document, parsed, row) {
+    text <- document$line0(row)
+    if (!grepl("::|[$@]", text)) return(FALSE)
+    session <- document_tree_session(document, row)
+    if (is.null(session)) return(FALSE)
+    span <- .Call("ls_tree_read_name", session$tree, session$row, PACKAGE = "languageserver")
+    if (is.null(span)) return(FALSE)
+    s <- parsed$syntax_data
+    name_tokens <- c("SYMBOL", "SLOT")
+    old <- navigation_token(parsed, row + 1L, span[[1L]] + 1L, prefer_start = name_tokens)
+    if (!old || !s$token[[old]] %in% name_tokens || s$line1[[old]] != row + 1L ||
+            s$col1[[old]] != span[[1L]] + 1L) return(FALSE)
+    before <- substr(text, 1L, span[[1L]])
+    name <- substr(text, span[[1L]] + 1L, span[[2L]])
+    previous <- s$text[[old]]
+    if (!identical(make.names(name), name) || startsWith(previous, "`") ||
+            !identical(document$parsed_content[[row + 1L]], paste0(before, previous, substring(text, span[[2L]] + 1L)))) {
+        return(FALSE)
+    }
+    list(row = row, col = code_point_to_unit(text, span[[1L]]), standalone = span[[3L]] == 1L,
+        old_width = code_point_to_unit(previous, nchar(previous)), width = code_point_to_unit(name, nchar(name)))
+}
+
+document_read_edit <- function(document, parsed) {
+    row <- document$single_edit_line
+    if (is.null(row) || !isTRUE(document$is_open) || !identical(parsed, document$parse_data) ||
+            is.null(parsed$syntax_data) || isTRUE(parsed$parse_error) || isTRUE(parsed$has_line_directive)) return(NULL)
+    if (is.null(document$read_edit)) document$read_edit <- tree_read_edit(document, parsed, row)
+    if (!isFALSE(document$read_edit)) document$read_edit
+}
+
+# Providers of literal and declaration ranges can use their accepted indexes
+# after a proven read edit. Binding, dispatch and reference queries still use
+# current_parse_data(), which requires an accepted semantic snapshot.
+read_range_parse_data <- function(uri, workspace, document, standalone = FALSE) {
+    parsed <- workspace$get_parse_data(uri)
+    if (!is.null(parsed$version) && parsed$version != document$version) {
+        edit <- document_read_edit(document, parsed)
+        if (is.null(edit) || (standalone && !edit$standalone)) return(NULL)
+    }
+    parsed
+}
+
 # Reuse independent cells when insertions move their fences. A cell whose
 # boundaries or projected option lines cannot be reconciled is rebuilt on its
 # next query. The common single-line edit touches only the containing tree.
