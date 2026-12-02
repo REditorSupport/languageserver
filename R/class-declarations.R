@@ -246,9 +246,10 @@ class_binding_value <- function(syntax, navigation, token) {
 }
 
 class_source_declarations <- function(syntax, content, uri, incomplete_lines = integer(),
-    namespace_imports = member_namespace_imports(uri), attachment_exclusions = NULL, navigation = NULL) {
+    namespace_imports = member_namespace_imports(uri), attachment_exclusions = NULL, navigation = NULL, class_index = NULL) {
     calls <- which(syntax$token == "SYMBOL_FUNCTION_CALL")
     call_names <- reference_symbol_names(syntax$text[calls])
+    if (!is.null(class_index)) class_index$candidates <- calls[syntax$text[calls] %in% class_index_helpers]
     has_bridge <- "S4_contains" %in% call_names
     helpers <- which(call_names %in% names(class_call_helpers))
     binds <- if (":=" %in% syntax$text) which(syntax$token == "LEFT_ASSIGN" & syntax$text == ":=")
@@ -481,6 +482,10 @@ class_source_declarations <- function(syntax, content, uri, incomplete_lines = i
             name_row = name_row, literal_row = literal,
             binding = binding > 0L, named_bind = named_bind, children = members, member_rows = member_rows, member_values = member_values,
             parents = parents, parent_lookup = parent_lookup)
+        if (!is.null(class_index) && syntax$text[[symbol]] %in% class_index_helpers) {
+            class_index[[as.character(symbol)]] <- class_index_record(
+                document, syntax, row, helper, call, args, declarations[[length(declarations)]])
+        }
         if (length(replacements)) {
             declarations[[length(declarations)]]$property_replacements <- replacements
             declarations[[length(declarations)]]$property_parent <- class_literal_row(syntax, args$parent, "SYMBOL")
