@@ -1,0 +1,76 @@
+{
+  "format": "r-package-semantics",
+  "version": "0.1",
+  "package": {"name": "dplyr", "version_range": ">= 1.2.1, < 1.2.2"},
+  "rules": [
+    {
+      "id": "filter",
+      "formals": [".data", "...", ".by", ".preserve"],
+      "requires": ["table@1"],
+      "match": {"kind": "call", "export": "filter", "dispatch": {"s3_method": "filter.data.frame"}},
+      "when": [{"test": "type", "source": {"ref": "arg", "name": ".data"}, "id": "base::data.frame"}],
+      "effects": [
+        {
+          "op": "table.scope",
+          "at": {"ref": "dots"},
+          "input": {"ref": "arg", "name": ".data"},
+          "mode": "data-mask"
+        },
+        {
+          "op": "table.scope",
+          "at": {"ref": "arg", "name": ".by"},
+          "input": {"ref": "arg", "name": ".data"},
+          "mode": "tidy-select"
+        },
+        {"op": "table.preserve", "input": {"ref": "arg", "name": ".data"}},
+        {"op": "core.type", "id": "base::data.frame", "s3_classes": ["data.frame"]}
+      ]
+    },
+    {
+      "id": "select",
+      "formals": [".data", "..."],
+      "requires": ["table@1"],
+      "match": {"kind": "call", "export": "select", "dispatch": {"s3_method": "select.data.frame"}},
+      "when": [{"test": "type", "source": {"ref": "arg", "name": ".data"}, "id": "base::data.frame"}],
+      "effects": [
+        {
+          "op": "table.scope",
+          "at": {"ref": "dots"},
+          "input": {"ref": "arg", "name": ".data"},
+          "mode": "tidy-select"
+        },
+        {
+          "op": "table.project",
+          "input": {"ref": "arg", "name": ".data"},
+          "fields": {"ref": "dots"},
+          "syntax": "selection",
+          "mode": "select"
+        },
+        {"op": "core.type", "id": "base::data.frame", "s3_classes": ["data.frame"]}
+      ]
+    },
+    {
+      "id": "rename",
+      "formals": [".data", "..."],
+      "requires": ["table@1"],
+      "match": {"kind": "call", "export": "rename", "dispatch": {"s3_method": "rename.data.frame"}},
+      "when": [{"test": "type", "source": {"ref": "arg", "name": ".data"}, "id": "base::data.frame"}],
+      "effects": [
+        {
+          "op": "table.scope",
+          "at": {"ref": "dots"},
+          "input": {"ref": "arg", "name": ".data"},
+          "mode": "tidy-select"
+        },
+        {
+          "op": "table.project",
+          "input": {"ref": "arg", "name": ".data"},
+          "fields": {"ref": "dots"},
+          "syntax": "selection",
+          "mode": "rename"
+        },
+        {"op": "core.type", "id": "base::data.frame", "s3_classes": ["data.frame"]}
+      ]
+    }
+  ]
+}

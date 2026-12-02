@@ -21,6 +21,21 @@ definition_reply <- function(id, uri, workspace, document, point,
         return(Response$new(id))
     }
 
+    if (length(lsp_settings$extension_providers) && enclosed_by_quotes(document, point)) {
+        extension <- extension_analyze_site(workspace, document, point, lsp_settings$extension_providers)
+        if (!is.null(extension)) {
+            found <- match(extension$token$value, extension$schema$names, nomatch = 0L)
+            target <- if (found) extension$schema$origins[[found]]
+            return(Response$new(id, result = target))
+        }
+    }
+
+    if (!isFALSE(lsp_settings$get("package_semantics"))) {
+        decl <- spec_site(workspace, document, point)
+        if (!is.null(decl) && (!is.null(decl$mark$schema) || isTRUE(decl$mark$profile))) {
+            return(Response$new(id, result = decl$mark$origin))
+        }
+    }
     site <- data_mask_site(document$parse_data, point)
     if (!is.null(site)) {
         if (site$env) return(symbol_definition_reply(id, uri, workspace, document, point,

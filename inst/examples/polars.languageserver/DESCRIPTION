@@ -1,0 +1,12 @@
+Package: polars.languageserver
+Title: Example Polars Column Analysis for the R Language Server
+Version: 0.0.1
+Authors@R: person("Example", "Maintainer", email = "maintainer@example.org",
+    role = c("aut", "cre"))
+Description: Demonstrates the experimental R language server extension interface
+    with column suggestions and declaration locations inferred from Polars
+    queries in R source.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Config/languageserver/Extension: 1
+Suggests: languageserver

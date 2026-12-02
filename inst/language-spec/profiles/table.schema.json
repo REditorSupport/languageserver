@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://r-editor-support.example/language-spec/0.1/profiles/table.schema.json",
+  "$ref": "#/$defs/effect",
+  "$defs": {
+    "effect": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["op", "fields", "grammar", "identity"],
+          "properties": {
+            "op": {"const": "table.construct"},
+            "fields": {"$ref": "../manifest.schema.json#/$defs/source"},
+            "grammar": {"enum": ["named-scalars", "named-series"]},
+            "identity": {"enum": ["fresh", "value"]}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op"],
+          "properties": {"op": {"const": "table.unknown"}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "input"],
+          "properties": {"op": {"const": "table.preserve"}, "input": {"$ref": "../manifest.schema.json#/$defs/source"}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "input"],
+          "properties": {"op": {"const": "table.copy"}, "input": {"$ref": "../manifest.schema.json#/$defs/source"}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "at", "input", "mode"],
+          "properties": {
+            "op": {"const": "table.scope"},
+            "at": {"$ref": "../manifest.schema.json#/$defs/source"},
+            "input": {"$ref": "../manifest.schema.json#/$defs/source"},
+            "mode": {
+              "enum": ["data-mask", "tidy-select", "expression", "column-string", "subscript-i", "subscript-j"]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "selector", "input", "syntax"],
+          "properties": {
+            "op": {"const": "table.column"},
+            "selector": {"$ref": "../manifest.schema.json#/$defs/source"},
+            "input": {"$ref": "../manifest.schema.json#/$defs/source"},
+            "syntax": {"enum": ["literal-star-anchored-regex"]}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "expression", "name"],
+          "properties": {
+            "op": {"const": "table.alias"},
+            "expression": {"$ref": "../manifest.schema.json#/$defs/source"},
+            "name": {"$ref": "../manifest.schema.json#/$defs/source"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "input", "fields", "syntax", "mode"],
+          "properties": {
+            "op": {"const": "table.project"},
+            "input": {"$ref": "../manifest.schema.json#/$defs/source"},
+            "fields": {"$ref": "../manifest.schema.json#/$defs/source"},
+            "syntax": {"enum": ["selection", "expressions"]},
+            "mode": {"enum": ["select", "rename", "extend"]}
+          },
+          "additionalProperties": false,
+          "if": {"properties": {"syntax": {"const": "selection"}}},
+          "then": {"properties": {"mode": {"enum": ["select", "rename"]}}},
+          "else": {"properties": {"mode": {"enum": ["select", "extend"]}}}
+        },
+        {
+          "type": "object",
+          "required": ["op", "input", "at", "syntax"],
+          "properties": {
+            "op": {"const": "table.assign"},
+            "input": {"$ref": "../manifest.schema.json#/$defs/source"},
+            "at": {"$ref": "../manifest.schema.json#/$defs/source"},
+            "syntax": {"enum": ["infix-symbol-or-literal"]}
+          },
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

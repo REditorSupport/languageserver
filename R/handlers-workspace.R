@@ -91,6 +91,7 @@ workspace_did_change_configuration <- function(self, params) {
         "index_max_files", "index_max_file_size_mb", "index_batch_size",
         "index_time_budget_ms", "index_persistent_cache"
     ))
+    previous_semantics <- lsp_settings$get("package_semantics")
     previous_helpers <- lsp_settings$get("project_helpers")
     previous_backends <- backend_settings_identity()
     previous_s3 <- isTRUE(lsp_settings$get("s3_dispatch"))
@@ -144,6 +145,9 @@ workspace_did_change_configuration <- function(self, params) {
         }
     }
 
+    if (!identical(previous_semantics, lsp_settings$get("package_semantics"))) {
+        for (workspace in self$workspaces$values()) spec_refresh_diagnostics(self, workspace)
+    }
     backend_settings_changed(self, previous_backends)
     sync_formatting_capabilities(self)
 
@@ -174,6 +178,14 @@ refresh_namespace_document <- function(self, doc, diagnostics = FALSE) {
 #' Handler to the `workspace/didChangeWatchedFiles` [Notification].
 #' @noRd
 workspace_did_change_watched_files <- function(self, params) {
+    # An external sidecar can be shared by several workspace roots.
+    if (!is.null(self$workspaces)) {
+        paths <- vapply(params$changes, function(event) path_from_uri(uri_escape_unicode(event$uri)), "")
+        for (candidate in self$workspaces$values()) {
+            changed <- vapply(paths, function(path) spec_registry_changed(candidate, path), logical(1L))
+            if (any(changed)) spec_refresh_diagnostics(self, candidate)
+        }
+    }
     for (file_event in params$changes) {
         uri <- uri_escape_unicode(file_event$uri)
         path <- path_from_uri(uri)

@@ -34,6 +34,7 @@ Document <- R6::R6Class(
         member_workspace_view = NULL,
         member_source_cache = NULL,
         analysis_caches = NULL,
+        spec_model = NULL,
         s3_calls = NULL,
         s3_identity = NULL,
         s3_hint_worker = FALSE,
@@ -1136,6 +1137,11 @@ drain_pending_replies <- function(self, uri, version, max_replies = Inf, first =
         if (!queue$size()) return(FALSE)
         item <- queue$peek()
         if (!is.null(version) && !is.null(item$version) && item$version > version) return(FALSE)
+        # Retry an extension's source-only query as soon as its parse is ready.
+        # If it declines, the normal handler can then wait for package metadata.
+        if (isTRUE(item$extension_parse_only) && !is.null(document)) {
+            return(identical(document$version, document$parse_data$version))
+        }
         if (length(item$helpers) && identical(item$version, version)) {
             index <- self$get_workspace(uri)$index
             if (isTRUE(index$enabled) && index$helpers_pending(item$helpers)) return(FALSE)

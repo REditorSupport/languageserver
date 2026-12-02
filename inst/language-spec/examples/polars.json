@@ -1,0 +1,136 @@
+{
+  "format": "r-package-semantics",
+  "version": "0.1",
+  "package": {"name": "polars", "version_range": ">= 2.1.0, < 2.1.1"},
+  "rules": [
+    {
+      "id": "construct-dataframe",
+      "formals": ["...", ".schema_overrides", ".strict"],
+      "requires": ["table@1"],
+      "match": {"kind": "member", "root": "pl", "name": "DataFrame"},
+      "when": [{"test": "omitted", "source": {"ref": "arg", "name": ".schema_overrides"}}],
+      "effects": [
+        {
+          "op": "table.construct",
+          "fields": {"ref": "dots"},
+          "grammar": "named-series",
+          "identity": "value"
+        },
+        {"op": "core.type", "id": "polars::frame"}
+      ]
+    },
+    {
+      "id": "construct-lazyframe",
+      "formals": ["...", ".schema_overrides", ".strict"],
+      "requires": ["table@1"],
+      "match": {"kind": "member", "root": "pl", "name": "LazyFrame"},
+      "when": [{"test": "omitted", "source": {"ref": "arg", "name": ".schema_overrides"}}],
+      "effects": [
+        {
+          "op": "table.construct",
+          "fields": {"ref": "dots"},
+          "grammar": "named-series",
+          "identity": "value"
+        },
+        {"op": "core.type", "id": "polars::frame"}
+      ]
+    },
+    {
+      "id": "scan-parquet",
+      "formals": ["source", "...", "n_rows", "row_index_name", "row_index_offset", "parallel", "use_statistics", "hive_partitioning", "glob", "schema", "hive_schema", "try_parse_hive_dates", "low_memory", "cache", "storage_options", "include_file_paths", "missing_columns"],
+      "requires": ["table@1"],
+      "match": {"kind": "member", "root": "pl", "name": "scan_parquet"},
+      "effects": [{"op": "table.unknown"}, {"op": "core.type", "id": "polars::frame"}]
+    },
+    {
+      "id": "selector",
+      "formals": ["names"],
+      "requires": ["table@1"],
+      "match": {"kind": "member", "root": "pl", "name": "col"},
+      "effects": [
+        {
+          "op": "table.column",
+          "selector": {"ref": "arg", "name": "names"},
+          "input": {"ref": "enclosing", "role": "table.input"},
+          "syntax": "literal-star-anchored-regex"
+        },
+        {"op": "core.type", "id": "polars::expr"}
+      ]
+    },
+    {
+      "id": "alias",
+      "formals": ["name"],
+      "requires": ["table@1"],
+      "match": {"kind": "member", "receiver_type": "polars::expr", "name": "alias"},
+      "effects": [
+        {"op": "table.alias", "expression": {"ref": "receiver"}, "name": {"ref": "arg", "name": "name"}},
+        {"op": "core.type", "id": "polars::expr"}
+      ]
+    },
+    {
+      "id": "lazy",
+      "formals": [],
+      "requires": ["table@1"],
+      "match": {"kind": "member", "receiver_type": "polars::frame", "name": "lazy"},
+      "effects": [
+        {"op": "table.preserve", "input": {"ref": "receiver"}},
+        {"op": "core.type", "id": "polars::frame"}
+      ]
+    },
+    {
+      "id": "collect",
+      "formals": ["...", "engine", "optimizations"],
+      "requires": ["table@1"],
+      "match": {"kind": "member", "receiver_type": "polars::frame", "name": "collect"},
+      "effects": [
+        {"op": "table.preserve", "input": {"ref": "receiver"}},
+        {"op": "core.type", "id": "polars::frame"}
+      ]
+    },
+    {
+      "id": "filter",
+      "formals": ["..."],
+      "requires": ["table@1"],
+      "match": {"kind": "member", "receiver_type": "polars::frame", "name": "filter"},
+      "effects": [
+        {"op": "table.scope", "at": {"ref": "dots"}, "input": {"ref": "receiver"}, "mode": "expression"},
+        {"op": "table.preserve", "input": {"ref": "receiver"}},
+        {"op": "core.type", "id": "polars::frame"}
+      ]
+    },
+    {
+      "id": "select",
+      "formals": ["..."],
+      "requires": ["table@1"],
+      "match": {"kind": "member", "receiver_type": "polars::frame", "name": "select"},
+      "effects": [
+        {"op": "table.scope", "at": {"ref": "dots"}, "input": {"ref": "receiver"}, "mode": "expression"},
+        {
+          "op": "table.project",
+          "input": {"ref": "receiver"},
+          "fields": {"ref": "dots"},
+          "syntax": "expressions",
+          "mode": "select"
+        },
+        {"op": "core.type", "id": "polars::frame"}
+      ]
+    },
+    {
+      "id": "with-columns",
+      "formals": ["..."],
+      "requires": ["table@1"],
+      "match": {"kind": "member", "receiver_type": "polars::frame", "name": "with_columns"},
+      "effects": [
+        {"op": "table.scope", "at": {"ref": "dots"}, "input": {"ref": "receiver"}, "mode": "expression"},
+        {
+          "op": "table.project",
+          "input": {"ref": "receiver"},
+          "fields": {"ref": "dots"},
+          "syntax": "expressions",
+          "mode": "extend"
+        },
+        {"op": "core.type", "id": "polars::frame"}
+      ]
+    }
+  ]
+}

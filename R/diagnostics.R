@@ -13,6 +13,38 @@ DiagnosticSeverity <- list(
     Hint = 4
 )
 
+# Reuse normal parse readiness, debounce and backend cache handling. A change
+# can remove a warning, so every affected open file needs a fresh publication.
+spec_refresh_diagnostics <- function(self, workspace) {
+    if (!isTRUE(lsp_settings$get("diagnostics")) || is.null(self$diagnostics_task_manager)) return(invisible(NULL))
+    for (document in workspace$documents$values()) {
+        if (!isTRUE(document$is_open)) next
+        self$diagnostics_task_manager$cancel(document$uri)
+        backend_schedule_current(self, document)
+    }
+    invisible(NULL)
+}
+
+# Package diagnostics use current document facts. Keep them out of the linter
+# cache, whose inputs do not include module exports or manifest configuration.
+spec_document_diagnostics <- function(workspace, document) {
+    if (isFALSE(lsp_settings$get("package_semantics")) ||
+            is.null(document$parse_data$version) ||
+            !identical(document$version, document$parse_data$version)) return(list())
+    model <- spec_document_model(workspace, document)
+    marks <- model$marks
+    if (!length(marks)) return(list())
+    s <- document$parse_data$syntax_data
+    rows <- names(marks)[vapply(marks, function(mark) identical(mark$diagnostic, "unknown-column"), logical(1L))]
+    unname(lapply(rows, function(row) {
+        id <- as.integer(row)
+        target <- navigation_range(document, s, id)
+        if (identical(s$token[[id]], "STR_CONST")) target <- class_literal_range(target, s$text[[id]])
+        list(range = target, severity = DiagnosticSeverity$Warning, code = "unknown-column",
+            source = "languageserver", message = sprintf("Unknown column %s.", encodeString(marks[[row]]$name, quote = "'")))
+    }))
+}
+
 diagnostics_callback <- function(self, uri, version, diagnostics, clear = FALSE) {
     workspace <- self$get_workspace(uri)
     if (is.null(diagnostics) || !workspace$documents$has(uri)) return(NULL)
@@ -26,6 +58,11 @@ diagnostics_callback <- function(self, uri, version, diagnostics, clear = FALSE)
             document_version = document$version
         ))
         return(NULL)
+    }
+
+    if (!isTRUE(clear) && !is.null(version)) {
+        diagnostics <- c(diagnostics, spec_document_diagnostics(workspace, document))
+        if (is.null(diagnostics)) diagnostics <- list()
     }
 
     logger$info("diagnostics_callback called:", list(
@@ -104,7 +141,7 @@ diagnostics_task <- function(self, uri, document, delay = 0) {
     request <- tryCatch(backend_request("diagnostics", uri, document, workspace), error = function(error) {
         failed <- backend_error_request("diagnostics", uri)
         backend_track(self, failed, document, workspace)
-        diagnostics_callback(self, uri, document$version, list(), clear = TRUE)
+        diagnostics_callback(self, uri, document$version, list())
         backend_report(self, failed, error)
         NULL
     })
@@ -146,7 +183,7 @@ diagnostics_task <- function(self, uri, document, delay = 0) {
             if (!current()) return(NULL)
             logger$info("diagnostics_task:", error)
             if (backend_unavailable(error)) {
-                diagnostics_callback(self, uri, request$version, list(), clear = TRUE)
+                diagnostics_callback(self, uri, request$version, list())
                 backend_report(self, request, error)
             } else {
                 diagnostics_callback(self, uri, request$version, list(list(

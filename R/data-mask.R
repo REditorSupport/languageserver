@@ -49,7 +49,7 @@ data_mask_index <- function(parsed) {
 # Resolve only unconditional, preceding simple assignments. A formal or a
 # conditional binding leaves the receiver unknown. Cache per-name histories
 # so repeated brackets do not rescan all assignments in a large document.
-data_mask_bindings <- function(parsed) {
+data_mask_bindings <- function(parsed, scope_at = function(rows) s$function_scope[rows]) {
     s <- parsed$syntax_data
     nav <- parsed$navigation_data
     groups <- new.env(hash = TRUE, parent = emptyenv())
@@ -57,10 +57,10 @@ data_mask_bindings <- function(parsed) {
         history <- groups[[name]]
         if (is.null(history)) {
             ids <- get0(name, nav$by_name, inherits = FALSE, ifnotfound = integer())
-            history <- split(ids, s$function_scope[nav$node[ids]])
+            history <- split(ids, scope_at(nav$node[ids]))
             groups[[name]] <- history
         }
-        scope <- s$function_scope[[at]]
+        scope <- scope_at(at)
         repeat {
             ids <- history[[as.character(scope)]]
             lo <- 1L
@@ -76,7 +76,7 @@ data_mask_bindings <- function(parsed) {
                 id <- ids[[hi]]
                 parent <- s$parent_row[[nav$node[[id]]]]
                 while (parent && parent != scope) {
-                    if (s$token[[s$first_child[[parent]]]] != "'{'") return(-1L)
+                    if (s$token[[s$children[[s$child_start[[parent]]]]]] != "'{'") return(-1L)
                     parent <- s$parent_row[[parent]]
                 }
                 return(nav$value[[id]])
@@ -84,7 +84,7 @@ data_mask_bindings <- function(parsed) {
             if (!scope) return(0L)
             if (length(nav$by_scope_name[[paste(scope, name, sep = "\r")]])) return(-1L)
             parent <- s$parent_row[[scope]]
-            scope <- if (parent) s$function_scope[[parent]] else 0L
+            scope <- if (parent) scope_at(parent) else 0L
         }
     }
 }

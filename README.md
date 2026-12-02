@@ -342,6 +342,19 @@ is not synchronized across aliases or the saved receivers for `private` and
 completion on `alias$data$` may still use the earlier `data` value. The same
 can occur when a private or superclass method returns `self$data`.
 
+## Package semantics
+
+Languageserver reads versioned JSON manifests for package-specific completion,
+Go to Definition and missing-column diagnostics. It includes models for selected
+dplyr, Polars, data.table, ggplot2, box, R6 and S7 releases. A project can
+choose an alternate manifest or add team rules alongside a package's own model.
+
+[Choose a base and overlays](inst/language-spec/configuration.md) ·
+[Language specification and package examples](inst/language-spec/README.md)
+
+The separate [experimental callback interface](inst/analysis-extensions.md)
+allows an explicitly enabled R extension to contribute quoted argument analysis.
+
 ## S3 method information
 
 Argument completion, hover and signature help select an ordinary S3 method when
@@ -462,6 +475,8 @@ settings | default | description
 `r.lsp.max_completions` | 200 | maximum number of completion items
 `r.lsp.roxygen_type_hints` | `true` | use documented types alongside ordinary code and class inference
 `r.lsp.s3_dispatch` | `true` | use static S3 dispatch for argument completion, hover and signature help, independently of member completion
+`r.lsp.package_semantics` | `true` | discover declarative package models, disable them with `false`, or supply a configuration object or project-relative configuration file
+`r.lsp.extensions` | `[]` | ordered list of installed analysis extension packages enabled for this server
 `r.lsp.member_completion` | `true` | use static analysis for `$` member and S4 `@` slot completion, named arguments, signature help, hover and go-to-definition when a source location is available
 `r.lsp.lint_cache` | `false` | toggle caching of lint results
 `r.lsp.parse_delay` | `0.15` | seconds to debounce parsing after an edit

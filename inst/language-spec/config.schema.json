@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://r-editor-support.example/language-spec/0.1/config.schema.json",
+  "title": "R package semantics configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["packages"],
+  "properties": {
+    "$schema": {"type": "string"},
+    "packages": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[A-Za-z](?:[A-Za-z0-9.]*[A-Za-z0-9])?$"},
+      "additionalProperties": {"$ref": "#/$defs/target"}
+    }
+  },
+  "$defs": {
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "base": {"oneOf": [{"const": "auto"}, {"$ref": "#/$defs/source"}]},
+        "sidecar": {"$ref": "#/$defs/source"},
+        "overlays": {"type": "array", "items": {"$ref": "#/$defs/overlay"}}
+      }
+    },
+    "source": {
+      "oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["path"],
+         "properties": {"path": {"type": "string", "minLength": 1}}},
+        {"type": "object", "additionalProperties": false, "required": ["package", "file"],
+         "properties": {"package": {"$ref": "#/$defs/package"}, "file": {"type": "string", "minLength": 1}}}
+      ]
+    },
+    "package": {"type": "string", "pattern": "^[A-Za-z](?:[A-Za-z0-9.]*[A-Za-z0-9])?$"},
+    "ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9._-]*$"}},
+    "overlay": {
+      "oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["path"],
+         "properties": {"path": {"type": "string", "minLength": 1}, "replace": {"$ref": "#/$defs/ids"}}},
+        {"type": "object", "additionalProperties": false, "required": ["package", "file"],
+         "properties": {"package": {"$ref": "#/$defs/package"}, "file": {"type": "string", "minLength": 1},
+                        "replace": {"$ref": "#/$defs/ids"}}}
+      ]
+    }
+  }
+}

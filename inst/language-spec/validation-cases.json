@@ -1,0 +1,264 @@
+[
+  {
+    "id": "known-model",
+    "valid": true,
+    "manifest": {
+      "format": "r-package-semantics",
+      "version": "0.1",
+      "package": {"name": "example", "version_range": ">= 1.0, < 2.0"},
+      "rules": [
+        {
+          "id": "keep",
+          "requires": ["table@1"],
+          "match": {"kind": "member", "receiver_type": "example::table", "name": "filter"},
+          "effects": [{"op": "table.preserve", "input": {"ref": "receiver"}}]
+        }
+      ]
+    }
+  },
+  {
+    "id": "unknown-experimental-profile-is-skippable",
+    "valid": true,
+    "manifest": {
+      "format": "r-package-semantics",
+      "version": "0.1",
+      "package": {"name": "example", "version_range": ">= 1.0, < 2.0"},
+      "rules": [
+        {
+          "id": "keep",
+          "requires": ["x-acme-spatial@2"],
+          "match": {"kind": "member", "receiver_type": "example::table", "name": "filter"},
+          "effects": [{"op": "x-acme-spatial.crs", "axis": "longitude"}]
+        }
+      ]
+    }
+  },
+  {
+    "id": "unknown-major-is-skippable",
+    "valid": true,
+    "manifest": {
+      "format": "r-package-semantics",
+      "version": "0.1",
+      "package": {"name": "example", "version_range": ">= 1.0, < 2.0"},
+      "rules": [
+        {
+          "id": "keep",
+          "requires": ["table@2"],
+          "match": {"kind": "member", "receiver_type": "example::table", "name": "filter"},
+          "effects": [{"op": "table.new-transfer", "shape": "v2"}]
+        }
+      ]
+    }
+  },
+  {
+    "id": "future-standard-profile-is-skippable",
+    "valid": true,
+    "manifest": {
+      "format": "r-package-semantics",
+      "version": "0.1",
+      "package": {"name": "example", "version_range": ">= 1.0, < 2.0"},
+      "rules": [
+        {
+          "id": "keep",
+          "requires": ["shapes@1"],
+          "match": {"kind": "member", "receiver_type": "example::table", "name": "filter"},
+          "effects": [{"op": "shapes.axes", "axes": 2}]
+        }
+      ]
+    }
+  },
+  {
+    "id": "unknown-core-op",
+    "valid": false,
+    "manifest": {
+      "format": "r-package-semantics",
+      "version": "0.1",
+      "package": {"name": "example", "version_range": ">= 1.0, < 2.0"},
+      "rules": [
+        {
+          "id": "keep",
+          "requires": ["table@1"],
+          "match": {"kind": "member", "receiver_type": "example::table", "name": "filter"},
+          "effects": [{"op": "core.coerce"}]
+        }
+      ]
+    }
+  },
+  {
+    "id": "unsupported-core-version",
+    "valid": false,
+    "manifest": {
+      "format": "r-package-semantics",
+      "version": "0.2",
+      "package": {"name": "example", "version_range": ">= 1.0, < 2.0"},
+      "rules": [
+        {
+          "id": "keep",
+          "requires": ["table@1"],
+          "match": {"kind": "member", "receiver_type": "example::table", "name": "filter"},
+          "effects": [{"op": "table.preserve", "input": {"ref": "receiver"}}]
+        }
+      ]
+    }
+  },
+  {
+    "id": "ambiguous-member-selector",
+    "valid": false,
+    "manifest": {
+      "format": "r-package-semantics",
+      "version": "0.1",
+      "package": {"name": "example", "version_range": ">= 1.0, < 2.0"},
+      "rules": [
+        {
+          "id": "keep",
+          "requires": ["table@1"],
+          "match": {"kind": "member", "receiver_type": "example::table", "name": "filter", "root": "api"},
+          "effects": [{"op": "table.preserve", "input": {"ref": "receiver"}}]
+        }
+      ]
+    }
+  },
+  {
+    "id": "misspelt-standard-operation",
+    "valid": false,
+    "manifest": {
+      "format": "r-package-semantics",
+      "version": "0.1",
+      "package": {"name": "example", "version_range": ">= 1.0, < 2.0"},
+      "rules": [
+        {
+          "id": "keep",
+          "requires": ["table@1"],
+          "match": {"kind": "member", "receiver_type": "example::table", "name": "filter"},
+          "effects": [{"op": "table.presreve", "input": {"ref": "receiver"}}]
+        }
+      ]
+    }
+  },
+  {
+    "id": "invalid-source-selector",
+    "valid": false,
+    "manifest": {
+      "format": "r-package-semantics",
+      "version": "0.1",
+      "package": {"name": "example", "version_range": ">= 1.0, < 2.0"},
+      "rules": [
+        {
+          "id": "keep",
+          "requires": ["table@1"],
+          "match": {"kind": "member", "receiver_type": "example::table", "name": "filter"},
+          "effects": [{"op": "table.preserve", "input": {"ref": "arg", "name": "x", "position": 1}}]
+        }
+      ]
+    }
+  },
+  {
+    "id": "guard-missing-literal",
+    "valid": false,
+    "manifest": {
+      "format": "r-package-semantics",
+      "version": "0.1",
+      "package": {"name": "example", "version_range": ">= 1.0, < 2.0"},
+      "rules": [
+        {
+          "id": "keep",
+          "requires": ["table@1"],
+          "match": {"kind": "member", "receiver_type": "example::table", "name": "filter"},
+          "effects": [{"op": "table.preserve", "input": {"ref": "receiver"}}],
+          "when": [{"test": "literal", "source": {"ref": "receiver"}}]
+        }
+      ]
+    }
+  },
+  {
+    "id": "no-required-profile",
+    "valid": false,
+    "manifest": {
+      "format": "r-package-semantics",
+      "version": "0.1",
+      "package": {"name": "example", "version_range": ">= 1.0, < 2.0"},
+      "rules": [
+        {
+          "id": "keep",
+          "requires": [],
+          "match": {"kind": "member", "receiver_type": "example::table", "name": "filter"},
+          "effects": [{"op": "table.preserve", "input": {"ref": "receiver"}}]
+        }
+      ]
+    }
+  },
+  {
+    "id": "undeclared-extension-profile",
+    "valid": false,
+    "manifest": {
+      "format": "r-package-semantics",
+      "version": "0.1",
+      "package": {"name": "example", "version_range": ">= 1.0, < 2.0"},
+      "rules": [
+        {
+          "id": "keep",
+          "requires": ["table@1"],
+          "match": {"kind": "member", "receiver_type": "example::table", "name": "filter"},
+          "effects": [{"op": "x-acme-spatial.crs"}]
+        }
+      ]
+    }
+  },
+  {
+    "id": "two-incompatible-profile-versions",
+    "valid": false,
+    "manifest": {
+      "format": "r-package-semantics",
+      "version": "0.1",
+      "package": {"name": "example", "version_range": ">= 1.0, < 2.0"},
+      "rules": [
+        {
+          "id": "keep",
+          "requires": ["table@1", "table@2"],
+          "match": {"kind": "member", "receiver_type": "example::table", "name": "filter"},
+          "effects": [{"op": "table.preserve", "input": {"ref": "receiver"}}]
+        }
+      ]
+    }
+  },
+  {
+    "id": "repeated-rule-id",
+    "valid": false,
+    "manifest": {
+      "format": "r-package-semantics",
+      "version": "0.1",
+      "package": {"name": "example", "version_range": ">= 1.0, < 2.0"},
+      "rules": [
+        {
+          "id": "keep",
+          "requires": ["table@1"],
+          "match": {"kind": "member", "receiver_type": "example::table", "name": "filter"},
+          "effects": [{"op": "table.preserve", "input": {"ref": "receiver"}}]
+        },
+        {
+          "id": "keep",
+          "requires": ["table@1"],
+          "match": {"kind": "member", "receiver_type": "example::table", "name": "filter"},
+          "effects": [{"op": "table.preserve", "input": {"ref": "receiver"}}]
+        }
+      ]
+    }
+  },
+  {
+    "id": "unsatisfiable-package-range",
+    "valid": false,
+    "manifest": {
+      "format": "r-package-semantics",
+      "version": "0.1",
+      "package": {"name": "example", "version_range": ">= 1.7, < 1.7.0"},
+      "rules": [
+        {
+          "id": "keep",
+          "requires": ["table@1"],
+          "match": {"kind": "member", "receiver_type": "example::table", "name": "filter"},
+          "effects": [{"op": "table.preserve", "input": {"ref": "receiver"}}]
+        }
+      ]
+    }
+  }
+]

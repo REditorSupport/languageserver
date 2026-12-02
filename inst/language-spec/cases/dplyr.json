@@ -1,0 +1,65 @@
+{
+  "package": "dplyr",
+  "cases": [
+    {
+      "id": "preserve",
+      "code": "sales <- base::data.frame(revenue = 10, cost = 6)\nthreshold <- 4\nout <- dplyr::filter(sales, revenue > threshold)",
+      "query": {"kind": "schema", "at": "dplyr::filter(sales, revenue > threshold)"},
+      "expect": {"names": ["revenue", "cost"], "knowledge": "complete"}
+    },
+    {
+      "id": "lexical-fallback",
+      "code": "sales <- base::data.frame(revenue = 10, cost = 6)\nthreshold <- 4\nout <- dplyr::filter(sales, revenue > threshold)",
+      "query": {"kind": "binding", "at": "> threshold", "offset": 4},
+      "expect": {"kind": "lexical"}
+    },
+    {
+      "id": "column-precedence",
+      "code": "sales <- base::data.frame(revenue = 10, cost = 6)\nrevenue <- -1\nout <- dplyr::filter(sales, revenue > 0)",
+      "query": {"kind": "binding", "at": "revenue > 0", "offset": 2},
+      "expect": {"kind": "column"}
+    },
+    {
+      "id": "environment-pronoun",
+      "code": "sales <- base::data.frame(revenue = 10, cost = 6)\ncost <- 9\nout <- dplyr::filter(sales, revenue > .env$cost)",
+      "query": {"kind": "binding", "at": ".env$cost", "offset": 7},
+      "expect": {"kind": "lexical"}
+    },
+    {
+      "id": "renamed-field",
+      "code": "sales <- base::data.frame(revenue = 10, cost = 6)\nq <- dplyr::rename(sales, net = revenue)\ndplyr::select(q, net)",
+      "query": {"kind": "definition", "at": "q, net", "offset": 4},
+      "expect": {"origin": "net = revenue", "origin_offset": 0}
+    },
+    {
+      "id": "drop-unselected",
+      "code": "sales <- base::data.frame(revenue = 10, cost = 6)\nq <- dplyr::rename(sales, net = revenue)\ndplyr::select(q, net)",
+      "query": {"kind": "schema", "at": "dplyr::select(q, net)"},
+      "expect": {"names": ["net"], "knowledge": "complete"}
+    },
+    {
+      "id": "select-reorder",
+      "code": "sales <- base::data.frame(revenue = 10, cost = 6)\ndplyr::select(sales, margin = cost, revenue)",
+      "query": {"kind": "schema", "at": "dplyr::select(sales, margin = cost, revenue)"},
+      "expect": {"names": ["margin", "revenue"], "knowledge": "complete"}
+    },
+    {
+      "id": "shadowed-call",
+      "code": "sales <- base::data.frame(revenue = 10, cost = 6)\nfilter <- function(...) user_result()\nfilter(sales, cost > 0)",
+      "query": {"kind": "schema", "at": "filter(sales, cost > 0)"},
+      "expect": {"names": [], "knowledge": "unknown"}
+    },
+    {
+      "id": "custom-dispatch",
+      "code": "sales <- base::data.frame(revenue = 10, cost = 6)\nclass(sales) <- c(\"example\", \"data.frame\")\nfilter.example <- function(.data, ...) custom_result()\ndplyr::filter(sales, cost > 0)",
+      "query": {"kind": "schema", "at": "dplyr::filter(sales, cost > 0)"},
+      "expect": {"names": [], "knowledge": "unknown"}
+    },
+    {
+      "id": "lexical-threshold-diagnostic",
+      "code": "x <- base::data.frame(cost = 2L)\ncutoff <- 1L\ndplyr::filter(x, cost > cutoff)",
+      "query": {"kind": "diagnostic", "at": "> cutoff", "offset": 4},
+      "expect": {"code": "unknown-column", "present": false}
+    }
+  ]
+}

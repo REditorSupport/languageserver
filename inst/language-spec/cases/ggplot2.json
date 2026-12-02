@@ -1,0 +1,59 @@
+{
+  "package": "ggplot2",
+  "cases": [
+    {
+      "id": "child-data",
+      "code": "main <- data.frame(shared = 1L, plot_only = 2L)\nover <- data.frame(shared = 3L, layer_only = 4L)\nggplot2::ggplot(main) + ggplot2::geom_point(ggplot2::aes(x = layer_only, y = shared), data = over)",
+      "query": {"kind": "completion", "at": "x = layer_only", "offset": 4},
+      "expect": {"include": ["shared", "layer_only"], "exclude": ["plot_only"]}
+    },
+    {
+      "id": "inherited-data",
+      "code": "main <- data.frame(shared = 1L, plot_only = 2L)\nover <- data.frame(shared = 3L, layer_only = 4L)\nggplot2::ggplot(main) + ggplot2::geom_point(ggplot2::aes(x = plot_only, y = shared), inherit.aes = FALSE)",
+      "query": {"kind": "definition", "at": "x = plot_only", "offset": 6},
+      "expect": {"origin": "plot_only = 2L"}
+    },
+    {
+      "id": "inherited-mapping",
+      "code": "main <- data.frame(shared = 1L, plot_only = 2L)\nover <- data.frame(shared = 3L, layer_only = 4L)\nggplot2::ggplot(main, ggplot2::aes(x = shared, y = shared)) + ggplot2::geom_point(data = over)",
+      "query": {"kind": "definition", "at": "x = shared", "offset": 6},
+      "expect": {"origin": "shared = 3L"}
+    },
+    {
+      "id": "ambiguous-capture",
+      "code": "main <- data.frame(shared = 1L, plot_only = 2L)\nover <- data.frame(shared = 3L, layer_only = 4L)\nggplot2::ggplot(main, ggplot2::aes(x = shared, y = shared)) + ggplot2::geom_point() + ggplot2::geom_point(data = over)",
+      "query": {"kind": "definition", "at": "x = shared", "offset": 6},
+      "expect": {"origin": null}
+    },
+    {
+      "id": "overridden-key",
+      "code": "main <- data.frame(shared = 1L, plot_only = 2L)\nover <- data.frame(shared = 3L, layer_only = 4L)\nggplot2::ggplot(main, ggplot2::aes(x = shared, y = shared, color = plot_only)) + ggplot2::geom_point(ggplot2::aes(colour = layer_only), data = over)",
+      "query": {"kind": "definition", "at": "color = plot_only", "offset": 10},
+      "expect": {"origin": null}
+    },
+    {
+      "id": "capture-environment",
+      "code": "main <- data.frame(shared = 1L, plot_only = 2L)\nover <- data.frame(shared = 3L, layer_only = 4L)\nlayer_only <- 9L\nggplot2::ggplot(main) + ggplot2::geom_point(ggplot2::aes(x = .env$layer_only, y = shared), data = over)",
+      "query": {"kind": "definition", "at": ".env$layer_only", "offset": 9},
+      "expect": {"origin": "layer_only <- 9L"}
+    },
+    {
+      "id": "functional-data",
+      "code": "main <- data.frame(shared = 1L, plot_only = 2L)\nover <- data.frame(shared = 3L, layer_only = 4L)\nggplot2::ggplot(main) + ggplot2::geom_point(ggplot2::aes(x = shared, y = shared), data = function(d) transform(d, shared = 8L))",
+      "query": {"kind": "definition", "at": "x = shared", "offset": 6},
+      "expect": {"origin": null}
+    },
+    {
+      "id": "post-stat-stage",
+      "code": "main <- data.frame(shared = 1L, plot_only = 2L)\nover <- data.frame(shared = 3L, layer_only = 4L)\nggplot2::ggplot(main) + ggplot2::geom_point(ggplot2::aes(x = ggplot2::after_stat(shared), y = shared))",
+      "query": {"kind": "definition", "at": "after_stat(shared)", "offset": 14},
+      "expect": {"origin": null}
+    },
+    {
+      "id": "fixed-layer-aesthetic",
+      "code": "main <- data.frame(shared = 1L, plot_only = 2L)\nggplot2::ggplot(main, ggplot2::aes(x = plot_only, y = shared)) + ggplot2::geom_point(x = 9)",
+      "query": {"kind": "definition", "at": "x = plot_only", "offset": 6},
+      "expect": {"origin": null}
+    }
+  ]
+}
