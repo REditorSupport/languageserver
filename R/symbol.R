@@ -143,8 +143,8 @@ document_symbol_tree <- function(symbols, normalize_children = TRUE) {
 #' @noRd
 document_symbol_reply <- function(id, uri, workspace, document, capabilities) {
     parse_data <- workspace$get_parse_data(uri)
-    if (is.null(parse_data) ||
-            (!is.null(parse_data$version) && parse_data$version != document$version)) {
+    if (is.null(parse_data) || (!is.null(parse_data$version) && parse_data$version != document$version &&
+                !outline_after_single_access(document, parse_data))) {
         return(NULL)
     }
 

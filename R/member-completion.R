@@ -721,6 +721,15 @@ member_cursor <- function(document, point) {
         return(NULL)
     }
     line <- document$line0(point$row)
+    if (isTRUE(document$is_open) &&
+            grepl("[$@][[:blank:]]*[[:alnum:]_.]*$", substr(line, 1L, point$col))) {
+        access <- document_tree_access(document, point)
+        if (isTRUE(access$operator %in% c("$", "@"))) {
+            return(list(operator = access$operator_col + 1L, operator_row = point$row,
+                    start = access$name_start, end = access$name_end, token = access$prefix,
+                    accessor = access$operator, before = substr(line, 1L, access$name_start), quoted = FALSE))
+        }
+    }
     bracket <- member_bracket_cursor(document, point, bounds, line)
     if (!is.null(bracket)) return(bracket)
     if (grepl("['\"]", line)) {

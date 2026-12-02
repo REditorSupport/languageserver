@@ -1,0 +1,191 @@
+tree_provider_server <- function(fixture) {
+    server <- new.env(parent = emptyenv())
+    server$get_workspace <- function(...) fixture$workspace
+    server$deliver <- function(response) {
+        server$response <- response
+        invisible(response)
+    }
+    server$pending_replies <- collections::dict()
+    server$pending_replies$set(fixture$uri, list(`textDocument/completion` = collections::queue()))
+    server$ClientCapabilities <- list(textDocument = list(completion = list(completionItem = list(
+        snippetSupport = TRUE, labelDetailsSupport = TRUE))))
+    server
+}
+
+tree_provider_edit_line <- function(document, version, row, text) {
+    end <- document$to_lsp_position(row, nchar(document$line0(row)))
+    document$apply_content_changes(version, list(list(range = range(position(row, 0L), end), text = text)))
+}
+
+test_that("Qualified completion uses a current syntax tree and the shared namespace provider", {
+    f <- provider_fixture(c("public_value <- 1", "example::public"))
+    doc <- f$document
+    doc$did_open()
+    ns <- list(package_name = "example",
+        get_symbols = function(want_functs, exported_only) {
+            if (want_functs) c("public_fn", if (!exported_only) "private_fn") else "public_value"
+        },
+        get_lazydata = function() "public_data")
+    f$workspace$namespaces <- collections::dict()
+    f$workspace$namespaces$set("example", ns)
+    f$workspace$get_namespace <- function(name, ...) f$workspace$namespaces$get(name, NULL)
+    server <- tree_provider_server(f)
+    capabilities <- server$ClientCapabilities$textDocument$completion
+    for (text in c("example::", "example:::pri", "example :: public_fn()")) {
+        tree_provider_edit_line(doc, doc$version + 1L, 1L, text)
+        col <- nchar(sub("[(][)]$", "", text))
+        point <- list(row = 1L, col = col)
+        params <- list(textDocument = list(uri = f$uri), position = doc$to_lsp_position(1L, col))
+        server$response <- NULL
+        text_document_completion(server, 1L, params)
+        early <- server$response$result
+        expect_gt(length(early$items), 0L)
+        labels <- vapply(early$items, `[[`, character(1), "label")
+        expect_identical("private_fn" %in% labels, grepl(":::", text, fixed = TRUE))
+        if (identical(text, "example::")) expect_true(all(c("public_fn", "public_value", "public_data") %in% labels))
+        if (endsWith(text, "()")) expect_null(early$items[[match("public_fn", labels)]]$insertText)
+        expect_identical(early$items[[1L]]$data$completion_version, doc$version)
+        expect_identical(early$items[[1L]]$data$completion_position, point)
+        parsed <- parse_document(f$uri, doc$content, include_xml = FALSE)
+        parsed$version <- doc$version
+        doc$update_parse_data(parsed)
+        text_document_completion(server, 2L, params)
+        expect_identical(early, server$response$result)
+        if (!grepl(" ", text, fixed = TRUE)) {
+            expect_identical(early, completion_reply(1L, f$uri, f$workspace, doc, point, capabilities)$result)
+        }
+    }
+})
+
+test_that("A changed receiver waits for current binding information", {
+    f <- provider_fixture(c("box <- list(old_field = 1L)", "box"))
+    doc <- f$document
+    doc$did_open()
+    tree_provider_edit_line(doc, 2L, 0L, "box <- list(new_field = 1L)")
+    tree_provider_edit_line(doc, 3L, 1L, "box$")
+    server <- tree_provider_server(f)
+    params <- list(textDocument = list(uri = f$uri), position = position(1L, 4L))
+    text_document_completion(server, 1L, params)
+    expect_null(server$response)
+    expect_equal(server$pending_replies$get(f$uri)[["textDocument/completion"]]$size(), 1L)
+    parsed <- parse_document(f$uri, doc$content, include_xml = FALSE)
+    parsed$version <- doc$version
+    doc$update_parse_data(parsed)
+    text_document_completion(server, 2L, params)
+    expect_identical(vapply(server$response$result$items, `[[`, character(1), "label"), "new_field")
+})
+
+test_that("Outlines and folds remain current while editing a trailing standalone access", {
+    content <- c("# Region ----", "outer <- function(x) {", "  inner <- function(y) y",
+        "  inner(x)", "}", "# a", "# b", "base::mean", "")
+    f <- provider_fixture(content)
+    doc <- f$document
+    doc$did_open()
+    f$workspace$get_definitions_for_uri <- function(...) doc$parse_data$definitions
+    results <- function() {
+        list(flat = document_symbol_reply(1L, f$uri, f$workspace, doc, list()),
+            tree = document_symbol_reply(2L, f$uri, f$workspace, doc, list(hierarchicalDocumentSymbolSupport = TRUE)),
+            folds = document_folding_range_reply(3L, f$uri, f$workspace, doc))
+    }
+    for (text in c("base::", "base::sum", "obj$")) {
+        tree_provider_edit_line(doc, doc$version + 1L, 7L, text)
+        early <- results()
+        expect_true(all(vapply(early, function(reply) !is.null(reply), logical(1))))
+        early <- lapply(early, function(reply) reply$result)
+        parsed <- parse_document(f$uri, doc$content, include_xml = FALSE)
+        parsed$version <- doc$version
+        doc$update_parse_data(parsed)
+        expect_identical(early, lapply(results(), function(reply) reply$result))
+    }
+    tree_provider_edit_line(doc, doc$version + 1L, 7L, "changed <- base::sum")
+    expect_true(all(vapply(results(), is.null, logical(1))))
+})
+
+test_that("Structural replies never reuse deleted bindings or changed multiline scopes", {
+    for (code in list(c("old <- 1", "removed <- 2"), c("old <- 1", "continued <-", "old"))) {
+        f <- provider_fixture(code)
+        f$document$did_open()
+        tree_provider_edit_line(f$document, 2L, as.integer(length(code) - 1L), "base::mean")
+        expect_null(document_symbol_reply(1L, f$uri, f$workspace, f$document, list()))
+        expect_null(document_folding_range_reply(2L, f$uri, f$workspace, f$document))
+    }
+})
+
+test_that("Tree-sitter member cursors preserve replacement bounds and complex access fallbacks", {
+    compare_cursor <- function(code, word) {
+        row <- length(code) - 1L
+        col <- nchar(word)
+        doc <- Document$new("file:///tree-members.R", version = 1L, content = code)
+        point <- list(row = row, col = col)
+        expected <- member_cursor(doc, point)
+        doc$did_open()
+        expect_identical(member_cursor(doc, point), expected)
+    }
+    prefix <- '"\U0001f34e"; '
+    compare_cursor(paste0(prefix, "box $  field"), paste0(prefix, "box $  fi"))
+    compare_cursor("box @  field", "box @ ")
+    compare_cursor("box @  field", "box @  ")
+    compare_cursor("box @  field", "box @  fi")
+    compare_cursor("box$\t", "box$\t")
+    compare_cursor("box$outer$inner", "box$outer$in")
+    compare_cursor("box$`my field`", "box$`my f")
+    compare_cursor(c("box$", "  field"), "  fi")
+})
+
+test_that("Member completion edits replace a whole name after a Unicode prefix", {
+    line <- '"\U0001f34e"; box$  fiother'
+    f <- provider_fixture(c("box <- list(field = 1L)", line))
+    point <- list(row = 1L, col = nchar('"\U0001f34e"; box$  fi'))
+    reply <- function() completion_reply(1L, f$uri, f$workspace, f$document, point, list())$result
+    expected <- reply()
+    f$document$did_open()
+    result <- reply()
+    expect_identical(result, expected)
+    expect_identical(vapply(result$items, `[[`, character(1), "label"), "field")
+    edit <- result$items[[1L]]$textEdit
+    expect_equal(edit$range$start, position(1L, nchar('"\U0001f34e"; box$  ') + 1L))
+    expect_equal(edit$range$end, position(1L, nchar(line) + 1L))
+    expect_identical(edit$newText, "field")
+})
+
+test_that("Only a single complete standalone middle access can reuse the accepted structural index", {
+    lines <- c("# Group ----", "outer <- function(x) {", "  x", "}",
+        "stats::med", "# newest", "# end", "later <- 1")
+    row <- 4L
+    f <- provider_fixture(lines)
+    doc <- f$document
+    doc$did_open()
+    f$workspace$get_definitions_for_uri <- function(...) doc$parse_data$definitions
+    query <- function() {
+        list(document_symbol_reply(1L, f$uri, f$workspace, doc, list()),
+            document_symbol_reply(2L, f$uri, f$workspace, doc, list(hierarchicalDocumentSymbolSupport = TRUE)),
+            document_folding_range_reply(3L, f$uri, f$workspace, doc))
+    }
+    for (text in c("stats::median", "stats :: quantile", "box$field")) {
+        tree_provider_edit_line(doc, doc$version + 1L, row, text)
+        before <- query()
+        expect_true(all(vapply(before, function(reply) !is.null(reply), logical(1))))
+        expect_null(semantic_tokens_full_reply(4L, f$uri, f$workspace, doc))
+        parsed <- parse_document(f$uri, doc$content, include_xml = FALSE)
+        parsed$version <- doc$version
+        doc$update_parse_data(parsed)
+        expect_identical(lapply(before, function(x) x$result), lapply(query(), function(x) x$result))
+    }
+    tree_provider_edit_line(doc, doc$version + 1L, row, "stats::")
+    expect_true(all(vapply(query(), is.null, logical(1))))
+    tree_provider_edit_line(doc, doc$version + 1L, row, "stats::median")
+    # Current LSP change ranges are relative to each preceding edit in a batch.
+    # Only the last one below looks like a harmless change to the middle read.
+    doc$apply_content_changes(doc$version + 1L, list(
+        list(range = range(position(7L, 0L), position(7L, 5L)), text = "replacement"),
+        list(range = range(position(row, 7L), position(row, 13L)), text = "sd")))
+    expect_true(all(vapply(query(), is.null, logical(1))))
+})
+
+test_that("A physical middle line inside an earlier multiline expression cannot stand in for a root", {
+    f <- provider_fixture(c("value <-", "stats::med", "later <- 1"))
+    f$document$did_open()
+    tree_provider_edit_line(f$document, 2L, 1L, "stats::median")
+    expect_null(document_symbol_reply(1L, f$uri, f$workspace, f$document, list()))
+    expect_null(document_folding_range_reply(2L, f$uri, f$workspace, f$document))
+})
