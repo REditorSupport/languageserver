@@ -330,10 +330,42 @@ partial_token_context <- function(data, incomplete_lines) {
     data
 }
 
-recover_partial_content <- function(content, srcfile, error, include_tokens = TRUE, member_hints = FALSE, row_offset = 0L) {
+# R's failed original parse can still have fully reduced top-level statements.
+# Certify only an exact, line-separated prefix with the same root extents in
+# the successful projection. An orphaned child of an unreduced expression
+# must never become a top-level binding when recovery discards its parent.
+member_prefix_verified <- function(content, projected, incomplete, original, recovered) {
+    if (!length(incomplete) || !length(original$id) || !length(recovered$id)) return(FALSE)
+    line <- incomplete[[1L]] + 1L
+    if (line <= 1L) return(FALSE)
+    before <- seq_len(line - 1L)
+    if (!identical(content[before], projected[before])) return(FALSE)
+    significant <- !original$token %in% c("COMMENT", "LINE_DIRECTIVE", "';'")
+    roots <- which(original$parent == 0L & significant & original$line1 < line)
+    expr <- c("expr", "expr_or_assign_or_help")
+    if (!length(roots) || any(!original$token[roots] %in% expr) || any(original$line2[roots] >= line)) {
+        return(FALSE)
+    }
+    # Do not certify the start of a continued expression or a child of a
+    # missing parent that the original parser never reduced.
+    prefix_nodes <- original$line1 < line & significant
+    unresolved <- original$parent > 0L & !original$parent %in% original$id
+    if (any(prefix_nodes & unresolved)) return(FALSE)
+    # A complete expression can share the damaged physical line after a
+    # semicolon. Leave split-line recovery to the existing bounded path.
+    if (any(original$token == "';'" & original$line1 == line)) return(FALSE)
+    current <- which(recovered$parent == 0L & recovered$token %in% expr & recovered$line1 < line)
+    if (length(current) != length(roots) || any(recovered$line2[current] >= line)) return(FALSE)
+    all(vapply(c("line1", "col1", "line2", "col2"), function(key) {
+        identical(original[[key]][roots], recovered[[key]][current])
+    }, logical(1L)))
+}
+
+recover_partial_content <- function(content, srcfile, error, include_tokens = TRUE, member_hints = FALSE, row_offset = 0L, verify_member_prefix = FALSE) {
     data <- utils::getParseData(srcfile)
     prefix_only <- is.null(data)
     if (prefix_only) data <- parse_prefix_data(content, error)
+    original <- if (verify_member_prefix && !prefix_only) data
     if (length(data$id)) {
         # An error can leave positive parent IDs whose rows were never reduced.
         missing_parent <- data$parent > 0L & !(data$parent %in% data$id)
@@ -442,7 +474,8 @@ recover_partial_content <- function(content, srcfile, error, include_tokens = TR
         through <- max(c(0L, data$line2[data$terminal])) - 1L
         inlay_lines <- inlay_lines[inlay_lines < through]
     }
-    list(content = projected, expr = expr, syntax = syntax,
+    verified_prefix <- !is.null(original) && member_prefix_verified(content, projected, incomplete, original, syntax)
+    list(content = projected, expr = expr, syntax = syntax, verified_member_prefix = verified_prefix,
         token_data = partial_token_context(tokens, incomplete), incomplete_lines = incomplete,
         inlay_fallback_lines = inlay_lines, member_packages = member_packages, type_hints = type_hints, hint_comments = hint_comments,
         damaged_type_blocks = damaged_type_blocks)
