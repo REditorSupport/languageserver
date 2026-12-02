@@ -245,7 +245,7 @@ standalone_accessor_line <- function(text) {
 # A lone unfinished accessor reads a receiver but introduces no binding. Keep
 # the R expressions on either side when the projection erased only that read.
 # In particular, a long function before the gap still owns its local writes.
-member_projection_reusable <- function(content, recovery, expr, incomplete_lines) {
+member_projection_reusable <- function(content, recovery, expr, incomplete_lines, tree_gap = NULL) {
     if (length(incomplete_lines) != 1L || !length(expr) ||
             !identical(incomplete_lines, recovery$incomplete_lines)) return(FALSE)
     line <- incomplete_lines[[1L]] + 1L
@@ -255,17 +255,25 @@ member_projection_reusable <- function(content, recovery, expr, incomplete_lines
             !projection_statement_gap(recovery$syntax, line, 1L)) return(FALSE)
 
     refs <- attr(expr, "srcref")
+    if (length(refs) != length(expr)) return(FALSE)
     enclosing <- which(vapply(refs, function(ref) ref[[7L]] <= line && line <= ref[[8L]], logical(1L)))
-    if (!length(enclosing)) return(length(refs) == length(expr))
+    if (!length(enclosing)) return(TRUE)
     if (length(enclosing) != 1L) return(FALSE)
     i <- enclosing[[1L]]
     item <- expr[[i]]
-    # A standalone read just before the closing brace of a named function
-    # leaves the signature, lexical scope and following declarations intact.
-    length(item) == 3L && member_head(item, "<-") && is.symbol(item[[2L]]) &&
-        member_head(item[[3L]], "function") && length(item[[3L]]) >= 3L &&
-        member_head(item[[3L]][[3L]], "{") && line + 1L == refs[[i]][[8L]] &&
-        grepl("^[[:blank:]]*}[[:blank:]]*$", content[[line + 1L]])
+    if (length(item) != 3L || !member_head(item, "<-") || !is.symbol(item[[2L]]) ||
+            !member_head(item[[3L]], "function") || length(item[[3L]]) < 3L ||
+            !member_head(item[[3L]][[3L]], "{")) return(FALSE)
+    # R alone proves the common final-body case. In the middle of a function
+    # the original, unprojected tree must also place the accessor directly in
+    # a statement list. A line that belongs to a surrounding call is unsafe.
+    if (line + 1L == refs[[i]][[8L]] && grepl("^[[:blank:]]*}[[:blank:]]*$", content[[line + 1L]])) {
+        return(TRUE)
+    }
+    if (identical(tree_gap, incomplete_lines)) return(TRUE)
+    tree <- tree_sitter_new(content)
+    on.exit(tree_sitter_release(list(tree)))
+    tree_sitter_gap(tree, line - 1L)
 }
 
 # Retain the completed top-level prefix, including comments and earlier

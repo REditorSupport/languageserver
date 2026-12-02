@@ -7,6 +7,7 @@ Document <- R6::R6Class(
         is_open = FALSE,
         nline = 0,
         content = NULL,
+        tree_cache = NULL,
         call_scan_cache = NULL,
         signature_call_cache = NULL,
         parse_data = NULL,
@@ -15,7 +16,7 @@ Document <- R6::R6Class(
         parse_generation = 0L,
         parse_failure = NULL,
         parsed_content = NULL,
-        semantic_edit_line = NULL,
+        single_edit_line = NULL,
         glue_edit_line = NULL,
         pending_semantic_result = NULL,
         glue_semantic_cache = NULL,
@@ -64,23 +65,24 @@ Document <- R6::R6Class(
 
         did_close = function() {
             self$is_open <- FALSE
+            if (identical(self$tree_cache$owner, self)) tree_sitter_release(self$tree_cache$trees)
+            self$tree_cache <- NULL
+            self$single_edit_line <- NULL
             self$pending_semantic_result <- NULL
             self$glue_semantic_cache <- NULL
             self$last_glue_semantic_result <- NULL
         },
 
-        set_content = function(version, content, change = NULL) {
+        set_content = function(version, content, change = NULL, tree_edit = NULL) {
             self$reference_tags <- NULL
-            # Track a single edited line at EOF until the worker finishes. A
-            # second line or a full replacement invalidates the shortcut.
+            # All other physical R lines still match the accepted snapshot. A
+            # second edited line or a full replacement invalidates that proof.
             row <- change$range$start$line
-            last <- length(content) - 1L
             snapshot_current <- !is.null(self$parse_data) && identical(self$version, self$parse_data$version)
             if (identical(version, self$version)) self$pending_semantic_result <- NULL
-            self$semantic_edit_line <- if (!self$is_rmarkdown && length(row) == 1L &&
-                    (snapshot_current || identical(self$semantic_edit_line, as.integer(row))) &&
-                    length(content) == length(self$content) && row == change$range$end$line &&
-                    (row == last || (row == last - 1L && !nzchar(content[[last + 1L]])))) as.integer(row)
+            self$single_edit_line <- if (!self$is_rmarkdown && length(row) == 1L &&
+                    (snapshot_current || identical(self$single_edit_line, as.integer(row))) &&
+                    length(content) == length(self$content) && row == change$range$end$line) as.integer(row)
             # Track only a single physically edited line since the accepted
             # parse. The completion provider must still verify the entire line.
             track_glue <- length(self$parse_data$glue_templates) || !is.null(self$glue_edit_line) ||
@@ -113,21 +115,27 @@ Document <- R6::R6Class(
                         grepl(pattern, content[[changed]])
                 }
             }
-            if (!identical(self$content, content)) {
+            text_changed <- !identical(self$content, content)
+            if (text_changed) {
                 self$inlay_hint_data <- inlay_hint_apply_change(self$inlay_hint_data, change, self$content)
                 if (!is.null(self$parse_data) && identical(version, self$parse_data$version)) {
                     # didSave can replace text at the accepted version. Hide
                     # its old positions from providers until the worker replies.
                     self$superseded_parse_data <- self$parse_data
                     self$parse_data <- NULL
-                    self$semantic_edit_line <- NULL
+                    self$single_edit_line <- NULL
                     self$member_ordinary_edit <- FALSE
                 }
             }
             self$version <- version
             self$nline <- length(content)
+            previous_regions <- self$regions
             if (self$is_rmarkdown) {
                 self$regions <- update_literate_regions(self$regions, self$content, content, change$range)
+            }
+            if (text_changed && !is.null(self$tree_cache)) {
+                self$tree_cache <- document_update_trees(self, previous_regions, tree_edit,
+                    length(content) - length(self$content))
             }
             self$content <- content
         },
@@ -180,13 +188,17 @@ Document <- R6::R6Class(
                 } else {
                     character()
                 }
-                self$set_content(version, c(before, changed, after), change)
+                tree_edit <- if (!is.null(self$tree_cache)) list(
+                    start = tree_byte_point(start, start_line),
+                    end = tree_byte_point(end, end_line),
+                    text = paste(replacement, collapse = "\n"))
+                self$set_content(version, c(before, changed, after), change, tree_edit)
             }
         },
 
         update_parse_data = function(parse_data) {
             self$glue_semantic_cache <- NULL
-            self$semantic_edit_line <- NULL
+            self$single_edit_line <- NULL
             self$glue_edit_line <- NULL
             pending <- self$pending_semantic_result$result
             if (!is.null(pending) && identical(pending$resultId, semantic_result_id(parse_data)) &&
@@ -326,6 +338,14 @@ Document <- R6::R6Class(
     )
 )
 
+
+
+document_tail_edit_line <- function(document) {
+    row <- document$single_edit_line
+    if (is.null(row)) return(NULL)
+    last <- document$nline - 1L
+    if (row == last || (row == last - 1L && !nzchar(document$line0(last)))) row
+}
 
 #' Search backwards in a document content for a specific character
 #' @noRd
@@ -716,7 +736,7 @@ parse_cache_content <- function(content, normalized = normalize_parse_content(co
 }
 
 parse_document <- function(uri, content, is_rmarkdown = FALSE,
-    content_hash = NULL, include_xml = TRUE, attachment_exclusions = NULL) {
+    content_hash = NULL, include_xml = TRUE, attachment_exclusions = NULL, tree_gap = NULL) {
     # Provider indexes need R's token table even if the worker's startup
     # profile disabled parse data for ordinary user code.
     if (!isTRUE(getOption("keep.parse.data"))) {
@@ -867,7 +887,7 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
         recovered_imports = if (!is.null(recovery)) member_projected_imports(expr, incomplete_lines, env$syntax_data),
         wrapper_syntax = env$syntax_data,
         reuse_projection = !is.null(recovery) && !is_rmarkdown && !env$has_line_directive &&
-            member_projection_reusable(content, recovery, expr, incomplete_lines))
+            member_projection_reusable(content, recovery, expr, incomplete_lines, tree_gap))
     env$member_data$hint_comments <- if (is_rmarkdown) literate$hint_comments else recovery$hint_comments
     env$member_data$damaged_type_blocks <- if (is_rmarkdown) literate$damaged_type_blocks else recovery$damaged_type_blocks
     if (is_rmarkdown && length(literate$member_packages)) {
@@ -1276,7 +1296,8 @@ parse_task <- function(self, uri, document, delay = 0, retry = TRUE) {
             content = content,
             is_rmarkdown = document$is_rmarkdown,
             content_hash = content_hash,
-            include_xml = FALSE, attachment_exclusions = document$attachment_exclusions
+            include_xml = FALSE, attachment_exclusions = document$attachment_exclusions,
+            tree_gap = if (!document$is_rmarkdown && !is.null(document$tree_cache)) document_tree_edit_gap(document)
         ),
         callback = function(result) parse_callback(self, uri, version, result, source_content),
         error = function(e) {

@@ -43,8 +43,10 @@ text_document_did_open <- function(self, params) {
     
     workspace <- self$get_workspace(uri)
 
-    if (workspace$documents$has(uri)) {
-        doc <- workspace_remove_document(self, workspace, uri)
+    previous <- workspace$documents$get(uri, NULL)
+    if (!is.null(previous)) {
+        previous$did_close()
+        workspace_remove_document(self, workspace, uri)
     }
     doc <- Document$new(uri, language = language, version = version, content = content)
     workspace$documents$set(uri, doc)

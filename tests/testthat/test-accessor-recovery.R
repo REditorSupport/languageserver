@@ -41,3 +41,23 @@ test_that("removing a line cannot join a call argument or conditional body", {
         expect_false(member_projection_reusable(content, recovered, recovered$expr, recovered$incomplete_lines))
     }
 })
+
+test_that("a statement gap inside a long function preserves its lexical ownership", {
+    before <- c("box <- list(global = 1L)", "work <- function() {",
+        rep("    # padding", 130L), "    box <- list(local = 2L)")
+    gap <- length(before)
+    lines <- c(before, "    stats::", "    0", "    box$local", "}", "later <- 3L")
+    valid <- lines
+    valid[[gap + 1L]] <- ""
+    uri <- "file:///work.R"
+    expected <- parse_document(uri, valid, include_xml = FALSE)
+    for (row in list(NULL, gap)) {
+        parsed <- parse_document(uri, lines, include_xml = FALSE, tree_gap = row)
+        expect_true(parsed$parse_error)
+        expect_identical(names(parsed$member_data$bindings), names(expected$member_data$bindings))
+        expect_identical(lapply(parsed$member_data$items, `[[`, "start"),
+            lapply(expected$member_data$items, `[[`, "start"))
+        expect_identical(lapply(parsed$member_data$items, `[[`, "end"),
+            lapply(expected$member_data$items, `[[`, "end"))
+    }
+})
