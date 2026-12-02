@@ -17,6 +17,7 @@ Document <- R6::R6Class(
         parse_failure = NULL,
         parsed_content = NULL,
         single_edit_line = NULL,
+        read_edit = NULL,
         glue_edit_line = NULL,
         pending_semantic_result = NULL,
         glue_semantic_cache = NULL,
@@ -74,6 +75,7 @@ Document <- R6::R6Class(
         },
 
         set_content = function(version, content, change = NULL, tree_edit = NULL) {
+            self$read_edit <- NULL
             self$reference_tags <- NULL
             # All other physical R lines still match the accepted snapshot. A
             # second edited line or a full replacement invalidates that proof.
@@ -197,6 +199,7 @@ Document <- R6::R6Class(
         },
 
         update_parse_data = function(parse_data) {
+            self$read_edit <- NULL
             self$glue_semantic_cache <- NULL
             self$single_edit_line <- NULL
             self$glue_edit_line <- NULL

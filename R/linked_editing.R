@@ -105,7 +105,7 @@ linked_editing_range_reply <- function(id, uri, workspace, document, point) {
         return(Response$new(id, result = NULL))
     }
 
-    parse_data <- current_parse_data(uri, workspace, document)
+    parse_data <- read_range_parse_data(uri, workspace, document, standalone = TRUE)
     if (is.null(parse_data)) return(NULL)
     syntax <- parse_data$syntax_data
     indexed <- linked_editing_index(parse_data, document)

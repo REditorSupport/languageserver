@@ -182,11 +182,13 @@ test_that("Only a single complete standalone middle access can reuse the accepte
         tree_provider_edit_line(doc, doc$version + 1L, row, text)
         before <- query()
         expect_true(all(vapply(before, function(reply) !is.null(reply), logical(1))))
-        expect_null(semantic_tokens_full_reply(4L, f$uri, f$workspace, doc))
+        tokens <- semantic_tokens_full_reply(4L, f$uri, f$workspace, doc)
+        if (text != "stats::median") expect_null(tokens)
         parsed <- parse_document(f$uri, doc$content, include_xml = FALSE)
         parsed$version <- doc$version
         doc$update_parse_data(parsed)
         expect_identical(lapply(before, function(x) x$result), lapply(query(), function(x) x$result))
+        if (text == "stats::median") expect_identical(tokens$result$data, parsed$semantic_data$encoded)
     }
     tree_provider_edit_line(doc, doc$version + 1L, row, "stats::")
     expect_true(all(vapply(query(), is.null, logical(1))))

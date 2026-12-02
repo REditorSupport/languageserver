@@ -362,6 +362,50 @@ SEXP ls_tree_cursor(SEXP ptr, SEXP position) {
     return result;
 }
 
+/* A single complete read on its own line. Return the unquoted name span to
+ * R in code points, matching the columns in the accepted R syntax index. */
+SEXP ls_tree_read_name(SEXP ptr, SEXP row) {
+    DocumentTree *doc = get_document(ptr);
+    if (!doc || TYPEOF(row) != INTSXP || XLENGTH(row) != 1) return R_NilValue;
+    int index = INTEGER(row)[0];
+    if (index < 0 || (uint32_t)index >= doc->line_count) return R_NilValue;
+    uint32_t start = doc->line_starts[index], end = line_end(doc, index);
+    while (end > start && blank(doc->text[end - 1])) --end;
+    if (end == start) return R_NilValue;
+    TSTree *tree = current_tree(doc);
+    Accessor access;
+    if (!tree || ts_node_has_error(ts_tree_root_node(tree)) ||
+            !accessor_at(doc, tree, end - 1, &access) || ts_node_is_null(access.rhs) ||
+            ts_node_end_byte(access.rhs) != end ||
+            ts_node_is_null(access.parent)) return R_NilValue;
+    TSNode statement = ts_node_parent(access.rhs), parent = access.parent;
+    bool assigned = strcmp(ts_node_type(parent), "binary_operator") == 0;
+    if (assigned) {
+        TSNode lhs = ts_node_child_by_field_name(parent, "lhs", 3);
+        TSNode op = ts_node_child_by_field_name(parent, "operator", 8);
+        TSNode rhs = ts_node_child_by_field_name(parent, "rhs", 3);
+        if (ts_node_is_null(lhs) || strcmp(ts_node_type(lhs), "identifier") ||
+                ts_node_is_null(op) || (strcmp(ts_node_type(op), "<-") && strcmp(ts_node_type(op), "=")) ||
+                !ts_node_eq(rhs, statement)) return R_NilValue;
+        statement = parent;
+        parent = ts_node_parent(statement);
+        if (ts_node_is_null(parent)) return R_NilValue;
+    }
+    const char *owner = ts_node_type(parent);
+    if (strcmp(owner, "program") && strcmp(owner, "braced_expression")) return R_NilValue;
+    if (ts_node_start_point(statement).row != (uint32_t)index || ts_node_end_byte(statement) != end)
+        return R_NilValue;
+    for (uint32_t i = start; i < ts_node_start_byte(statement); i++)
+        if (!blank(doc->text[i])) return R_NilValue;
+    uint32_t name = ts_node_start_byte(access.rhs);
+    SEXP span = PROTECT(Rf_allocVector(INTSXP, 3));
+    INTEGER(span)[0] = codepoints(doc->text, start, name);
+    INTEGER(span)[1] = INTEGER(span)[0] + codepoints(doc->text, name, end);
+    INTEGER(span)[2] = !assigned;
+    UNPROTECT(1);
+    return span;
+}
+
 SEXP ls_tree_gap(SEXP ptr, SEXP row) {
     DocumentTree *doc = get_document(ptr);
     if (!doc || TYPEOF(row) != INTSXP || XLENGTH(row) != 1) return R_NilValue;
