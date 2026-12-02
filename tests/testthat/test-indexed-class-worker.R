@@ -80,3 +80,17 @@ test_that("formal and reference class members skip NULL labels", {
     expect_identical(vapply(members[[class_index_key("RefClass", "R")]], `[[`, "", "name"), c("yes", "run"))
     expect_identical(vapply(members[[class_index_key("S4", "C")]], `[[`, "", "name"), "yes")
 })
+
+
+test_that("class map names retain the legacy treatment of literal control characters", {
+    raw <- paste0("'a", intToUtf8(1L), "b'")
+    escaped <- "'a\\001b'"
+    for (tag in c(raw, escaped)) {
+        lines <- c(paste0('X <- R6::R6Class("X", public = list(', tag, " = 1))"),
+            paste0('S <- methods::setClass("S", slots = c(', tag, ' = "integer"))'),
+            paste0('R <- methods::setRefClass("R", fields = list(', tag, ' = "numeric"))'))
+        parsed <- class_worker_fixture(lines, expect_xml = identical(tag, raw))
+        expected <- if (identical(tag, raw)) "ab" else paste0("a", intToUtf8(1L), "b")
+        for (entries in as.list(parsed$class_data$members)) expect_identical(entries[[1L]]$name, expected)
+    }
+})

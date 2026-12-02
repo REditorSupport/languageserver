@@ -22,6 +22,10 @@ class_index_subtree <- function(syntax, row) {
 class_index_record <- function(document, syntax, row, helper, call, args, cls) {
     # The XML fallback also indexes unrecognized owners, nested calls and pipe
     # forms. Do not replace those records with differently scoped declarations.
+    # The legacy XML encoding discards literal C0 controls (R string escapes
+    # for the same characters survive). Keep its decoded names for this case.
+    lines <- seq.int(syntax$line1[[row]], syntax$line2[[row]])
+    if (any(grepl("[\001-\010\013-\037]", document$content[lines], useBytes = TRUE))) return(NULL)
     parent <- syntax$parent_row[[row]]
     if (parent) {
         parts <- syntax_children(syntax, parent)
