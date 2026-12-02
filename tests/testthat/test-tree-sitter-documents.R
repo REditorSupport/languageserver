@@ -8,13 +8,13 @@ test_that("document trees follow sequential UTF-16 edits and full replacements",
     doc$did_open()
     expect_identical(cursor(0L)$prefix, "ma")
     original <- doc$tree_cache$trees[["0"]]
-    start <- as.integer(regexpr("base", text)) - 1L
-    after <- sub("base", "utils", text, fixed = TRUE)
-    end_col <- code_point_to_unit(after, nchar(after))
+    # LSP counts the emoji as two UTF-16 units. Use the actual wire offsets:
+    # TRE match positions after a supplementary character vary on Windows.
+    expect_equal(doc$from_lsp_position(position(0L, 6L))$col, 5L)
+    expect_equal(doc$to_lsp_position(0L, 9L), position(0L, 10L))
     doc$apply_content_changes(2L, list(
-        list(range = range(doc$to_lsp_position(0L, start), doc$to_lsp_position(0L, start + 4L)),
-            text = "utils"),
-        list(range = range(position(0L, end_col), position(0L, end_col)), text = "p\r\nbox@")))
+        list(range = range(position(0L, 6L), position(0L, 10L)), text = "utils"),
+        list(range = range(position(0L, 15L), position(0L, 15L)), text = "p\r\nbox@")))
     expect_identical(doc$content, c("'\U0001f600'; utils::map", "box@"))
     expect_identical(cursor(0L)$receiver, "utils")
     expect_identical(cursor(0L)$prefix, "map")
