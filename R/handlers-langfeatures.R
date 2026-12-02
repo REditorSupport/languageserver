@@ -287,6 +287,13 @@ text_document_completion  <- function(self, id, params) {
     if ((isTRUE(lsp_settings$get("member_completion")) || isTRUE(lsp_settings$get("s3_dispatch"))) &&
             !current &&
             !member_ordinary_request(workspace, document)) {
+        capabilities <- self$ClientCapabilities$textDocument$completion
+        members <- tryCatch(pending_member_completion(self, id, uri, workspace, document, point, capabilities),
+            error = function(e) {
+                logger$info("pending member completion:", e)
+                NULL
+            })
+        if (!is.null(members)) return(self$deliver(members))
         basic <- basic_name_completion_reply(id, workspace, document, point,
             self$ClientCapabilities$textDocument$completion)
         if (!is.null(basic)) return(self$deliver(basic))
