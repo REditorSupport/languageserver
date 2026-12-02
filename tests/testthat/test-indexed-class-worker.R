@@ -74,7 +74,7 @@ test_that("formal and reference class members skip NULL labels", {
     parsed <- class_worker_fixture(c(
         'C <- setClass("C", slots = c(NULL = "integer", yes = "character"))',
         'R <- setRefClass("R", fields = list(NULL = "numeric", yes = "numeric"),',
-        '    methods = list(NULL = function() NULL, run = function() NULL))'
+        "    methods = list(NULL = function() NULL, run = function() NULL))"
     ))
     members <- parsed$class_data$members
     expect_identical(vapply(members[[class_index_key("RefClass", "R")]], `[[`, "", "name"), c("yes", "run"))
