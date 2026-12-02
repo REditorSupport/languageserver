@@ -43,6 +43,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"ls_tree_release", (DL_FUNC) &ls_tree_release, 1},
     {"ls_tree_edit", (DL_FUNC) &ls_tree_edit, 4},
     {"ls_tree_cursor", (DL_FUNC) &ls_tree_cursor, 2},
+    {"ls_tree_selection", (DL_FUNC) &ls_tree_selection, 2},
     {"ls_tree_gap", (DL_FUNC) &ls_tree_gap, 2},
     {"find_unbalanced_bracket", (DL_FUNC) &find_unbalanced_bracket, 4},
     {"new_bracket_scan_cache_c", (DL_FUNC) &new_bracket_scan_cache_c, 0},
