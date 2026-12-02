@@ -135,11 +135,13 @@ member_s7_value <- function(..., s7 = FALSE, s7_descriptor = NULL, s7_generator 
 }
 
 member_attached_root <- function(index, name, at) {
-    changes <- index$s7_attachments
-    if (length(changes) && !is.null(at) && !member_before(changes[[length(changes)]]$end, at) &&
-            name %in% index$s7_attachment_names) {
-        next_change <- member_history_position(changes, at) + 1L
-        return(changes[[next_change]]$previous[[name]])
+    if (length(index$attachment_history) && !is.null(at) && !identical(at, index$import_at) &&
+            name %in% index$attachment_names) {
+        for (change in index$attachment_history) {
+            value <- member_lookup(change$roots, name)
+            if (!is.null(value) && member_import_reached(change$item, at)) return(value)
+        }
+        return(member_lookup(index$startup_roots, name))
     }
     member_lookup(index$attached_roots, name)
 }
@@ -156,12 +158,13 @@ member_s7_method <- function(expr, index, bindings) {
     at <- bindings$.__member_position__
     history <- member_lookup(index$document_bindings, name)
     if (length(history) && (is.null(at) || member_history_position(history, at) > 0L)) return(NULL)
-    attached <- member_attached_root(index, name, at)
+    import_at <- bindings$.__member_import_at__ %s3_or% at
+    attached <- member_attached_root(index, name, import_at)
     if (is.null(index$document_bindings) && name %in% names(index$definitions) && !identical(index$package, "S7")) return(NULL)
     method <- if (!is.null(attached)) {
         if (identical(attached$metadata, "S7") && isTRUE(attached$function_key %in% member_s7_intrinsics)) attached$function_key
     } else if ((isTRUE(index$s7_attached) &&
-                (is.null(at) || is.null(index$s7_attached_at) || member_before(index$s7_attached_at, at))) ||
+                (is.null(import_at) || is.null(index$s7_attachment) || member_import_reached(index$s7_attachment, import_at))) ||
             (is.null(index$document_bindings) && name %in% index$intrinsics)) {
         name
     }
@@ -230,6 +233,11 @@ member_s7_type <- function(descriptor) {
 # S4_contains() exposes the S7 parent's properties on an S4 subclass.
 # The subclass's own slots can still be accessed with methods::slot() or @.
 member_s7_property_receiver <- function(object, bindings) {
+    if (identical(object$reason, "type_hint_union")) {
+        receivers <- lapply(object$possible_returns, member_s7_property_receiver, bindings = bindings)
+        if (any(vapply(receivers, is.null, logical(1L)))) return(NULL)
+        return(member_possible_result(receivers, closed = TRUE))
+    }
     if (isTRUE(object$s7)) return(object)
     parent <- object$s4_class$s7_parent
     if (!is.list(parent) || !identical(parent$kind, "class")) return(NULL)
@@ -500,17 +508,24 @@ member_s7_call <- function(expr, index, bindings, budget, method = member_s7_met
         args <- member_s7_arguments(expr, keys(c("object", "names")))
         object <- member_s7_property_receiver(infer(args$object), bindings)
         if (is.null(object)) return(member_value())
-        selected <- names(object$slot_types)
-        if ("names" %in% names(args)) {
+        all_properties <- !"names" %in% names(args)
+        if (!all_properties) {
             value <- infer(args$names)
             if (!isTRUE(value$known_literal)) return(member_value())
             selected <- value$literal
         }
-        if (is.null(selected)) selected <- character()
-        if (!is.character(selected) || length(selected) > 256L || anyNA(selected) ||
-                any(!selected %in% names(object$slot_types))) return(member_value())
-        fields <- stats::setNames(lapply(selected, function(name) member_slot(object, name, index, bindings, budget)), selected)
-        return(member_value(type = "list", fields = fields, elements = fields))
+        properties <- function(receiver) {
+            keys <- if (all_properties) names(receiver$slot_types) else selected
+            if (is.null(keys)) keys <- character()
+            if (!is.character(keys) || length(keys) > 256L || anyNA(keys) ||
+                    any(!keys %in% names(receiver$slot_types))) return(member_value())
+            fields <- stats::setNames(lapply(keys, function(key) member_slot(receiver, key, index, bindings, budget)), keys)
+            member_value(type = "list", fields = fields, elements = fields)
+        }
+        if (identical(object$reason, "type_hint_union")) {
+            return(member_possible_result(lapply(object$possible_returns, properties), closed = TRUE))
+        }
+        return(properties(object))
     }
     if (method %in% c("set_props", "new_object")) {
         first <- if (method == "set_props") modes$object else modes$parent

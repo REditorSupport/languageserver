@@ -17,6 +17,7 @@ Settings <- R6::R6Class("Settings",
             member_completion = TRUE,
             extensions = character(),
             package_semantics = TRUE,
+            roxygen_type_hints = TRUE,
             s3_dispatch = TRUE,
             lint_cache = FALSE,
             diagnostics_cache_ttl = 5,
@@ -100,3 +101,12 @@ Settings <- R6::R6Class("Settings",
 # note that this object should not be used in sessions created by callr because
 # settings may be updated from the lsp configuration
 lsp_settings <- Settings$new()
+
+roxygen_type_hints_enabled <- function() isTRUE(lsp_settings$get("roxygen_type_hints"))
+
+# Keep source documentation indexed for Rename. The inference setting is read
+# in the server process so a configuration change applies to accepted parses.
+roxygen_inference_hints <- function(node, attribute = "member_type_hints") {
+    hints <- attr(node, attribute, exact = TRUE)
+    if (!is.null(hints) && roxygen_type_hints_enabled()) hints
+}

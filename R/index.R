@@ -1,5 +1,6 @@
-# Older summaries omit literal string targets and inner assignment-chain names.
-index_cache_version <- 13L
+# Rebuild summaries so functions documented across blank lines and comments
+# contribute their type hints to package and S3 lookups.
+index_cache_version <- 20L
 
 #' Recognize a package without recursively searching a workspace
 #' @noRd
@@ -336,6 +337,8 @@ index_shallow_summary <- function(path, content, workspace_root, metadata = NULL
         } else if (any(tabbed) || any(startsWith(text, "#line"))) {
             expressions <- index_physical_srcrefs(expressions, srcfile, text, tabbed)
         }
+        hints <- member_roxygen_type_index(text, utils::getParseData(expressions))
+        expressions <- member_attach_type_hints(expressions, hints)
     }
     definitions <- list()
     functions <- list()
@@ -423,12 +426,16 @@ index_shallow_summary <- function(path, content, workspace_root, metadata = NULL
         class_source_declarations(syntax_parse_data(data), content, path_to_uri(path), incomplete_lines)
     }
     if (is.null(parse_data)) definitions <- class_binding_definitions(definitions, classes)
+    if (!is.null(parse_data)) hints <- parse_data$member_data$type_hints
+    hint_names <- unique(attr(hints, "occurrences", exact = TRUE)$type)
     list(
         uri = path_to_uri(path),
         path = path,
         size = as.numeric(size),
         mtime = as.numeric(mtime),
         content_hash = get_content_hash(content),
+        has_type_hints = if (is.null(parse_data)) length(hints) > 0L else isTRUE(parse_data$member_data$has_type_hints),
+        hint_names = hint_names[!grepl("::", hint_names, fixed = TRUE)],
         reference_tags = if (parse_error) FALSE else if (!is.null(parse_data)) {
             parse_data$reference_tags
         } else {
@@ -509,6 +516,8 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
         package_memberships = NULL,
         definition_counts = NULL,
         package_definition_counts = NULL,
+        hinted_packages = NULL,
+        hint_sources = NULL,
         s4_sources = NULL,
         helper_readers = list(),
         helper_attempts = list(),
@@ -524,6 +533,10 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             }
         },
         update_package_definitions = function(previous, current) {
+            if (isTRUE(previous$has_type_hints) || isTRUE(current$has_type_hints)) {
+                private$update_definition_names(if (isTRUE(previous$has_type_hints)) previous$package_root,
+                    if (isTRUE(current$has_type_hints)) current$package_root, private$hinted_packages)
+            }
             for (root in unique(Filter(Negate(is.null), list(previous$package_root, current$package_root)))) {
                 if (!private$package_definition_counts$has(root)) {
                     private$package_definition_counts$set(root, collections::dict())
@@ -729,6 +742,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
         root = NULL,
         files = NULL,
         summaries = NULL,
+        shared_source_count = 0L,
         source_edges = NULL,
         reverse_edges = NULL,
         pending = NULL,
@@ -776,6 +790,8 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             private$package_memberships <- collections::dict()
             private$definition_counts <- collections::dict()
             private$package_definition_counts <- collections::dict()
+            private$hinted_packages <- collections::dict()
+            private$hint_sources <- collections::dict()
             private$s4_sources <- collections::dict()
             private$activated_packages <- collections::dict()
             private$discovery_seen <- collections::dict()
@@ -1414,12 +1430,14 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                 references <- self$source_closure(uri)
                 for (target in setdiff(old_sources, sources)) {
                     reverse <- setdiff(self$reverse_edges$get(target, character()), uri)
+                    if (length(reverse) == 1L) self$shared_source_count <- self$shared_source_count - 1L
                     if (length(reverse)) self$reverse_edges$set(target, reverse)
                     else if (self$reverse_edges$has(target)) self$reverse_edges$remove(target)
                 }
                 for (target in setdiff(sources, old_sources)) {
-                    self$reverse_edges$set(target,
-                        union(self$reverse_edges$get(target, character()), uri))
+                    reverse <- union(self$reverse_edges$get(target, character()), uri)
+                    if (length(reverse) == 2L) self$shared_source_count <- self$shared_source_count + 1L
+                    self$reverse_edges$set(target, reverse)
                 }
                 self$source_edges$set(uri, sources)
                 # Traverse the new graph after clearing only the closure at
@@ -1451,6 +1469,15 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             self$summaries$set(uri, summary)
             private$update_definition_names(names(previous$definitions), names(summary$definitions))
             private$update_package_definitions(previous, summary)
+            if (length(previous$hint_names) || length(summary$hint_names)) {
+                for (name in setdiff(previous$hint_names, summary$hint_names)) {
+                    others <- setdiff(private$hint_sources$get(name, character()), uri)
+                    if (length(others)) private$hint_sources$set(name, others) else private$hint_sources$remove(name)
+                }
+                for (name in setdiff(summary$hint_names, previous$hint_names)) {
+                    private$hint_sources$set(name, c(private$hint_sources$get(name, character()), uri))
+                }
+            }
             old <- names(previous$s4_declarations)
             new <- names(summary$s4_declarations)
             for (name in setdiff(old, new)) {
@@ -1698,6 +1725,8 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                 empty$sources <- empty$source_candidates <- character()
                 empty$definitions <- empty$functions <- empty$class_declarations <- empty$s4_declarations <- list()
                 empty$parse_error <- FALSE
+                empty$hint_names <- NULL
+                empty$has_type_hints <- FALSE
                 empty$package_root <- NULL
                 self$set_summary(empty)
                 self$summaries$remove(uri)
@@ -1807,6 +1836,16 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
         },
 
         s4_declaration_uris = function(name) private$s4_sources$get(name, character()),
+
+        package_has_type_hints = function(uri) {
+            if (!private$hinted_packages$size()) return(FALSE)
+            root <- self$package_root_for_uri(uri)
+            !is.null(root) && private$hinted_packages$has(root)
+        },
+
+        multiple_definition_files = function(name) private$definition_counts$get(name, 0L) > 1L,
+
+        type_hint_uris = function(name) private$hint_sources$get(name, character()),
 
         has_definition = function(name, uri = NULL) {
             if (!private$definition_counts$has(name)) return(FALSE)
