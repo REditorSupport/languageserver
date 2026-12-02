@@ -144,7 +144,8 @@ document_symbol_tree <- function(symbols, normalize_children = TRUE) {
 document_symbol_reply <- function(id, uri, workspace, document, capabilities) {
     parse_data <- workspace$get_parse_data(uri)
     if (is.null(parse_data) || (!is.null(parse_data$version) && parse_data$version != document$version &&
-                !outline_after_single_access(document, parse_data))) {
+                (!outline_after_single_access(document, parse_data) ||
+                        !class_s7_exports_current(parse_data$class_data$declarations)))) {
         return(NULL)
     }
 
