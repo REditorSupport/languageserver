@@ -301,6 +301,7 @@ document_symbol_reply <- function(id, uri, workspace, document, capabilities) {
     parse_data$document_symbols_cache[[cache_key]] <- list(
         content = document$content,
         succession = succession,
+        section_ends = vapply(sections, function(section) as.integer(section$end_line - 1L), integer(1L)),
         result = result
     )
     Response$new(id, result = result)

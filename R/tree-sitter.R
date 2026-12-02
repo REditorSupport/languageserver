@@ -104,7 +104,10 @@ document_read_edit <- function(document, parsed) {
     row <- document$single_edit_line
     if (is.null(row) || !isTRUE(document$is_open) || !identical(parsed, document$parse_data) ||
             is.null(parsed$syntax_data) || isTRUE(parsed$parse_error) || isTRUE(parsed$has_line_directive)) return(NULL)
-    if (is.null(document$read_edit)) document$read_edit <- tree_read_edit(document, parsed, row)
+    if (is.null(document$read_edit)) {
+        document$read_edit <- tree_read_edit(document, parsed, row)
+        rekey_read_edit_caches(document, parsed, document$read_edit)
+    }
     if (!isFALSE(document$read_edit)) document$read_edit
 }
 
