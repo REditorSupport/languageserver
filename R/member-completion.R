@@ -2005,21 +2005,22 @@ pending_member_completion <- function(self, id, uri, workspace, document, point,
     if (!isTRUE(access$standalone) || !isTRUE(access$operator %in% c("$", "@")) ||
             point$col < access$name_start || point$col > access$name_end) return(NULL)
 
-    accepted <- document$clone(deep = FALSE)
-    accepted$content <- document$parsed_content
-    accepted$version <- document$parse_data$version
-    accepted$is_open <- FALSE
-    # Cache lookups against the accepted cursor must not contaminate the
-    # active request's native scan state or the next document version.
-    accepted$call_scan_cache <- accepted$signature_call_cache <- NULL
-    accepted$member_receivers <- ByteLruCache$new(4 * 1024^2, max_entries = 1L)
+    # Current package attachments belong to the session. Cursor and receiver
+    # caches belong to these accepted source positions and stay request-local.
+    accepted <- Document$new(uri, language = document$language, version = document$parse_data$version,
+        content = document$parsed_content)
+    accepted$parse_data <- document$parse_data
+    accepted$parsed_content <- accepted$content
+    accepted$requested_packages <- document$requested_packages
+    accepted$loaded_packages <- document$loaded_packages
+    accepted$attachment_exclusions <- document$attachment_exclusions
     old_point <- list(row = point$row, col = access$name_start)
     old_cursor <- member_cursor(accepted, old_point)
     if (is.null(old_cursor) || !identical(old_cursor$accessor, access$operator) ||
             old_cursor$start != access$name_start) return(NULL)
     if (index_context_waiting(self, workspace, accepted, old_point) ||
             member_metadata_waiting(self, uri, accepted, old_point, cursor = old_cursor) ||
-            s3_metadata_waiting(self, uri, accepted, old_point, hover = FALSE, request_id = id)) return(NULL)
+            s3_metadata_waiting(self, uri, accepted, old_point, hover = FALSE)) return(NULL)
     resolved <- member_resolve_cursor(uri, workspace, accepted, old_point, old_cursor)
     if (is.null(resolved)) return(NULL)
     cursor <- old_cursor
