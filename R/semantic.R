@@ -1176,6 +1176,7 @@ semantic_read_tokens <- function(parsed, edit, request_range = NULL) {
 semantic_pending_full <- function(parsed, document, workspace = NULL) {
     edit <- document_read_edit(document, parsed)
     if (is.null(edit) && is.null(document_tail_edit_line(document))) return(NULL)
+    if (!class_s7_exports_current(parsed$class_data$declarations)) return(NULL)
     pending <- document$pending_semantic_result
     config <- semantic_interpolation_config(parsed)
     context <- semantic_interpolation_context(workspace, document, config)
@@ -1200,6 +1201,7 @@ semantic_tokens_range_reply <- function(id, uri, workspace, document, range) {
     parse_data <- workspace$get_parse_data(uri)
     if (is.null(parse_data)) return(NULL)
     if (!is.null(parse_data$version) && parse_data$version != document$version) {
+        if (!class_s7_exports_current(parse_data$class_data$declarations)) return(NULL)
         config <- semantic_interpolation_config(parse_data)
         encoded <- if (is.null(config)) {
             semantic_read_tokens(parse_data, document_read_edit(document, parse_data), range)
