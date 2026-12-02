@@ -16,6 +16,8 @@ parser.add_argument("--lines", type=int, default=20000)
 parser.add_argument("--providers", action="store_true")
 parser.add_argument("--semantic-edits", action="store_true",
     help="Measure didChange to semantic tokens for the viewport containing an incomplete R edit")
+parser.add_argument("--namespace-edits", metavar="SOURCE", type=Path,
+    help="Open an R source file and measure completion and outline while editing stats::median at EOF")
 parser.add_argument("--glue", action="store_true",
     help="Measure completion while typing inside an interpolation")
 parser.add_argument("--glue-every", type=int,
@@ -42,6 +44,8 @@ if args.glue_every < 0:
     parser.error("--glue-every must be nonnegative")
 if args.semantic_edits and (args.glue or args.burst or args.warm_request or args.fresh_rounds):
     parser.error("completion modes cannot be combined with --semantic-edits")
+if args.namespace_edits and (args.semantic_edits or args.glue or args.glue_every):
+    parser.error("--namespace-edits requires ordinary R source")
 
 root = Path(tempfile.mkdtemp(prefix="completion-fixture-"))
 file = root / "script.R"
@@ -56,7 +60,8 @@ def assignment(index):
 
 prefix = 'glue::glue("{' if args.glue else ""
 last_line = prefix + '}")' if args.glue else ""
-lines = [assignment(i) for i in range(args.lines)] + [last_line]
+lines = (args.namespace_edits.read_text(encoding="utf-8").splitlines() + [""]
+         if args.namespace_edits else [assignment(i) for i in range(args.lines)] + [last_line])
 if args.fresh_rounds:
     lines.insert(0, "# round 0")
 cursor_line = len(lines) - 1
@@ -222,6 +227,8 @@ try:
         if not reference:
             raise RuntimeError("The valid fixture must return semantic tokens")
         tokens = ["stats", "stats:", "stats::", "stats::median", "+", "+1"]
+    elif args.namespace_edits:
+        tokens = ["stats::", "stats::med", "stats::medi", "stats::median"]
     else:
         tokens = ["v", "va", "val", "valu", "value", "value_", "value_0", "value_00"]
     for round_number in range(1, args.rounds + 1):
@@ -238,9 +245,9 @@ try:
                 previous = ""
             send("textDocument/didChange", {"textDocument": {"uri": uri, "version": version},
                 "contentChanges": changes}, False)
-        if args.wait_parse or round_number > 1 or args.fresh_rounds:
+        if args.wait_parse or round_number > 1 or args.fresh_rounds or args.namespace_edits:
             started = time.monotonic()
-            receive(send("textDocument/documentSymbol", doc))
+            reference_symbols = receive(send("textDocument/documentSymbol", doc))
             print(json.dumps({"round": round_number, "prepare_ms": round(
                 (time.monotonic() - started) * 1000, 2)}), flush=True)
             pause(0.1)
@@ -268,7 +275,12 @@ try:
             else:
                 result = receive(send("textDocument/completion", {**doc, "position": point}))
                 items = result.get("items", [])
-                count = {"items": len(items), "has_fixture_name": any(item["label"] == "value_00000" for item in items)}
+                if args.namespace_edits:
+                    if not items or (token != "stats::" and not any(item["label"] == "median" for item in items)):
+                        raise RuntimeError(f"Missing stats completion for {token}")
+                    count = {"items": len(items)}
+                else:
+                    count = {"items": len(items), "has_fixture_name": any(item["label"] == "value_00000" for item in items)}
             elapsed = (time.monotonic() - start) * 1000
             if args.warm_request:
                 warm = time.monotonic()
@@ -281,6 +293,11 @@ try:
                 symbols = receive(send("textDocument/documentSymbol", doc)) or []
                 count["outline_ms"] = round((time.monotonic() - start) * 1000, 2)
                 count["symbols"] = len(symbols)
+            if args.namespace_edits:
+                symbols = receive(send("textDocument/documentSymbol", doc))
+                count["outline_ms"] = round((time.monotonic() - start) * 1000, 2)
+                if symbols != reference_symbols:
+                    raise RuntimeError(f"Outline changed during a namespace edit at {token}")
             print(json.dumps({"round": round_number, "token": token,
                 "elapsed_ms": round(elapsed, 2), **count}), flush=True)
             previous = replacement

@@ -159,6 +159,13 @@ The following editors are supported by installing the corresponding extensions:
 
 ## Services Implemented
 
+The server maintains a tree-sitter syntax tree on demand for an open R file
+or an executable R cell in R Markdown and Quarto. It uses the current tree
+to locate a package or object accessor as you type. Package completion can
+use an available namespace immediately. R supplies binding information,
+package metadata and the parser used for semantic analysis. The R grammar
+and tree-sitter runtime build with the package's C sources.
+
 `languageserver` is still under active development, the following services have been implemented:
 
 - [x] [textDocumentSync](https://microsoft.github.io/language-server-protocol/specifications/specification-current/#textDocument_synchronization)
