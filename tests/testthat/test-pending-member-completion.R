@@ -36,6 +36,8 @@ test_that("pending member prefix completion matches the accepted semantic respon
             line = "box$aZZ", col = 5L, labels = c("alpha", "amber")),
         list(code = c("\u03b1 <- list(\u03b2eta = 1L)", "\u03b1$old"),
             line = "\u03b1$\u03b2", col = 3L, labels = "\u03b2eta"),
+        list(code = c('Box <- R6::R6Class("Box", public = list(advance = function(x = 1) x))',
+                "box <- Box$new()", "box$old"), line = "box$adv", col = 7L, labels = "advance"),
         list(code = c('Person <- methods::setClass("Person", slots = c(age = "numeric"))',
                 "person <- Person()", "person@old"), line = "person@a", col = 8L, labels = "age"),
         list(code = c('Person <- S7::new_class("Person", properties = list(age = S7::class_double))',
