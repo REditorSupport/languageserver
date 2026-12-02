@@ -332,6 +332,26 @@ SEXP ls_tree_read_name(SEXP ptr, SEXP row) {
     return span;
 }
 
+/* Report the complete current literal or comment starting at this point. A
+ * digit or '#' inside a quoted/multiline string is not a candidate leaf. */
+SEXP ls_tree_plain_token(SEXP ptr, SEXP position) {
+    DocumentTree *doc = get_document(ptr);
+    TSPoint point;
+    uint32_t at;
+    if (!doc || !read_point(doc, position, &point, &at) || at >= line_end(doc, point.row))
+        return R_NilValue;
+    TSTree *tree = current_tree(doc);
+    if (!tree) return R_NilValue;
+    TSNode root = ts_tree_root_node(tree);
+    if (ts_node_has_error(root)) return R_NilValue;
+    TSNode node = ts_node_named_descendant_for_byte_range(root, at, at + 1);
+    if (ts_node_is_null(node) || ts_node_start_byte(node) != at ||
+            ts_node_end_point(node).row != point.row) return R_NilValue;
+    const char *kind = ts_node_type(node);
+    if (strcmp(kind, "float") && strcmp(kind, "comment")) return R_NilValue;
+    return substring_utf8(doc, at, ts_node_end_byte(node));
+}
+
 SEXP ls_tree_gap(SEXP ptr, SEXP row) {
     DocumentTree *doc = get_document(ptr);
     if (!doc || TYPEOF(row) != INTSXP || XLENGTH(row) != 1) return R_NilValue;
