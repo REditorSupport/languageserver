@@ -667,11 +667,7 @@ parse_expr <- function(content, expr, env, srcref = attr(expr, "srcref")) {
                             inherits = FALSE)) {
                             env$documentation_names$push(symbol)
                         }
-                        assign(
-                            symbol,
-                            analysis_documentation(NULL, comment),
-                            envir = env$documentation_store
-                        )
+                        assign(symbol, comment, envir = env$documentation_store)
                     }
 
                     if (type == "function") {
@@ -740,7 +736,8 @@ parse_cache_content <- function(content, normalized = normalize_parse_content(co
 }
 
 parse_document <- function(uri, content, is_rmarkdown = FALSE,
-    content_hash = NULL, include_xml = TRUE, attachment_exclusions = NULL, tree_gap = NULL) {
+    content_hash = NULL, include_xml = TRUE, attachment_exclusions = NULL, tree_gap = NULL,
+    defer_documentation = FALSE) {
     # Provider indexes need R's token table even if the worker's startup
     # profile disabled parse data for ordinary user code.
     if (!isTRUE(getOption("keep.parse.data"))) {
@@ -844,10 +841,12 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
     env$nonfuncts <- names_vector(env$nonfuncts)
     env$definitions <- materialize(
         env$definitions_store, env$definition_names)
-    env$documentation <- materialize(
-        env$documentation_store,
-        env$documentation_names
-    )
+    comments <- materialize(env$documentation_store, env$documentation_names)
+    if (defer_documentation) {
+        env$documentation_comments <- comments
+    } else {
+        env$documentation <- lapply(comments, function(block) analysis_documentation(NULL, block))
+    }
     env$functions <- materialize(
         env$functions_store, env$function_names)
     env$signatures <- materialize(
@@ -1304,7 +1303,8 @@ parse_task <- function(self, uri, document, delay = 0, retry = TRUE) {
             is_rmarkdown = document$is_rmarkdown,
             content_hash = content_hash,
             include_xml = FALSE, attachment_exclusions = document$attachment_exclusions,
-            tree_gap = if (!document$is_rmarkdown && !is.null(document$tree_cache)) document_tree_edit_gap(document)
+            tree_gap = if (!document$is_rmarkdown && !is.null(document$tree_cache)) document_tree_edit_gap(document),
+            defer_documentation = !was_open
         ),
         callback = function(result) parse_callback(self, uri, version, result, source_content),
         error = function(e) {

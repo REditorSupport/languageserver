@@ -402,7 +402,13 @@ GlobalEnv <- R6::R6Class("GlobalEnv",
 
         get_documentation = function(topic) {
             source <- private$source(topic)
-            if (!is.null(source)) private$parse_snapshot[[source]]$documentation[[topic]]
+            if (is.null(source)) return(NULL)
+            parsed <- private$parse_snapshot[[source]]
+            # Closed package files retain comment blocks so startup can index
+            # every definition without rendering help for every topic.
+            comments <- parsed$documentation_comments[[topic]]
+            if (!is.null(comments)) return(analysis_documentation(NULL, comments))
+            parsed$documentation[[topic]]
         },
 
         get_definition = function(symbol, exported_only = TRUE) {
