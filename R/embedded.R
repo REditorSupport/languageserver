@@ -334,7 +334,7 @@ embedded_package_context <- function(context) {
         stop("Expected unavailable package names as a character vector")
     }
     list(installed = unique(unname(context$installed)),
-        attached = intersect(context$attached, setdiff(context$installed, unavailable)),
+        attached = intersect(context$attached, context$installed),
         unavailable = intersect(unavailable, context$installed), revision = context$revision)
 }
 

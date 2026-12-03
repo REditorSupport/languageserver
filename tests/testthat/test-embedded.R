@@ -265,13 +265,25 @@ test_that("a mounted data.table supports package-name and empty namespace comple
     expect_equal(e$ask("documentSymbol", u)$id, "rq")
 })
 
-test_that("attachments resolve in search order and changing context preserves unsaved text", {
+test_that("attachment order survives unavailable namespace metadata", {
     packages <- c("graphics", "base")
-    # graphics reexports the base plot generic. The first attachment wins.
-    lookup <- function(order) Workspace$new(NULL, TRUE,
-        list(installed = packages, attached = order))$guess_namespace("plot")
-    expect_identical(lookup(packages), "graphics")
-    expect_identical(lookup(rev(packages)), "base")
+    workspace <- function(order, unavailable = character()) {
+        ctx <- embedded_package_context(list(installed = packages, attached = order,
+            unavailable = unavailable))
+        Workspace$new(NULL, open_documents_only = TRUE, package_context = ctx)
+    }
+    # graphics reexports the base plot generic. The first inspectable match wins.
+    expect_identical(workspace(packages)$guess_namespace("plot"), "graphics")
+    expect_identical(workspace(rev(packages))$guess_namespace("plot"), "base")
+
+    for (order in list(packages, rev(packages))) {
+        ws <- workspace(order, unavailable = "graphics")
+        expect_identical(ws$package_context$attached, order)
+        ws$update_loaded_packages()
+        expect_identical(rev(ws$loaded_packages_for_context()), order)
+        expect_null(ws$get_namespace("graphics"))
+        expect_identical(ws$guess_namespace("plot"), "base")
+    }
 })
 
 test_that("unavailable context never drops edits or exposes obsolete completion help", {
