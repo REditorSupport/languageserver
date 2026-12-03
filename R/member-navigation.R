@@ -364,6 +364,9 @@ member_replacement_rhs <- function(s, row) {
 
 # Determine whether this tag declares a member or supplies a named argument to
 # a user function. A locally shadowed list constructor has ordinary formals.
+#' @inheritParams server-objects doc
+#' @inheritParams workspace-view
+#' @noRd
 member_navigation_field_tag <- function(workspace, doc, rec) {
     if (rec$kind == "field") return(TRUE)
     if (rec$kind != "tag") return(FALSE)
@@ -385,6 +388,9 @@ member_navigation_field_tag <- function(workspace, doc, rec) {
     name != "list2" || "rlang" %in% doc$loaded_packages
 }
 
+#' @inheritParams server-objects doc
+#' @inheritParams workspace-view
+#' @noRd
 member_navigation_access <- function(workspace, doc, rec, audit = NULL) {
     s <- doc$parse_data$syntax_data
     if (rec$kind == "property_alias") {
@@ -400,6 +406,8 @@ member_navigation_access <- function(workspace, doc, rec, audit = NULL) {
     member_definition_location(doc$uri, workspace, doc, point, audit = audit)$result
 }
 
+#' @inheritParams optional-server-objects
+#' @noRd
 member_navigation_accepted <- function(doc) {
     parsed <- doc$parse_data
     !is.null(doc$version) && is.environment(parsed) && identical(doc$version, parsed$version) &&
@@ -409,6 +417,8 @@ member_navigation_accepted <- function(doc) {
 # Only a real revisioned workspace can attest that an earlier per-site proof
 # still describes the same caller, source dependencies, packages and indexes.
 # Create this bounded store on a request; edits only advance existing epochs.
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_proof_cache <- function(workspace, doc, domain) {
     if (!member_navigation_accepted(doc) || !is.numeric(workspace$s3_revision) ||
             !is.numeric(workspace$index$revision) || !is.function(workspace$member_metadata$revision) ||
@@ -425,6 +435,8 @@ member_navigation_proof_cache <- function(workspace, doc, domain) {
 
 # Get the source function expression and its actual range, distinct from its
 # declaration's name token. This is also the item's body for call hierarchy.
+#' @inheritParams optional-server-objects
+#' @noRd
 member_navigation_function <- function(doc, definition) {
     if (is.null(doc) || is.null(definition)) return(0L)
     parsed <- doc$parse_data
@@ -461,6 +473,9 @@ member_navigation_masked_callee <- function(parsed, expr) {
     leaf > 0L && !is.null(data_mask_receiver(parsed$data_mask, leaf))
 }
 
+#' @inheritParams server-objects doc
+#' @inheritParams workspace-view
+#' @noRd
 member_navigation_formals <- function(workspace, doc, rec) {
     parsed <- doc$parse_data
     if (member_navigation_masked_callee(parsed, rec$expr)) return(NULL)
@@ -498,6 +513,8 @@ member_navigation_formals <- function(workspace, doc, rec) {
 # Proven mask functions have no lexical tags; an ambiguous call can still
 # use the caller's function. Likewise, a function stored in a named field
 # may supply the masked callee even though its declaration is elsewhere.
+#' @inheritParams server-objects
+#' @noRd
 member_masked_formal_conflict <- function(doc, owner, formal, old, new) {
     parsed <- doc$parse_data
     mask <- parsed$data_mask
@@ -545,6 +562,9 @@ member_masked_formal_conflict <- function(doc, owner, formal, old, new) {
     FALSE
 }
 
+#' @inheritParams server-objects doc
+#' @inheritParams workspace-view
+#' @noRd
 member_navigation_formal <- function(workspace, doc, rec) {
     info <- member_navigation_formals(workspace, doc, rec)
     if (is.null(info)) return(NULL)
@@ -577,6 +597,8 @@ member_navigation_tag_positions <- function(tags, formals) {
     mapping
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_formal_conflict <- function(workspace, uris, target, old, new) {
     for (uri in uris) {
         doc <- workspace$documents$get(uri, NULL)
@@ -605,6 +627,8 @@ member_navigation_formal_conflict <- function(workspace, uris, target, old, new)
 }
 
 
+#' @inheritParams workspace-view
+#' @noRd
 member_navigation_origin <- function(workspace, origin) {
     if (is.null(origin$uri) || is.null(origin$range)) return(NULL)
     target <- workspace$documents$get(origin$uri, NULL)
@@ -649,6 +673,9 @@ member_s7_update_receiver <- function(node, name, nested, index, env, budget) {
     if (isTRUE(object$s7) && is.null(object$s7_generator)) object
 }
 
+#' @inheritParams server-objects doc
+#' @inheritParams workspace-view
+#' @noRd
 member_navigation_constructor_tag <- function(workspace, doc, rec) {
     if (isTRUE(rec$update_call > 0L)) {
         parsed <- doc$parse_data
@@ -664,6 +691,9 @@ member_navigation_constructor_tag <- function(workspace, doc, rec) {
     member_navigation_origin(workspace, origin)
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 member_navigation_at <- function(workspace, document, point) {
     parsed <- document$parse_data
     if (!identical(parsed$version, document$version) && !is.null(parsed$version)) return(NULL)
@@ -702,12 +732,16 @@ member_navigation_at <- function(workspace, document, point) {
     list(name = rec$name, definition = def, range = rng, formal = formal, kind = rec$kind)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_format <- function(doc, row) {
     text <- doc$parse_data$syntax_data$text[[row]]
     if (startsWith(text, "'")) "'" else if (startsWith(text, '"') ||
             doc$parse_data$syntax_data$token[[row]] == "STR_CONST") '"' else ""
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_uris <- function(workspace, target, context_uri) {
     if (workspace$documents$size() == 1L) return(workspace$documents$keys())
     workspace_reference_document_uris(workspace, target$uri, context_uri)
@@ -716,6 +750,8 @@ member_navigation_uris <- function(workspace, target, context_uri) {
 # Every returned use must resolve to exactly the selected source declaration.
 # Keep its spelling on the server so rename can distinguish a key string from
 # an identifier, including a backtick name that needs escaping.
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_occurrences <- function(workspace, owner, name, uris, formal = FALSE, declarations = TRUE, calls_only = FALSE) {
     if (is.null(owner)) return(list())
     property <- FALSE
@@ -919,6 +955,8 @@ member_navigation_occurrences <- function(workspace, owner, name, uris, formal =
     c(rev(unlist(declaration_sites, recursive = FALSE)), unlist(result, recursive = FALSE), list())
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_columns <- function(doc, rows) {
     s <- doc$parse_data$syntax_data
     starts <- s$line1[rows]
@@ -938,12 +976,16 @@ member_navigation_columns <- function(doc, rows) {
     list(start = cols[n], end = cols[length(rows) + n])
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_site_keys <- function(doc, rows) {
     s <- doc$parse_data$syntax_data
     cols <- member_navigation_columns(doc, rows)
     paste(doc$uri, s$line1[rows] - 1L, cols$start, s$line2[rows] - 1L, cols$end, sep = ":")
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_locations <- function(doc, rows, roles, fields = NULL) {
     s <- doc$parse_data$syntax_data
     cols <- member_navigation_columns(doc, rows)
@@ -968,6 +1010,8 @@ member_navigation_formal_owner <- function(parsed, uri, name, key) {
     if (length(rows) == 1L) indexed_reference_locations(index, uri, rows)[[1L]]
 }
 
+#' @inheritParams workspace-view
+#' @noRd
 member_navigation_writable <- function(workspace, target) {
     !is.null(target) && is.null(attr(target, "namespace", exact = TRUE)) &&
         !is.null(workspace$documents$get(target$uri, NULL))
@@ -975,6 +1019,8 @@ member_navigation_writable <- function(workspace, target) {
 
 # A typed field/slot/property description follows the member's name. Its
 # type spans can contain several alternatives which all share one label.
+#' @inheritParams server-objects
+#' @noRd
 roxygen_member_labels <- function(workspace, target, name, new_name) {
     doc <- workspace$documents$get(target$uri, NULL)
     parsed <- doc$parse_data
@@ -1017,6 +1063,8 @@ roxygen_member_labels <- function(workspace, target, name, new_name) {
     out
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_references <- function(id, workspace, document, member, include_declaration, for_rename, new_name = NULL) {
     target <- member$definition
     if (is.null(target) || (for_rename && !member_navigation_writable(workspace, target))) {
@@ -1071,6 +1119,9 @@ member_navigation_references <- function(id, workspace, document, member, includ
     Response$new(id, result = result)
 }
 
+#' @inheritParams server-objects workspace
+#' @inheritParams optional-server-objects doc
+#' @noRd
 member_navigation_methods <- function(workspace, doc) {
     if (is.null(doc)) return(list())
     parsed <- doc$parse_data
@@ -1096,6 +1147,8 @@ member_navigation_methods <- function(workspace, doc) {
     methods
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_method <- function(workspace, definition) {
     if (is.null(definition)) return(NULL)
     doc <- workspace$documents$get(definition$uri, NULL)
@@ -1112,11 +1165,16 @@ member_navigation_call_item <- function(method, context_uri) {
         data = list(definition = def, member = TRUE, contextUri = context_uri))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_calls <- function(workspace, definition, name, context_uri) {
     uris <- member_navigation_uris(workspace, definition, context_uri)
     member_navigation_occurrences(workspace, definition, name, uris, declarations = FALSE, calls_only = TRUE)
 }
 
+#' @inheritParams server-objects workspace
+#' @inheritParams optional-server-objects doc
+#' @noRd
 member_navigation_outgoing <- function(workspace, doc, item, nested = list()) {
     if (is.null(doc)) return(list())
     s <- doc$parse_data$syntax_data
@@ -1148,6 +1206,8 @@ member_navigation_outgoing <- function(workspace, doc, item, nested = list()) {
     unname(outgoing)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_rename_conflict <- function(workspace, uris, refs, old, new) {
     # Keep all reaching source locations, including assignments, so an alias
     # after a write receives the same protection as its original receiver.

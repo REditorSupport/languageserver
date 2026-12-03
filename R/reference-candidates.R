@@ -1,6 +1,8 @@
 # Only a plain top-level assignment has a single name by which an ordinary
 # call can resolve to this function's source range. Other formal owners use
 # the complete workspace, including member and factory declarations.
+#' @inheritParams server-objects
+#' @noRd
 reference_package_formal <- function(document, formal, name) {
     parsed <- document$parse_data
     if (isTRUE(parsed$parse_error) || document$is_rmarkdown) return(NULL)
@@ -34,6 +36,8 @@ index_buffer_reference_tags <- function(contents) {
 # Discovery queues full parses for all package sources. Fill gaps in the
 # shallow index from those same buffers on its worker. Concurrent requests
 # share a batch, and an edit invalidates only the changed document.
+#' @inheritParams server-objects
+#' @noRd
 reference_package_tags <- function(server, workspace, docs, complete) {
     key <- paste0("reference-callers-", workspace$root)
     manager <- server$index_task_manager

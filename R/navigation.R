@@ -136,6 +136,7 @@ navigation_definitions <- function(parse_data, line, col, name,
 }
 
 #' Syntax ranges use code points and inclusive parser endpoints
+#' @inheritParams server-objects
 #' @noRd
 navigation_range <- function(document, syntax, row) {
     range(start = document$to_lsp_position(syntax$line1[[row]] - 1L, syntax$col1[[row]] - 1L),
@@ -143,6 +144,7 @@ navigation_range <- function(document, syntax, row) {
 }
 
 #' Format and memoize a local function's header without allocating its body
+#' @inheritParams server-objects
 #' @noRd
 navigation_signature <- function(document, parse_data, row, symbol) {
     index <- parse_data$navigation_data
@@ -159,6 +161,7 @@ navigation_signature <- function(document, parse_data, row, symbol) {
 }
 
 #' Documentation is immutable for the lifetime of an accepted parse
+#' @inheritParams server-objects
 #' @noRd
 navigation_documentation <- function(document, parse_data, line) {
     cache <- parse_data$navigation_data$cache
@@ -200,6 +203,8 @@ navigation_after_dollar <- function(syntax, row) {
 }
 
 #' Indexed local hover, retaining package and member fallbacks
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
 #' @noRd
 navigation_hover <- function(uri, workspace, document, parse_data, line, col) {
     syntax <- parse_data$syntax_data

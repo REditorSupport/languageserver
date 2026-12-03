@@ -1,4 +1,5 @@
 #' Identify the workspace symbols used by a diagnostic result
+#' @inheritParams server-objects
 #' @noRd
 diagnostics_workspace_generation <- function(workspace, uri) {
     index <- workspace$index
@@ -68,8 +69,8 @@ diagnostics_path_has_parent <- function(path, parent) {
 }
 
 #' Queue diagnostics after the current parse has completed
+#' @inheritParams server-objects
 #' @param self (`LanguageServer`) Server managing the diagnostics queue.
-#' @param document (`Document`) Document whose current contents should be checked.
 #' @noRd
 schedule_diagnostics <- function(self, uri, document, delay = 0) {
     if (!lsp_settings$get("diagnostics")) return(NULL)
@@ -107,8 +108,8 @@ diagnostics_needs_workspace_globals <- function() {
 }
 
 #' Prepare diagnostics for a document version
+#' @inheritParams server-objects
 #' @param self (`LanguageServer`) Server that receives the worker result.
-#' @param document (`Document`) Document whose contents and version are captured for the worker.
 #' @returns (`Task | NULL`) The diagnostics task, or `NULL` after a cache hit or request setup failure.
 #' @noRd
 diagnostics_task <- function(self, uri, document, delay = 0) {

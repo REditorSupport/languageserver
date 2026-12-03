@@ -629,6 +629,9 @@ member_document_index <- function(content, parsed = NULL, syntax = NULL, incompl
 # Complete valid ordinary scopes from their source index. Class analysis is
 # needed only when source syntax or package metadata could supply R6 values;
 # incomplete scopes still use recovery to discover newly typed local bindings.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 member_scope_required <- function(workspace, document, point = NULL) {
     data <- document$parse_data
     if ((!identical(document$version, data$version) && !member_ordinary_request(workspace, document)) ||
@@ -655,6 +658,8 @@ member_before <- function(a, b) {
 
 # Locate a single quoted key in x[["key"]]. The cursor can be inside the
 # literal or at either quote. Recovery verifies the receiver in the R syntax.
+#' @inheritParams server-objects
+#' @noRd
 member_bracket_cursor <- function(document, point, bounds = document_r_bounds(document, point$row),
     line = document$line0(point$row)) {
     if (is.null(bounds) || (!grepl("[[", line, fixed = TRUE) && !grepl("^[ \t]*[rR]?['\"]", line))) return(NULL)
@@ -715,7 +720,7 @@ member_bracket_cursor <- function(document, point, bounds = document_r_bounds(do
 member_key_formals <- c(slot = "name", prop = "name", prop_exists = "name", props = "names")
 
 #' Locate the member access being edited
-#' @param document (`Document`) Source document containing the access expression.
+#' @inheritParams server-objects
 #' @param point Cursor position as a zero-based row and code-point column.
 #' @noRd
 member_cursor <- function(document, point) {
@@ -772,6 +777,8 @@ member_cursor <- function(document, point) {
     member_access_cursor(document, point, bounds, line)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_access_cursor <- function(document, point, bounds, line) {
     prefix <- substr(line, 1L, point$col)
     # Include a closing backtick in the replacement when editing a quoted name.
@@ -818,6 +825,8 @@ member_access_cursor <- function(document, point, bounds, line) {
     )
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_recover <- function(document, point, cursor, data, origin_uri = NULL) {
     content <- if (document$is_rmarkdown) literate_r_content(document$content, document$regions) else document$content
     content[[point$row + 1L]] <- cursor$before
@@ -919,6 +928,8 @@ member_recover <- function(document, point, cursor, data, origin_uri = NULL) {
     NULL
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_recover_context <- function(document, content, point, cursor, start, column, sentinel, parsed, origin_uri = NULL) {
     # Only R6 declarations need later members for method-body context. Stop at
     # the first complete declaration, before unrelated trailing syntax errors.
@@ -955,6 +966,9 @@ member_recover_context <- function(document, content, point, cursor, start, colu
     NULL
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 member_context_index <- function(workspace, uri, document, at, parsed = NULL,
     referenced = member_syntax_names(parsed), import_at = at) {
     metadata <- if (!is.null(workspace$member_metadata)) workspace$member_metadata else NULL
@@ -1609,6 +1623,8 @@ member_cursor_value <- function(parsed, sentinel, index, bindings, budget, name 
 
 # Use source references for complete documents so scope lookup also works in
 # methods and class declarations larger than the bounded recovery window.
+#' @inheritParams server-objects
+#' @noRd
 member_recover_scope <- function(document, point, cursor, data, budget = NULL) {
     origin_uri <- if (!is.null(budget$origin_name)) document$uri
     at <- c(point$row, point$col)
@@ -1772,7 +1788,8 @@ member_recover_scope <- function(document, point, cursor, data, budget = NULL) {
 }
 
 #' Infer a member receiver at a source position
-#' @param document (`Document`) Document whose parse data and source text are used for inference.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
 #' @param cursor Member access details, including the accessor and its position within the document.
 #' @noRd
 member_resolve_cursor <- function(uri, workspace, document, point, cursor, name = NULL, origins = FALSE, origin_name = name,
@@ -1992,7 +2009,8 @@ member_completion_tip <- function(value) {
 }
 
 #' Complete members of the receiver at the cursor
-#' @param document (`Document`) Source document used to infer the receiver and build edit ranges.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
 #' @returns Completion items for this access, an empty list if no members match,
 #'   or `NULL` to let the ordinary completion providers handle the request.
 #' @noRd
@@ -2097,6 +2115,9 @@ member_completion <- function(uri, workspace, document, point, snippet_support, 
 # Ordinary document/workspace items may represent a class generator, instance,
 # or method alias. Enrich the already-pruned list using one bounded lexical
 # inference context, leaving unknown symbols to their existing providers.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 member_class_completion_info <- function(uri, workspace, document, point, token, items, resolved = NULL) {
     if (!length(items) || !is.null(token$package) || !identical(token$accessor, "")) return(items)
     if (isFALSE(resolved)) return(items)

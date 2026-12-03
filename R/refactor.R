@@ -41,6 +41,7 @@ refactor_range_contains <- function(outer, inner) {
 }
 
 #' Extract text from an internal code-point range
+#' @inheritParams server-objects
 #' @noRd
 refactor_range_text <- function(document, item_range) {
     start <- item_range$start
@@ -59,6 +60,7 @@ refactor_range_text <- function(document, item_range) {
 }
 
 #' Move one code-point position forward
+#' @inheritParams server-objects
 #' @noRd
 refactor_next_point <- function(document, point) {
     line_length <- nchar(document$line0(point$row))
@@ -72,6 +74,7 @@ refactor_next_point <- function(document, point) {
 }
 
 #' Move one code-point position backward
+#' @inheritParams server-objects
 #' @noRd
 refactor_previous_point <- function(document, point) {
     if (point$col > 0L) {
@@ -85,6 +88,7 @@ refactor_previous_point <- function(document, point) {
 }
 
 #' Trim whitespace around an internal range
+#' @inheritParams server-objects
 #' @noRd
 refactor_trim_range <- function(document, item_range) {
     start <- item_range$start
@@ -117,6 +121,7 @@ refactor_trim_range <- function(document, item_range) {
 }
 
 #' Convert an internal range to an LSP range
+#' @inheritParams server-objects
 #' @noRd
 refactor_lsp_range <- function(document, item_range) {
     range(
@@ -280,6 +285,7 @@ refactor_statement_selection <- function(starting, selected_range) {
 }
 
 #' Validate that a range lies in one R source region
+#' @inheritParams server-objects
 #' @noRd
 refactor_range_in_r_region <- function(document, item_range) {
     if (!check_r_region(document, item_range$start)) {
@@ -299,6 +305,8 @@ refactor_range_in_r_region <- function(document, item_range) {
 }
 
 #' Build the shared context for selection-based refactorings
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
 #' @noRd
 refactor_selection_context <- function(uri, workspace, document, item_range) {
     if (is.null(workspace)) {
@@ -457,6 +465,7 @@ refactor_definition_assignment <- function(token_node) {
 }
 
 #' Collect names visible to generated refactoring bindings
+#' @inheritParams server-objects
 #' @noRd
 refactor_bound_names <- function(workspace, uri, global = TRUE) {
     uris <- workspace_document_uris(workspace, uri)
@@ -490,6 +499,7 @@ refactor_bound_names <- function(workspace, uri, global = TRUE) {
 }
 
 #' Generate a deterministic collision-free binding name
+#' @inheritParams server-objects
 #' @noRd
 refactor_unique_name <- function(base, workspace, uri, global = TRUE) {
     existing <- refactor_bound_names(workspace, uri, global)
@@ -508,6 +518,7 @@ refactor_unique_name <- function(base, workspace, uri, global = TRUE) {
 }
 
 #' Test whether the workspace index is complete enough for a top-level binding
+#' @inheritParams server-objects
 #' @noRd
 refactor_index_ready <- function(workspace) {
     index <- workspace$index
@@ -587,6 +598,7 @@ refactor_snippet_preserves_quoted_text <- function(context, insertion_point) {
 }
 
 #' Build non-overlapping insertion and replacement edits
+#' @inheritParams server-objects
 #' @noRd
 refactor_insert_and_replace <- function(document, insertion_point,
     insertion_text, replacement_range, replacement_text, snippet = FALSE) {
@@ -634,6 +646,7 @@ refactor_insert_and_replace <- function(document, insertion_point,
 }
 
 #' Return indentation and insertion metadata for a statement
+#' @inheritParams server-objects
 #' @noRd
 refactor_insertion_context <- function(document, statement) {
     statement_range <- refactor_node_range(statement)
@@ -660,6 +673,7 @@ refactor_atomic_expression <- function(node) {
 }
 
 #' Create an extract-variable code action
+#' @inheritParams server-objects
 #' @noRd
 refactor_extract_variable_action <- function(uri, workspace, document,
     context, client_capabilities = NULL) {
@@ -824,6 +838,7 @@ refactor_function_bindings <- function(context) {
 }
 
 #' Create an extract-function code action
+#' @inheritParams server-objects
 #' @noRd
 refactor_extract_function_action <- function(uri, workspace, document,
     context, client_capabilities = NULL) {
@@ -983,6 +998,7 @@ refactor_occurrence_at_range <- function(index, item_range) {
 }
 
 #' Compute the full-line range used to remove a declaration
+#' @inheritParams server-objects
 #' @noRd
 refactor_declaration_removal_range <- function(document, assignment_range) {
     start_row <- assignment_range$start$row
@@ -1068,6 +1084,9 @@ refactor_inline_sequence <- function(assignment, read, literal) {
     literal || identical(xml_find_first_(assignment, "following-sibling::expr[1]"), read)
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @noRd
 refactor_inline_variable_action <- function(uri, workspace, document,
     item_range, client_capabilities = NULL) {
     if (is.null(workspace) || !check_r_region(document, item_range$start)) {
@@ -1186,6 +1205,8 @@ refactor_inline_variable_action <- function(uri, workspace, document,
 }
 
 #' Return all refactoring actions for a code-action request
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
 #' @noRd
 refactor_code_actions <- function(uri, workspace, document, item_range, only,
     client_capabilities = NULL) {

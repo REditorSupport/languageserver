@@ -53,7 +53,7 @@ get_document_symbol_kind <- function(type) {
 }
 
 #' Find source sections to include in the document outline
-#' @param document (`Document`) Source document whose sections or chunks form outline entries.
+#' @inheritParams server-objects
 #' @noRd
 get_document_symbols <- function(document, xdoc, outline = NULL) {
     if (document$is_rmarkdown) {
@@ -66,6 +66,7 @@ get_document_symbols <- function(document, xdoc, outline = NULL) {
 }
 
 #' Make document symbols for the named functions within one definition
+#' @inheritParams server-objects
 #' @noRd
 nested_function_symbols <- function(document, syntax, rows) {
     names <- reference_symbol_names(syntax$text[rows])
@@ -141,8 +142,7 @@ document_symbol_tree <- function(symbols, normalize_children = TRUE) {
 }
 
 #' Get all the symbols in the document
-#' @param workspace (`Workspace`) Workspace holding the document's parsed definitions.
-#' @param document (`Document`) Document whose symbols and source ranges are requested.
+#' @inheritParams server-objects
 #' @param capabilities Client capabilities for document symbols, or `NULL` for a flat outline.
 #' @returns (`Response | NULL`) A flat or hierarchical outline, or `NULL` while awaiting current parse data.
 #' @noRd

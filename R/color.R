@@ -1,5 +1,6 @@
 #' The response to a textDocument/documentColor Request
 #'
+#' @inheritParams server-objects
 #' @noRd
 document_color_reply <- function(id, uri, workspace, document) {
     result <- NULL
@@ -71,6 +72,7 @@ document_color_reply <- function(id, uri, workspace, document) {
 
 #' The response to a textDocument/colorPresentation Request
 #'
+#' @inheritParams server-objects
 #' @noRd
 color_presentation_reply <- function(id, uri, workspace, document, color) {
     if (color$alpha == 1) {

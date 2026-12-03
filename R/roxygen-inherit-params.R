@@ -17,6 +17,9 @@ roxygen_topic_map <- function(hints) {
     split(c(topics, topics[other]), c(names, pages[other]))
 }
 
+#' @inheritParams optional-server-objects document
+#' @inheritParams optional-workspace-view
+#' @noRd
 roxygen_hint_document <- function(workspace, uri, document = NULL) {
     if (is.null(uri)) return(NULL)
     doc <- if (!is.null(workspace$documents)) workspace$documents$get(uri, NULL)
@@ -29,6 +32,8 @@ roxygen_hint_document <- function(workspace, uri, document = NULL) {
             identical(doc$content, doc$parsed_content)) doc
 }
 
+#' @inheritParams server-objects
+#' @noRd
 roxygen_document_topics <- function(document) {
     data <- document$parse_data
     if (is.null(data$roxygen_topic_map)) {
@@ -129,6 +134,9 @@ roxygen_inherited_groups <- function(record, uri, donor) {
 
 # Resolve documentation groups as a unit. Untyped prose also consumes a
 # matching formal, so a later donor cannot silently supply a different type.
+#' @inheritParams optional-server-objects document
+#' @inheritParams optional-workspace-view
+#' @noRd
 roxygen_effective_params <- function(hints, workspace, document, hint_wait = NULL) {
     direct <- hints$params
     if (!isTRUE(attr(hints, "roxygen_inherits", exact = TRUE))) return(direct)
@@ -227,6 +235,8 @@ roxygen_effective_params <- function(hints, workspace, document, hint_wait = NUL
 
 # Named donors are top-level source topics. Resolve each type at the physical
 # donor declaration, with that document's imports, class definitions and origins.
+#' @inheritParams workspace-view
+#' @noRd
 member_inherited_hint_value <- function(record, workspace, budget, index = NULL) {
     links <- attr(record$types, "roxygen_class_links", exact = TRUE)
     if (length(links) && !roxygen_advisory_allowed(budget)) return(NULL)

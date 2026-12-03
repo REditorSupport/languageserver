@@ -150,6 +150,8 @@ member_statement_index <- function(children) {
 
 # Deferred scope indexes are immutable and bounded to the accepted document.
 # The document drops its cache on edits and when a new worker result arrives.
+#' @inheritParams server-objects
+#' @noRd
 member_item_source <- function(document, data, i) {
     item <- data$items[[i]]
     if (!isTRUE(item$deferred_source)) return(item$source)

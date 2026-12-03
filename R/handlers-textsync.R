@@ -1,7 +1,7 @@
 #' Update the workspace index with the current document contents
 #'
+#' @inheritParams server-objects
 #' @param self (`LanguageServer`) Server coordinating background parsing.
-#' @param workspace (`Workspace`) Workspace whose index tracks the document.
 #' @noRd
 update_document_index <- function(self, workspace, uri, content,
     cacheable = FALSE) {

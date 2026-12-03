@@ -68,6 +68,8 @@ s3_has_member_hints <- function(hints, classes) {
             any(vapply(classes, function(x) x$type %in% c("R6", "S7Generic", "S7Method"), logical(1L))))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s3_source_view <- function(document, peer = FALSE) {
     parsed <- document$parse_data
     data <- parsed$member_data
@@ -318,6 +320,8 @@ s3_receiver_method <- function(generic, input, scope, context, owner = "source")
 
 # Class hints can use the package and workspace member metadata as well as
 # the S3 catalogs. Replacing either must invalidate a cached dispatch choice.
+#' @inheritParams workspace-view
+#' @noRd
 s3_member_metadata_key <- function(workspace) {
     metadata <- workspace$member_metadata
     if (is.null(metadata)) return(NULL)
@@ -325,6 +329,9 @@ s3_member_metadata_key <- function(workspace) {
         revision = if (is.function(metadata$revision)) metadata$revision())
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 s3_context_sources <- function(uri, workspace, document) {
     sources <- list(s3_source_view(document))
     others <- if (!is.null(workspace$documents)) workspace_document_uris(workspace, uri) else character()
@@ -345,6 +352,9 @@ s3_context_sources <- function(uri, workspace, document) {
     Filter(Negate(is.null), sources)
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 s3_context <- function(uri, workspace, document, at) {
     context <- new.env(parent = emptyenv())
     context$workspace <- workspace
@@ -476,6 +486,8 @@ s3_binding_context_unchanged <- function(context) {
 
 # Recover the enclosing call with its lexical scopes and following arguments.
 # The same path is used for complete source and bounded incomplete recovery.
+#' @inheritParams server-objects
+#' @noRd
 s3_call_location <- function(document, point, hover = FALSE, call = NULL) {
     if (!check_r_region(document, point)) {
         return(NULL)
@@ -508,6 +520,8 @@ s3_call_location <- function(document, point, hover = FALSE, call = NULL) {
     location
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s3_scoped_call <- function(document, location, context) {
     recovered <- member_recover_scope(document, location$point, location$cursor, document$parse_data$member_data)
     if (is.null(recovered)) {
@@ -626,6 +640,9 @@ s3_match_arguments <- function(formals, actuals) {
     result
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 resolve_s3_call <- function(uri, workspace, document, point, hover = FALSE, call = NULL, hint_wait = NULL) {
     if (!isTRUE(lsp_settings$get("s3_dispatch")) ||
             !identical(document$version, document$parse_data$version)) {
@@ -817,6 +834,8 @@ s3_index_summary <- function(content, uri, expressions = NULL, parse_data = NULL
         content_key = parse_data$member_data$content_key %s3_or% digest::digest(content, algo = "xxhash64"))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s3_recover_call <- function(document, location, recovered) {
     start <- recovered$start
     last <- min(document$nline, location$point$row + 129L)
@@ -893,6 +912,9 @@ s3_catalog_ordinary_call <- function(catalog, token) {
     token %in% catalog$callables && is.null(catalog$functions[[token]]$generic)
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 s3_peer_packages <- function(workspace, document) {
     if (is.function(workspace$get_s3_package_imports)) {
         cached <- workspace$get_s3_package_imports(document$uri)
@@ -922,6 +944,9 @@ s3_peer_packages <- function(workspace, document) {
     packages
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 s3_call_packages <- function(workspace, document, at) {
     packages <- unique(c(workspace$startup_packages %s3_or% startup_packages, workspace$imported_packages))
     source <- s3_source_view(document)
@@ -946,6 +971,9 @@ s3_known_ordinary_call <- function(metadata, token, packages) {
     FALSE
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 s3_source_binding <- function(workspace, document, at, token) {
     # Navigation retains source backticks; call tokens can be unquoted.
     for (name in unique(c(token, encodeString(token, quote = "`")))) {
@@ -956,6 +984,9 @@ s3_source_binding <- function(workspace, document, at, token) {
     FALSE
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 s3_may_dispatch <- function(workspace, document, location, packages = NULL) {
     if (!is.null(location$call$package) && is.function(workspace$s3_metadata$catalog)) {
         catalog <- workspace$s3_metadata$catalog(location$call$package)
@@ -1028,6 +1059,7 @@ s3_catalog <- function(context, package) {
 }
 
 #' Check existing namespaces without loading packages or preparing S3 catalogs
+#' @inheritParams server-objects
 #' @noRd
 s3_cached_callee <- function(workspace, document, location, packages) {
     if (is.null(workspace$namespaces)) return(FALSE)
@@ -1059,6 +1091,8 @@ s3_cached_callee <- function(workspace, document, location, packages) {
     FALSE
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s3_member_constructor_ready <- function(workspace, document, location, packages) {
     if (!isTRUE(lsp_settings$get("member_completion")) || !member_symbol_required(workspace, document)) return(FALSE)
     metadata <- workspace$member_metadata
@@ -1074,6 +1108,8 @@ s3_member_constructor_ready <- function(workspace, document, location, packages)
     !is.null(symbol$signature)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s3_hint_worker_waiting <- function(workspace, document, manager, types = NULL) {
     if (is.null(workspace$s3_hint_workers) || !workspace$s3_hint_workers$has(document$uri) || !manager$has(document$uri)) return(FALSE)
     data <- document$parse_data$member_data
@@ -1088,6 +1124,8 @@ s3_hint_worker_waiting <- function(workspace, document, manager, types = NULL) {
 # An inherited donor can be known to the shallow package index before its
 # document has been parsed. Promote only the source actually consulted, then
 # use the ordinary class-model worker once its parse has been accepted.
+#' @inheritParams server-objects
+#' @noRd
 s3_record_topic_wait <- function(wait, workspace, root) {
     if (!is.null(wait) && is.function(wait$server$queue_context_reply) &&
             is.function(workspace$index$package_topics_pending) && workspace$index$package_topics_pending(root)) {
@@ -1096,6 +1134,9 @@ s3_record_topic_wait <- function(wait, workspace, root) {
     invisible(NULL)
 }
 
+#' @inheritParams server-objects workspace
+#' @inheritParams optional-server-objects document
+#' @noRd
 s3_record_hint_wait <- function(wait, workspace, document, types, uri = document$uri) {
     if (is.null(wait) || !length(uri)) return(invisible(NULL))
     if (is.null(document)) {
@@ -1118,6 +1159,8 @@ s3_record_hint_wait <- function(wait, workspace, document, types, uri = document
     invisible(NULL)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 hint_request_blocked <- function(wait, self, workspace, uri, document, request_id) {
     if (length(wait$parses)) self$queue_context_reply(uri, workspace, helpers = wait$parses)
     for (root in wait$topic_roots) {
@@ -1137,12 +1180,17 @@ hint_request_blocked <- function(wait, self, workspace, uri, document, request_i
     length(wait$owners) > 0L || length(wait$parses) > 0L || length(wait$topic_roots) > 0L
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 hint_package_inherits <- function(workspace, document) {
     if (!roxygen_type_hints_enabled()) return(FALSE)
     isTRUE(attr(document$parse_data$member_data$type_hints, "has_inheritance", exact = TRUE)) ||
         (is.function(workspace$index$package_has_hint_inheritance) && workspace$index$package_has_hint_inheritance(document$uri))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 hint_package_cold <- function(self, workspace, document) {
     index <- workspace$index
     if (!isTRUE(index$enabled) || !is.function(index$package_root_for_uri)) return(FALSE)
@@ -1161,6 +1209,8 @@ hint_package_cold <- function(self, workspace, document) {
     cold
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s3_metadata_waiting <- function(self, uri, document, point = NULL, hover = FALSE, call = NULL, request_id = NULL) {
     if (!isTRUE(lsp_settings$get("s3_dispatch"))) return(FALSE)
     resolve_pending <- is.function(self$resolve_task_manager$has) && self$resolve_task_manager$has(uri)
@@ -1224,6 +1274,8 @@ s3_metadata_waiting <- function(self, uri, document, point = NULL, hover = FALSE
     }, logical(1L)))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s3_queue_ready_document <- function(self, workspace, uri) {
     if (is.null(self$pending_replies) || !is.function(self$pending_replies$get)) {
         return(invisible(NULL))
@@ -1239,6 +1291,9 @@ s3_queue_ready_document <- function(self, workspace, uri) {
     }
 }
 
+#' @inheritParams server-objects workspace
+#' @param document Object carrying the subscriber flag for `uri`, when available.
+#' @noRd
 s3_forget_hint_waiters <- function(workspace, uri, request_id = NULL, document = workspace$documents$get(uri, NULL)) {
     workers <- workspace$s3_hint_workers
     removed <- character()
@@ -1270,6 +1325,8 @@ s3_pending_hint_request <- function(self, uri, keys, version) {
     }, logical(1L)))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s3_wake_hint_dependents <- function(self, workspace, uri, forget = FALSE, recheck = FALSE) {
     workers <- workspace$s3_hint_workers
     if (is.null(workers) || !workers$has(uri)) return(invisible(NULL))
@@ -1305,6 +1362,9 @@ s3_queue_ready <- function(self, uri) {
     s3_queue_ready_document(self, workspace, uri)
 }
 
+#' @inheritParams server-objects workspace
+#' @param document Object carrying the removed document's hint-worker state, when available.
+#' @noRd
 s3_release_hint_document <- function(self, workspace, uri, document) {
     if (is.null(workspace$s3_hint_workers) || !workspace$s3_hint_workers$size()) return(invisible(NULL))
     s3_forget_hint_waiters(workspace, uri, document = document)
@@ -1343,6 +1403,8 @@ s3_namespace_snapshot <- function(root, owner = NULL) {
 
 s3_namespace_source <- function(root) s3_namespace_snapshot(root)$records
 
+#' @inheritParams optional-workspace-view
+#' @noRd
 s3_package_root <- function(workspace, uri) {
     root <- if (!is.null(workspace$index) && isTRUE(workspace$index$enabled)) {
         workspace$index$package_root_for_uri(uri)
@@ -1351,6 +1413,8 @@ s3_package_root <- function(workspace, uri) {
     root
 }
 
+#' @inheritParams optional-workspace-view
+#' @noRd
 s3_namespace_generation <- function(workspace, uri) {
     root <- s3_package_root(workspace, uri)
     if (is.null(root)) return("")

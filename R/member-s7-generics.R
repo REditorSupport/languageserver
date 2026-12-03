@@ -110,6 +110,8 @@ member_s7_dispatch_keys <- function(descriptor, budget, depth = 0L) {
     NULL
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_s7_cursor_call <- function(document, point, cursor, recovered) {
     path <- recovered$path
     if (length(path) >= 2L && path[[length(path)]] == 1L) {

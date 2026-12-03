@@ -5,6 +5,7 @@ FileChangeType <- list(
 )
 
 #' Refresh a shallow summary without overwriting an open editor buffer
+#' @inheritParams server-objects
 #' @noRd
 refresh_index_summary <- function(workspace, index, uri) {
     document_uri <- Filter(function(candidate) {
@@ -30,6 +31,7 @@ refresh_index_summary <- function(workspace, index, uri) {
 }
 
 #' Rebuild index policy while retaining open editor buffers
+#' @inheritParams server-objects
 #' @noRd
 reset_workspace_index <- function(self, workspace) {
     open <- Filter(function(doc) isTRUE(doc$is_open), workspace$documents$values())
@@ -168,6 +170,8 @@ workspace_did_change_configuration <- function(self, params) {
     }
 }
 
+#' @inheritParams server-objects
+#' @noRd
 refresh_namespace_document <- function(self, doc, diagnostics = FALSE) {
     if (!is.null(doc$parse_data) && !identical(doc$parse_data$member_data$namespace_imports,
             member_namespace_imports(doc$uri, isTRUE(doc$parse_data$member_data$use_hint_imports)))) {

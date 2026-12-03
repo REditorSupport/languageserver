@@ -22,6 +22,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
         workspace_progress = NULL,
         diagnostics_workspaces = NULL,
         parse_retries = NULL,
+        #' @inheritParams server-objects
+        #' @noRd
         queue_workspace_document = function(workspace, uri) {
             if (!is.null(workspace$index) && workspace$index$parse_failed(uri)) return(invisible(NULL))
             document <- workspace$documents$get(uri, NULL)
@@ -74,6 +76,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             self$deliver(Notification$new("$/progress", list(token = state$token, value = value)))
             invisible(NULL)
         },
+        #' @inheritParams server-objects
+        #' @noRd
         start_workspace_progress = function(workspace) {
             if (!isTRUE(self$ClientCapabilities$window$workDoneProgress)) return(invisible(NULL))
             if (is.null(private$workspace_progress)) private$workspace_progress <- collections::dict()
@@ -405,7 +409,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             self$workspace_cache$set(uri, best_match)
             best_match
         },
-        #' @param workspace (`Workspace`) Workspace that owns the document.
+        #' @inheritParams server-objects
         #' @returns (`Document | NULL`) The cached or newly loaded document, or `NULL`
         #'   if the file could not be loaded.
         load_index_document = function(workspace, uri, reload = FALSE) {
@@ -454,6 +458,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             invisible(doc)
         },
 
+        #' @inheritParams server-objects
+        #' @noRd
         refresh_index_documents = function(workspace, entry_uri = NULL, refresh = TRUE) {
             index <- workspace$index
             if (is.null(index) || !isTRUE(index$enabled)) return(invisible(NULL))
@@ -498,6 +504,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             invisible(NULL)
         },
 
+        #' @inheritParams server-objects
+        #' @noRd
         prune_index_documents = function(workspace) {
             index <- workspace$index
             if (is.null(index) || !isTRUE(index$enabled)) return(invisible(NULL))
@@ -558,6 +566,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             invisible(NULL)
         },
 
+        #' @inheritParams server-objects
+        #' @noRd
         prune_legacy_documents = function(workspace) {
             source_dir <- if (is_package(workspace$root)) {
                 index_normalize_path(file.path(workspace$root, "R"))
@@ -582,6 +592,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             invisible(NULL)
         },
 
+        #' @inheritParams server-objects
+        #' @noRd
         load_workspace = function(workspace) {
             self$end_workspace_progress(workspace, "Indexing restarted")
             if (is.null(workspace$index) || !isTRUE(workspace$index$enabled)) {
@@ -641,8 +653,12 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 self$load_workspace(workspace)
             }
         },
+        #' @inheritParams server-objects
+        #' @noRd
         start_index_progress = function(workspace) private$start_workspace_progress(workspace),
 
+        #' @inheritParams server-objects
+        #' @noRd
         queue_context_reply = function(uri, workspace, helpers = NULL, topic_root = NULL, request_id = NULL, version = NULL) {
             if (is.null(self$context_replies)) self$context_replies <- collections::dict()
             key <- if (is.null(topic_root)) {
@@ -728,6 +744,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }
             invisible(NULL)
         },
+        #' @inheritParams server-objects
+        #' @noRd
         end_workspace_progress = function(workspace, message = "Indexing complete") {
             if (is.null(private$workspace_progress)) return(invisible(NULL))
             state <- private$workspace_progress$get(workspace$root, NULL)
@@ -807,7 +825,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }
             invisible(NULL)
         },
-        #' @param document (`Document`) The document to parse or diagnose.
+        #' @inheritParams server-objects
         text_sync = function(uri, document, run_diagnostics = FALSE, parse = FALSE,
             delay = 0, parse_delay = delay,
             diagnostics_delay = delay) {

@@ -241,6 +241,7 @@ is_rmarkdown <- function(uri, language = NULL) {
 }
 
 #' Check if a point is in an R region
+#' @inheritParams server-objects
 #' @noRd
 check_r_region <- function(document, point) {
     !document$is_rmarkdown ||
@@ -253,6 +254,7 @@ check_r_region <- function(document, point) {
 #' in the text. This function will return `FALSE` if the token is in the text
 #' and `TRUE` if it is in a code block. For any other files, it always returns `TRUE`.
 #'
+#' @inheritParams server-objects
 #' @noRd
 check_scope <- function(uri, document, point) {
     check_r_region(document, point) && !enclosed_by_quotes(document, point)
@@ -573,6 +575,8 @@ format_roxy_text <- function(text) {
     gsub("\n", "  \n", text, fixed = TRUE)
 }
 
+#' @param doc (`Rd`) Parsed help topic containing the tagged Rd section.
+#' @noRd
 find_doc_item <- function(doc, tag) {
     for (item in doc) {
         if (attr(item, "Rd_tag") == tag) {
@@ -628,6 +632,8 @@ get_help <- function(hfile, format = c("html", "text")) {
     result
 }
 
+#' @param doc Rd content to render, including nested lists and tagged text fragments.
+#' @noRd
 convert_doc_to_markdown <- function(doc) {
     unlist(lapply(doc, function(item) {
         tag <- attr(item, "Rd_tag")
@@ -651,6 +657,8 @@ convert_doc_to_markdown <- function(doc) {
     }))
 }
 
+#' @param doc Rd content to render, which can be a list, a text fragment or a missing section.
+#' @noRd
 convert_doc_string <- function(doc) {
     paste0(convert_doc_to_markdown(doc), collapse = " ")
 }

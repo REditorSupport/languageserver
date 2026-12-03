@@ -10,8 +10,8 @@ definition_xpath <- paste(
 #' If the function is not found in a file but is found in a loaded package,
 #' returns a generated read-only document when supported by the client,
 #' otherwise writes the function definition to a temporary file.
-#' @param workspace Workspace for `uri`, or its list view for an embedded glue expression.
-#' @param document (`Document`) Source document containing the definition request position.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
 #' @param text_document_content (`TextDocumentContent | NULL`) Store for generated package sources
 #'   when the client supports reading them as virtual documents.
 #' @returns A `Response` with the definition locations, or a list with `waiting_helpers`
@@ -64,6 +64,8 @@ definition_reply <- function(id, uri, workspace, document, point,
 }
 
 # Older parse snapshots have XML instead of the compact navigation index.
+#' @inheritParams server-objects
+#' @noRd
 xml_argument_definition <- function(document, parsed, point) {
     xdoc <- parse_data_xml(parsed)
     if (is.null(xdoc)) return(NULL)
@@ -86,6 +88,9 @@ s4_definition_operators <- c("SPECIAL", "'+'", "'-'", "'*'", "'/'", "'^'", "':'"
 
 # An S4 call may have several source definitions. Only Go to Definition takes
 # this path: providers that identify a lexical binding need a single location.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 s4_definition_at <- function(uri, workspace, document, point) {
     parsed <- workspace$get_parse_data(uri)
     syntax <- parsed$syntax_data
@@ -133,7 +138,8 @@ s4_definition_at <- function(uri, workspace, document, point) {
 #' Find a lexical symbol's definition for navigation, references, rename, and call hierarchy
 #' References, rename, and call hierarchy use this lookup to track lexical bindings separately
 #' from member declarations.
-#' @param document (`Document`) Source document containing the lexical symbol.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
 #' @param context_uri URI used for package and project lookup when following a symbol into another file.
 #' @param text_document_content (`TextDocumentContent | NULL`) Store for generated package sources.
 #' @returns A `Response` with the lexical definition, or a list with `waiting_helpers` when

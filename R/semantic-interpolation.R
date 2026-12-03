@@ -9,11 +9,17 @@ semantic_interpolation_config <- function(parsed) {
     config
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @noRd
 semantic_interpolation_context <- function(workspace, document, config) {
     if (!is.null(config)) list(config, workspace$s3_revision, workspace$index$revision, workspace$loaded_packages,
         document$loaded_packages, workspace$namespace_file_mt)
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @noRd
 semantic_interpolation_view <- function(workspace, document, parsed, config) {
     if (is.null(config)) return(NULL)
     context <- semantic_interpolation_context(workspace, document, config)
@@ -31,6 +37,9 @@ semantic_interpolation_view <- function(workspace, document, parsed, config) {
 # An interior range may begin in the literal text between two expressions.
 # Split complete host string tokens on those lines before selecting the range,
 # so a viewport request has exactly the same boundaries as the full reply.
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @noRd
 semantic_interpolation_data <- function(parsed, view, workspace, document, request_range = NULL) {
     raw <- parsed$semantic_data
     full <- if (is.null(view)) raw else view$data
@@ -56,6 +65,8 @@ semantic_interpolation_data <- function(parsed, view, workspace, document, reque
     semantic_data_for_range(view$window_data, request_range)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 semantic_interpolation_full <- function(parsed, workspace, document) {
     view <- semantic_interpolation_view(workspace, document, parsed, semantic_interpolation_config(parsed))
     id <- semantic_result_id(parsed)
@@ -75,6 +86,8 @@ semantic_interpolation_full <- function(parsed, workspace, document) {
 
 # Legacy XML snapshots have no physical expression map. Reuse an accepted
 # source parse when present, or project the source only for a potential call.
+#' @inheritParams server-objects
+#' @noRd
 semantic_legacy_interpolation <- function(workspace, document, parsed, request_range) {
     config <- glue_highlight_config()
     if (!config$enabled || !any(vapply(c("glue", config$callees), function(name) {

@@ -192,6 +192,8 @@ member_source_origins <- function(parsed, data, uri, row_offset = 0L, col_offset
 # Only the originating statement needs coordinates. Reuse its accepted syntax
 # tree or reparse the known-good statement from an otherwise incomplete file.
 # Keep this memo on the definition request, bounded by the inference budget.
+#' @inheritParams server-objects
+#' @noRd
 member_declaration_expr <- function(document, i, budget) {
     item <- document$parse_data$member_data$items[[i]]
     node <- item$expr
@@ -299,6 +301,8 @@ member_parse_recovered <- function(lines, uri, row, col = 0L, edit = NULL, type_
 # Recover only the lexical prefix of a documented function. Its own unfinished
 # body cannot affect the enclosing binding. Start at a verified top-level or
 # cell boundary; skipping an uncertain outer scope could select the wrong class.
+#' @inheritParams server-objects
+#' @noRd
 roxygen_partial_type_scope <- function(document, site, complete, items, i) {
     point <- c(site$function_row, site$function_col)
     before <- complete[complete < i]
@@ -327,6 +331,8 @@ roxygen_partial_type_scope <- function(document, site, complete, items, i) {
 # Resolve a class spelling at the owning function, before its formals shadow
 # the enclosing scope. Classification needs only ordinary source ASTs. Share
 # the memo across one request to reuse paths and stable generator bindings.
+#' @inheritParams server-objects
+#' @noRd
 roxygen_type_generator_at <- function(workspace, document, site, name, declarations = new.env(parent = emptyenv())) {
     parsed <- document$parse_data
     data <- parsed$member_data
@@ -435,6 +441,9 @@ roxygen_type_generator_at <- function(workspace, document, site, name, declarati
     value
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 member_definition_location <- function(uri, workspace, document, point, audit = NULL) {
     location <- member_hover_location(document, point)
     if (is.null(location)) return(NULL)
@@ -540,6 +549,8 @@ member_function_origin <- function(fn) {
         source_text = digest::digest(enc2utf8(lines[seq.int(bounds[[1L]], bounds[[2L]])]), algo = "xxhash64"))
 }
 
+#' @inheritParams workspace-view
+#' @noRd
 member_file_definition <- function(origin, workspace) {
     start <- origin$range$start$line + 1L
     end <- origin$source_end

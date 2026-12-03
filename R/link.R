@@ -1,6 +1,5 @@
 #' The response to a textDocument/documentLink Request
-#' @param workspace (`Workspace`) Workspace holding the parse data for `uri`.
-#' @param document (`Document`) Source document used to locate links in the requested version.
+#' @inheritParams server-objects
 #' @param rootPath Base directory for resolving relative file paths.
 #' @returns (`Response | NULL`) The document-link response, or `NULL` while waiting for current parse data.
 #' @noRd
@@ -100,6 +99,8 @@ document_link_reply <- function(id, uri, workspace, document, rootPath) {
 
 # A statically known source argument owns the complete path expression. Keep
 # other string literals (including paths outside the workspace) independent.
+#' @inheritParams server-objects
+#' @noRd
 source_document_link_ranges <- function(strings, document, syntax, workspace) {
     names <- which(syntax$token == "SYMBOL_FUNCTION_CALL" & syntax$text %in% c("source", "sys.source"))
     spans <- list()
@@ -141,6 +142,8 @@ source_document_link_ranges <- function(strings, document, syntax, workspace) {
     combined[order(combined$line, combined$col1), , drop = FALSE]
 }
 
+#' @inheritParams optional-server-objects
+#' @noRd
 document_link_resolve_reply <- function(id, workspace, params) {
     path <- params$data$path
     file_size <- file.size(path)

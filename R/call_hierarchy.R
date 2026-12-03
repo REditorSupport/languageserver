@@ -52,6 +52,7 @@ indexed_calls_in_range <- function(index, item_range) {
 }
 
 #' Create a call-hierarchy item for calls made outside a function
+#' @inheritParams server-objects
 #' @noRd
 call_hierarchy_file_item <- function(workspace, uri, selection_range,
     context_uri = uri) {
@@ -79,6 +80,8 @@ call_hierarchy_file_item <- function(workspace, uri, selection_range,
 # Nested function declarations own the calls in their bodies. The lexical
 # binding table keeps them separate even when two enclosing functions use the
 # same helper name. Cache only syntax/ranges with the accepted parse.
+#' @inheritParams optional-server-objects
+#' @noRd
 call_hierarchy_nested_functions <- function(doc, parsed) {
     if (!is.null(parsed$hierarchy_nested_functions)) return(parsed$hierarchy_nested_functions)
     nav <- parsed$navigation_data
@@ -103,6 +106,8 @@ call_hierarchy_nested_functions <- function(doc, parsed) {
     definitions
 }
 
+#' @inheritParams server-objects
+#' @noRd
 indexed_incoming_calls <- function(workspace, item) {
     target_key <- item$data$definitionKey
     if (is.null(target_key)) target_key <- paste0("global:", item$name)
@@ -208,6 +213,8 @@ indexed_incoming_calls <- function(workspace, item) {
     in_calls$values()
 }
 
+#' @inheritParams server-objects
+#' @noRd
 indexed_outgoing_calls <- function(workspace, item) {
     doc <- workspace$documents$get(item$uri, NULL)
     # Package definitions can point to a generated file the client has never
@@ -274,6 +281,7 @@ indexed_outgoing_calls <- function(workspace, item) {
     c(result, member_calls)
 }
 
+#' @inheritParams server-objects
 #' @noRd
 prepare_call_hierarchy_reply <- function(id, uri, workspace, document, point) {
 
@@ -328,6 +336,8 @@ prepare_call_hierarchy_reply <- function(id, uri, workspace, document, point) {
     )
 }
 
+#' @inheritParams server-objects
+#' @noRd
 call_hierarchy_incoming_calls_reply <- function(id, workspace, item) {
     logger$info("call_hierarchy_incoming_calls_reply: ", item)
 
@@ -498,6 +508,8 @@ call_hierarchy_incoming_calls_reply <- function(id, workspace, item) {
     Response$new(id, result = result)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 call_hierarchy_outgoing_calls_reply <- function(id, workspace, item) {
     logger$info("call_hierarchy_outgoing_calls_reply: ", item)
 

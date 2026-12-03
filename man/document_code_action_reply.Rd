@@ -14,6 +14,21 @@ document_code_action_reply(
   client_capabilities = NULL
 )
 }
+\arguments{
+\item{id}{JSON-RPC request identifier.}
+
+\item{uri}{URI of the requested source document.}
+
+\item{workspace}{(\code{Workspace | NULL}) Workspace when one is available.}
+
+\item{document}{(\code{Document}) Source document being inspected or updated.}
+
+\item{range}{Selection endpoints as zero-based rows and code-point columns.}
+
+\item{context}{Diagnostics and action kinds supplied by the client.}
+
+\item{client_capabilities}{Client capabilities used to construct workspace edits.}
+}
 \description{
 The response to a textDocument/codeAction Request
 }

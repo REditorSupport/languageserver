@@ -1,5 +1,8 @@
 # An ordinary function can be promoted in its own file or a different source
 # file. A binding inside a function always belongs to that lexical scope.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 s4_masking_definition <- function(workspace, document, point, token, name, direct) {
     uri <- document$uri
     parsed <- workspace$get_parse_data(uri)

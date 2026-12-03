@@ -36,6 +36,7 @@ workspace_startup_packages <- local({
 })
 
 #' Return semantic document scope with compatibility for lightweight fixtures
+#' @inheritParams workspace-view
 #' @noRd
 workspace_document_uris <- function(workspace, uri = NULL) {
     if (is.function(workspace$document_uris_for_context)) {
@@ -46,6 +47,8 @@ workspace_document_uris <- function(workspace, uri = NULL) {
 }
 
 # Release dependencies from either side when a source is removed or replaced.
+#' @inheritParams server-objects
+#' @noRd
 workspace_remove_document <- function(self, workspace, uri) {
     doc <- workspace$documents$remove(uri)
     s3_release_hint_document(self, workspace, uri, doc)
@@ -53,6 +56,7 @@ workspace_remove_document <- function(self, workspace, uri) {
 }
 
 #' Return documents that can reference a definition
+#' @inheritParams server-objects
 #' @noRd
 workspace_reference_document_uris <- function(workspace, definition_uri,
     context_uri = definition_uri, definition_key = NULL) {
@@ -67,6 +71,8 @@ workspace_reference_document_uris <- function(workspace, definition_uri,
 
 # The URI spelling of a live buffer wins over a retained document and its
 # disk summary, including while the new text is waiting for a parse.
+#' @inheritParams workspace-view
+#' @noRd
 workspace_s4_open_uris <- function(workspace, uri, visible) {
     if (is.null(workspace$documents)) return(character())
     visible <- as.character(unlist(visible, use.names = FALSE))
@@ -75,6 +81,8 @@ workspace_s4_open_uris <- function(workspace, uri, visible) {
     stats::setNames(open, vapply(open, index_canonical_uri, character(1L)))
 }
 
+#' @inheritParams workspace-view
+#' @noRd
 workspace_s4_source_data <- function(workspace, uri, source) {
     doc <- if (!is.null(workspace$documents)) workspace$documents$get(source, NULL)
     index <- workspace$index
@@ -89,6 +97,7 @@ workspace_s4_source_data <- function(workspace, uri, source) {
 }
 
 #' Find source declarations of an S4 generic in the document's workspace scope
+#' @inheritParams workspace-view
 #' @noRd
 workspace_s4_definitions <- function(workspace, uri, name, methods_only = FALSE) {
     index <- if (isTRUE(workspace$index$enabled) && is.function(workspace$index$s4_declaration_uris)) workspace$index

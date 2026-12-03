@@ -336,6 +336,8 @@ find_unbalanced_bracket <- function(content, row, column, skip_empty_line = FALS
     )
 }
 
+#' @inheritParams server-objects
+#' @noRd
 document_open_bracket <- function(document, point, bounds) {
     if (is.null(document$signature_call_cache)) {
         document$signature_call_cache <- .Call("new_signature_call_cache_c", PACKAGE = "languageserver")
@@ -345,6 +347,7 @@ document_open_bracket <- function(document, point, bounds) {
 }
 
 #' check if a position is inside quotes
+#' @inheritParams server-objects
 #' @noRd
 enclosed_by_quotes <- function(document, point) {
     text <- document$line0(point$row)
@@ -1244,8 +1247,8 @@ drain_pending_replies <- function(self, uri, version, max_replies = Inf, first =
 }
 
 #' Prepare a parse for the current document version
+#' @inheritParams server-objects
 #' @param self (`LanguageServer`) Server receiving the parse result.
-#' @param document (`Document`) Source buffer to parse.
 #' @returns (`Task | NULL`) The parse task, or `NULL` when an existing parse was reused.
 #' @noRd
 parse_task <- function(self, uri, document, delay = 0, retry = TRUE) {
@@ -1341,6 +1344,8 @@ parse_task <- function(self, uri, document, delay = 0, retry = TRUE) {
     )
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reply_parse_failure <- function(self, id, document) {
     failure <- document$parse_failure
     if (is.null(failure) || !identical(failure$version, document$version)) return(FALSE)
@@ -1423,6 +1428,8 @@ resolve_callback <- function(self, uri, version, packages) {
     workspace$update_loaded_packages()
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_task_request <- function(workspace, document, packages, namespace_packages) {
     list(workspace = workspace, document = document,
         packages = normalize_package_request(packages),
@@ -1432,8 +1439,8 @@ member_task_request <- function(workspace, document, packages, namespace_package
 }
 
 #' Prepare a worker task to load package member information for a document
+#' @inheritParams server-objects
 #' @param self (`LanguageServer`) Server managing the member lookup.
-#' @param document (`Document`) Source buffer that requested the package members.
 #' @returns (`Task`) The member lookup task for the scheduler.
 #' @noRd
 resolve_member_task <- function(self, uri, document, packages, namespace_packages, force_refresh = FALSE,
@@ -1518,8 +1525,8 @@ resolve_member_task <- function(self, uri, document, packages, namespace_package
 }
 
 #' Prepare a worker task to resolve a document's package information
+#' @inheritParams server-objects
 #' @param self (`LanguageServer`) Server managing package resolution.
-#' @param document (`Document`) Source buffer whose package information is being resolved.
 #' @returns (`Task | NULL`) The resolution task, or `NULL` when no package information needs resolving.
 #' @noRd
 resolve_task <- function(self, uri, document, packages, delay = 0, namespace_packages = character()) {

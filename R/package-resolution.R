@@ -153,6 +153,8 @@ package_resolution_cacheable <- function(result, request) {
     TRUE
 }
 
+#' @inheritParams server-objects
+#' @noRd
 package_task_sharing <- function(self, uri, document, request, callback, error, refresh = FALSE) {
     if (!isTRUE(request$installations$complete)) return(NULL)
     workspace <- self$get_workspace(uri)

@@ -22,6 +22,8 @@ glue_tagged_call <- function(syntax, index, mask, row) {
 
 # Filter by both decoded fragment text and the original call (which contains
 # its tags and delayed RHSs). Exact token parsing below verifies every hit.
+#' @inheritParams server-objects
+#' @noRd
 glue_reference_catalog <- function(document) {
     parsed <- document$parse_data
     fragments <- parsed$glue_templates
@@ -69,6 +71,8 @@ glue_reference_catalog <- function(document) {
 
 # Fully parse only the selected expressions. Plain reads and calls need a
 # token table; closure/assignment scopes and recovery use the provider parser.
+#' @inheritParams server-objects
+#' @noRd
 glue_reference_tokens <- function(document, fragment) {
     source <- enc2utf8(fragment$content)
     expr <- tryCatch(parse(text = if (any(grepl("\t", source, fixed = TRUE))) chartr("\t", " ", source) else source,
@@ -147,6 +151,8 @@ glue_reference_tokens <- function(document, fragment) {
     list(tokens = terms, mutations = unique(mutations), inner_bindings = union(mutations, inner_names), parse_error = parse_error)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_reference_facts <- function(document, name = NULL, call_row = NULL) {
     catalog <- glue_reference_catalog(document)
     if (is.null(catalog)) return(list())
@@ -188,6 +194,8 @@ glue_occurrence <- function(name, target, selection, fragment, call_row, before 
 
 # A named argument to a call inside the interpolation belongs to that
 # function's formal, even if the glue mask contains the same spelling.
+#' @inheritParams server-objects
+#' @noRd
 glue_formal_target <- function(workspace, document, fragment, token, allow_fallback = FALSE) {
     call <- token$call
     if (!length(call) || !is.null(call$package)) return(NULL)
@@ -224,6 +232,8 @@ glue_formal_target <- function(workspace, document, fragment, token, allow_fallb
         writable = !is.null(key), formal = TRUE)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_reference_occurrences <- function(workspace, document, name = NULL, call_row = NULL) {
     facts <- glue_reference_facts(document, name, call_row)
     if (!length(facts)) return(list())
@@ -328,6 +338,8 @@ glue_reference_occurrences <- function(workspace, document, name = NULL, call_ro
     result
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_reference_site <- function(workspace, document, point) {
     parsed <- document$parse_data
     if (!length(parsed$glue_templates) || !identical(document$version, parsed$version) ||
@@ -367,6 +379,8 @@ glue_reference_site <- function(workspace, document, point) {
     if (!is.null(inner)) glue_occurrence(name, NULL, NULL, fragment, fragment$call_row)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_overlay_locations <- function(workspace, document, name, key, ordinary, include_declaration = TRUE,
     occurrences = glue_reference_occurrences(workspace, document, name)) {
     if (!length(occurrences)) return(ordinary)
@@ -390,6 +404,8 @@ glue_overlay_locations <- function(workspace, document, name, key, ordinary, inc
 
 # Match field uses to the same member declaration that ordinary $ navigation
 # found. This also reaches interpolations in a dependent source() file.
+#' @inheritParams server-objects
+#' @noRd
 glue_member_locations <- function(workspace, owner, name, uris, ordinary, include_declaration = TRUE) {
     key <- paste("glue", "field", owner$uri, owner$range$start$line, owner$range$start$character, sep = ":")
     additions <- list()
@@ -406,6 +422,8 @@ glue_member_locations <- function(workspace, owner, name, uris, ordinary, includ
     ordinary
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_site_locations <- function(workspace, document, site, include_declaration = TRUE) {
     site <- reference_source_glue_site(workspace, document, site)
     target <- site$target

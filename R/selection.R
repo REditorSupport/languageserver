@@ -1,5 +1,6 @@
 #' The response to a textDocument/selectionRange Request
 #'
+#' @inheritParams server-objects
 #' @noRd
 selection_range_reply <- function(id, uri, workspace, document, points) {
     result <- NULL
