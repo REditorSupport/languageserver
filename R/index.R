@@ -1,5 +1,5 @@
-# Rebuild summaries so functions documented across blank lines and comments
-# contribute their type hints to package and S3 lookups.
+# Rebuild older summaries that retained shallow parser tables and duplicate
+# member indexes inside their serialized S3 source views.
 index_cache_version <- 21L
 
 #' Recognize a package without recursively searching a workspace

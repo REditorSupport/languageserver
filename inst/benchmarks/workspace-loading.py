@@ -60,7 +60,8 @@ if args.cached:
             summary
         })
         dir.create(dirname(index$cache_file()), recursive = TRUE, showWarnings = FALSE)
-        saveRDS(list(version = 1L, root = index$root, summaries = summaries), index$cache_file())
+        saveRDS(list(version = languageserver:::index_cache_version,
+            root = index$root, summaries = summaries), index$cache_file())
     '''], env=env, check=True)
 program = ('options(languageserver.diagnostics=FALSE, '
            f'languageserver.index_persistent_cache={"TRUE" if args.cached else "FALSE"}); '

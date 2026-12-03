@@ -1,5 +1,10 @@
 # languageserver (development)
 
+- Speed up package workspace indexing by prioritizing source files over
+  background metadata jobs, sharing equivalent S3 lookups and storing smaller
+  disk summaries. The server renders documentation for closed-file functions
+  on first use. Existing workspace index caches rebuild once after updating.
+
 - Use incremental tree-sitter syntax trees for completion in open R documents
   and executable R Markdown and Quarto cells. Typing a qualified name such as
   `stats::med` can use the available package information immediately. Simple
