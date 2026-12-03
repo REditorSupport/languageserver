@@ -26,6 +26,8 @@ data_mask_site <- function(parsed, point) {
 }
 
 #' Preserve the complete range and name of a backtick or .env identifier
+#' @param document (`Document`) Source document or embedded glue expression containing the token.
+#' @param point Zero-based row and code-point column within that document.
 #' @noRd
 reference_token_at <- function(document, parse_data, point, mask_site = data_mask_site(parse_data, point)) {
     detected <- document$detect_token(point)
@@ -300,9 +302,14 @@ reference_key_at <- function(index, point, name) {
     if (row) index$definition_key[[row]]
 }
 
-# Ordinary globals share an index key. A sequence of source() calls can put
-# declarations from different files behind that key in the same environment.
-# Construct a timeline only for callers that actually import multiple owners.
+#' Find sourced files that can change the owner of a reference
+#'
+#' Ordinary globals share an index key. A sequence of source() calls can put
+#' declarations from different files behind that key in the same environment.
+#' @param index (`WorkspaceIndex`) Source dependencies and definition summaries for the workspace.
+#' @returns The source closure, newly encountered hint files and whether multiple files define
+#'   the name, or `NULL` when the caller needs no further inspection.
+#' @noRd
 reference_source_files <- function(index, uri, name, missing_hints, multiple) {
     if (!length(index$source_edges$get(uri, character()))) return(NULL)
     files <- index$source_closure(uri)
@@ -586,6 +593,11 @@ indexed_reference_locations <- function(index, uri, selected) {
     })
 }
 
+#' Find source locations for a reference or rename request
+#' @param workspace (`Workspace`) Workspace containing the reference index and candidate documents.
+#' @param document (`Document`) Document containing the selected occurrence.
+#' @param point Zero-based row and code-point column of the occurrence.
+#' @returns (`Response`) Reference locations, or an error response if a rename cannot proceed.
 #' @noRd
 references_reply <- function(id, uri, workspace, document, point,
     include_declaration = TRUE, for_rename = FALSE, new_name = NULL, glue_site = TRUE, formal_uris = NULL) {
@@ -984,6 +996,11 @@ reference_literal_needs_workspace <- function(document, point) {
     reference_member_literal_candidate(parsed$syntax_data, row) && row %in% member_navigation_syntax(parsed)$row
 }
 
+#' Find the documents needed to resolve a reference or rename request
+#' @param workspace (`Workspace`) Workspace containing the source graph and declarations.
+#' @param doc (`Document`) Document containing the selected occurrence.
+#' @param new_name Proposed spelling for a rename, or `NULL` when no new name was supplied.
+#' @noRd
 reference_request_documents <- function(workspace, doc, point, new_name = NULL) {
     embedded <- glue_reference_site(workspace, doc, point)
     if (!is.null(embedded)) {

@@ -5,11 +5,17 @@ definition_xpath <- paste(
     "forcond/SYMBOL[text() = '{token_quote}' and @line1 <= {row}]",
     sep = "|")
 
-#' Get the location of a specified function definition
+#' Find definition locations for the symbol at the cursor
 #'
 #' If the function is not found in a file but is found in a loaded package,
 #' returns a generated read-only document when supported by the client,
 #' otherwise writes the function definition to a temporary file.
+#' @param workspace Workspace for `uri`, or its list view for an embedded glue expression.
+#' @param document (`Document`) Source document containing the definition request position.
+#' @param text_document_content (`TextDocumentContent | NULL`) Store for generated package sources
+#'   when the client supports reading them as virtual documents.
+#' @returns A `Response` with the definition locations, or a list with `waiting_helpers`
+#'   giving the helper URIs whose index entries are pending.
 #' @noRd
 definition_reply <- function(id, uri, workspace, document, point,
     rootPath = get_root_path_for_uri(uri, workspace$root),
@@ -124,8 +130,15 @@ s4_definition_at <- function(uri, workspace, document, point) {
     if (length(targets) == 1L) targets[[1L]] else targets
 }
 
-# Reference, rename and call-hierarchy indexes track lexical symbols separately
-# from member declarations. Keep their existing identity resolution.
+#' Find a lexical symbol's definition for navigation, references, rename, and call hierarchy
+#' References, rename, and call hierarchy use this lookup to track lexical bindings separately
+#' from member declarations.
+#' @param document (`Document`) Source document containing the lexical symbol.
+#' @param context_uri URI used for package and project lookup when following a symbol into another file.
+#' @param text_document_content (`TextDocumentContent | NULL`) Store for generated package sources.
+#' @returns A `Response` with the lexical definition, or a list with `waiting_helpers` when
+#'   project helper lookup must wait for indexing.
+#' @noRd
 symbol_definition_reply <- function(id, uri, workspace, document, point,
     rootPath = get_root_path_for_uri(uri, workspace$root),
     context_uri = uri, text_document_content = NULL, project_helpers = FALSE, mask = data_mask_site(parse_data, point)) {

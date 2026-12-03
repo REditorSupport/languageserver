@@ -1,6 +1,7 @@
 signature_xpath <- "(* | descendant-or-self::expr | descendant-or-self::expr_or_assign_or_help)[(LEFT_ASSIGN | EQ_ASSIGN)/preceding-sibling::expr[count(*)=1]/SYMBOL[text() = '{token_quote}' and @line1 <= {row}]]/expr[FUNCTION or OP-LAMBDA]"
 
 #' Format local function arguments without reparsing the function body
+#' @param document (`Document`) Source document containing the function header indexed by `node`.
 #' @noRd
 local_function_signature <- function(document, node, symbol) {
     closing <- xml_find_first_(node, "OP-RIGHT-PAREN")
@@ -84,6 +85,10 @@ signature_no_active_parameter_support <- function(client_capabilities) {
 #' If the symbol at the current position is a function, return its arguments
 #' (as with [base::args()]).
 #'
+#' @param workspace Workspace for `uri`, or its list view for an embedded glue expression.
+#' @param document (`Document`) Source document containing the call at `point`.
+#' @param call Optional call information already obtained from `document$detect_call()`.
+#' @returns (`Response`) Signature help for the call, with no signatures when none are known.
 #' @noRd
 signature_reply <- function(id, uri, workspace, document, point, client_capabilities = NULL,
     call = NULL, embedded = FALSE) {

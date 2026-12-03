@@ -52,7 +52,8 @@ get_document_symbol_kind <- function(type) {
     }
 }
 
-#' Main util function to get document symbols
+#' Find source sections to include in the document outline
+#' @param document (`Document`) Source document whose sections or chunks form outline entries.
 #' @noRd
 get_document_symbols <- function(document, xdoc, outline = NULL) {
     if (document$is_rmarkdown) {
@@ -140,6 +141,10 @@ document_symbol_tree <- function(symbols, normalize_children = TRUE) {
 }
 
 #' Get all the symbols in the document
+#' @param workspace (`Workspace`) Workspace holding the document's parsed definitions.
+#' @param document (`Document`) Document whose symbols and source ranges are requested.
+#' @param capabilities Client capabilities for document symbols, or `NULL` for a flat outline.
+#' @returns (`Response | NULL`) A flat or hierarchical outline, or `NULL` while awaiting current parse data.
 #' @noRd
 document_symbol_reply <- function(id, uri, workspace, document, capabilities) {
     parse_data <- workspace$get_parse_data(uri)
@@ -307,6 +312,8 @@ document_symbol_reply <- function(id, uri, workspace, document, capabilities) {
 }
 
 #' Get all the symbols in the workspace matching a query
+#' @param workspaces List of workspaces to search for matching definitions.
+#' @returns (`Response`) Matching symbols and their source locations across the supplied workspaces.
 #' @noRd
 workspace_symbol_reply <- function(id, workspaces, query) {
     defns <- list()

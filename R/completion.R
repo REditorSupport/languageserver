@@ -1179,6 +1179,10 @@ token_completion <- function(uri, workspace, token, exclude = NULL, limit = Inf)
     completions
 }
 
+#' Find the token being completed, including a backtick-quoted name
+#' @param document (`Document`) Source document used for token and namespace lookup.
+#' @param point Cursor position as a zero-based row and code-point column.
+#' @noRd
 completion_token <- function(document, point) {
     result <- document$detect_token(point, forward = FALSE)
     line <- document$line0(point$row)
@@ -1264,6 +1268,7 @@ completion_global_outline <- function(parsed, previews = FALSE) {
 }
 
 #' Build only lexical completion facts from the current buffer
+#' @param document (`Document`) Document whose current version owns the cached outline.
 #' @noRd
 completion_outline <- function(document, label_details = FALSE) {
     cached <- document$completion_outline
@@ -1302,6 +1307,10 @@ completion_outline <- function(document, label_details = FALSE) {
 }
 
 #' Complete current lexical declarations and cached packages before full parsing
+#' @param workspace (`Workspace`) Workspace supplying the already loaded namespaces.
+#' @param document (`Document`) Current buffer used to find local declarations.
+#' @returns (`Response | NULL`) An incomplete completion list in a response, or `NULL`
+#'   when the request needs the full parse.
 #' @noRd
 basic_name_completion_reply <- function(id, workspace, document, point, capabilities) {
     if (!check_scope(document$uri, document, point)) return(NULL)
@@ -1399,6 +1408,10 @@ basic_name_completion_reply <- function(id, workspace, document, point, capabili
 }
 
 #' The response to a textDocument/completion request
+#' @param workspace Workspace for `uri`, or its list view for an embedded glue expression.
+#' @param document (`Document`) Source document or embedded expression being completed.
+#' @param point Cursor position in `document` as a zero-based row and code-point column.
+#' @returns (`Response`) Completion items and an indication of whether the list is incomplete.
 #' @noRd
 completion_reply <- function(id, uri, workspace, document, point, capabilities, embedded = FALSE) {
     context <- if (!embedded) glue_cursor_context(document, point, workspace)
@@ -1576,6 +1589,8 @@ completion_reply <- function(id, uri, workspace, document, point, capabilities, 
 }
 
 #' The response to a completionItem/resolve request
+#' @param workspace (`Workspace`) Workspace used to look up the selected item's source and documentation.
+#' @returns (`Response`) The completion item with the details available for this client.
 #' @noRd
 completion_item_resolve_reply <- function(id, workspace, params, capabilities) {
     resolved <- FALSE

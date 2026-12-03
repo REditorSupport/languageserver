@@ -59,6 +59,7 @@ get_section_and_block_folding_ranges <- function(document, xdoc, outline = NULL)
 #' Main util function to get folding range (sections and blocks).
 #' sections ranges are indicated by `section_mark_suffix`
 #' blocks ranges are codes between pairs like ("[" and "]"), ("(" and ")"), and ("{" and "}").
+#' @param document (`Document`) Document whose source lines determine the section and block boundaries.
 #' @noRd
 get_document_sections_and_blocks <- function(document, xdoc, outline = NULL) {
     if (document$is_rmarkdown) {
@@ -113,6 +114,9 @@ get_rmd_document_sections_and_blocks <- function(content, xdoc, outline = NULL) 
 }
 
 #' Get all the folding ranges in the document
+#' @param workspace (`Workspace`) Workspace holding the parse data for `uri`.
+#' @param document (`Document`) Document whose current text supplies the folding ranges.
+#' @returns (`Response | NULL`) The folding-range response, or `NULL` while awaiting current parse data.
 #' @noRd
 document_folding_range_reply <- function(id, uri, workspace, document) {
     parse_data <- workspace$get_parse_data(uri)

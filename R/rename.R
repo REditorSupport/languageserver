@@ -172,6 +172,11 @@ data_mask_capture_rows <- function(mask, name) {
     }), use.names = FALSE)
 }
 
+#' Check whether lexical rename can account for all uses in a document
+#' @param doc (`Document | NULL`) Candidate document, or `NULL` if it is unavailable.
+#' @returns (`Response | NULL`) An error response describing the conflicting or incomplete
+#'   lookup, or `NULL` when the document passes these checks.
+#' @noRd
 rename_lexical_document_error <- function(id, doc, uri, token, key, new_name = NULL) {
     if (!rename_document_complete(doc, uri, token, key)) return(rename_incomplete_error(id))
     syntax <- doc$parse_data$syntax_data
@@ -207,6 +212,12 @@ rename_lexical_document_error <- function(id, doc, uri, token, key, new_name = N
     NULL
 }
 
+#' Locate the source range that a rename request can replace
+#' @param workspace (`Workspace`) Workspace in which to check the selected binding.
+#' @param document (`Document`) Document containing the proposed rename target.
+#' @param point Zero-based row and code-point column of the target.
+#' @returns (`Response`) The range to rename, or an error response if the target cannot be renamed.
+#' @noRd
 prepare_rename_reply <- function(id, uri, workspace, document, point) {
     if (!check_r_region(document, point)) {
         return(ResponseErrorMessage$new(
@@ -321,6 +332,8 @@ rename_roxygen_names <- function(text, offset) {
 }
 
 #' Rename attached @param tags only for formal declarations selected by Rename
+#' @param document (`Document`) Document containing the formal declaration and its roxygen tags.
+#' @returns A list of text edits, possibly empty, or `NULL` if a grouped tag cannot represent the new name.
 #' @noRd
 rename_roxygen_edits <- function(document, formal, new_name) {
     parsed <- document$parse_data
@@ -403,6 +416,11 @@ rename_roxygen_edits <- function(document, formal, new_name) {
     edits
 }
 
+#' Build a workspace edit for a renamed symbol
+#' @param workspace (`Workspace`) Workspace containing the target and its references.
+#' @param document (`Document`) Document from which the rename was requested.
+#' @returns (`Response`) The workspace edit, an empty response when there are no edits,
+#'   or an error response if the rename cannot proceed.
 #' @noRd
 rename_reply <- function(id, uri, workspace, document, point, newName) {
     if (!is.character(newName) || length(newName) != 1L || is.na(newName) || !nzchar(newName)) {

@@ -714,6 +714,10 @@ member_bracket_cursor <- function(document, point, bounds = document_r_bounds(do
 
 member_key_formals <- c(slot = "name", prop = "name", prop_exists = "name", props = "names")
 
+#' Locate the member access being edited
+#' @param document (`Document`) Source document containing the access expression.
+#' @param point Cursor position as a zero-based row and code-point column.
+#' @noRd
 member_cursor <- function(document, point) {
     bounds <- document_r_bounds(document, point$row)
     if (is.null(bounds)) {
@@ -1767,6 +1771,10 @@ member_recover_scope <- function(document, point, cursor, data, budget = NULL) {
     member_recover(document, point, cursor, data, origin_uri)
 }
 
+#' Infer a member receiver at a source position
+#' @param document (`Document`) Document whose parse data and source text are used for inference.
+#' @param cursor Member access details, including the accessor and its position within the document.
+#' @noRd
 member_resolve_cursor <- function(uri, workspace, document, point, cursor, name = NULL, origins = FALSE, origin_name = name,
     audit = NULL, hint_wait = NULL, explicit_hints_only = origins) {
     if (!identical(document$version, document$parse_data$version) &&
@@ -1983,6 +1991,11 @@ member_completion_tip <- function(value) {
     list(summary = summary, certainty = "inferred", suffix = paste0(": ", summary))
 }
 
+#' Complete members of the receiver at the cursor
+#' @param document (`Document`) Source document used to infer the receiver and build edit ranges.
+#' @returns Completion items for this access, an empty list if no members match,
+#'   or `NULL` to let the ordinary completion providers handle the request.
+#' @noRd
 member_completion <- function(uri, workspace, document, point, snippet_support, limit,
     label_details_support = FALSE) {
     cursor <- member_cursor(document, point)
