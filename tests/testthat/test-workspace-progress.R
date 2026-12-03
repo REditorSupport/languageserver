@@ -37,8 +37,10 @@ progress_fixture <- function(supported = TRUE, mode = "full") {
     list(root = root, server = server, workspace = workspace, index = workspace$index)
 }
 
-progress_values <- function(server) {
-    messages <- Filter(function(message) identical(message$method, "$/progress"), server$messages)
+progress_values <- function(server, token = NULL) {
+    messages <- Filter(function(message) {
+        identical(message$method, "$/progress") && (is.null(token) || identical(message$params$token, token))
+    }, server$messages)
     lapply(messages, function(message) message$params$value)
 }
 
@@ -47,6 +49,110 @@ progress_accept <- function(server) {
     server$handle_response(list(id = request$id, result = NULL))
     invisible(request)
 }
+
+progress_jobs <- function(queued = 0L, running = 0L) {
+    list(work_counts = function() c(queued = queued, running = running))
+}
+
+test_that("short metadata bursts and clients without progress support stay quiet", {
+    server <- progress_fixture(FALSE)$server
+    server$resolve_task_manager <- progress_jobs(1L)
+    server$report_metadata_progress(now = 0)
+    server$report_metadata_progress(now = 2)
+    expect_length(server$messages, 0L)
+
+    server <- progress_fixture(mode = "auto")$server
+    server$resolve_task_manager <- progress_jobs(1L)
+    server$report_metadata_progress(now = 0)
+    server$resolve_task_manager <- progress_jobs()
+    server$report_metadata_progress(now = 0.5)
+    server$member_task_manager <- progress_jobs(running = 1L)
+    server$report_metadata_progress(now = 1)
+    server$report_metadata_progress(now = 1.5)
+    expect_length(server$messages, 0L)
+    server$report_metadata_progress(now = 2.1)
+    expect_length(server$messages, 1L)
+    expect_identical(server$messages[[1L]]$method, "window/workDoneProgress/create")
+    expect_length(progress_values(server), 0L)
+})
+
+test_that("metadata shows current job counts while workspace indexing finishes independently", {
+    fixture <- progress_fixture()
+    server <- fixture$server
+    source <- progress_accept(server)$params$token
+    server$resolve_task_manager <- progress_jobs(3L, 1L)
+    server$member_task_manager <- progress_jobs(running = 1L)
+    server$report_metadata_progress(now = 0)
+    server$report_metadata_progress(now = 1.1)
+    server$resolve_task_manager <- progress_jobs(1L, 1L)
+    server$report_metadata_progress(now = 1.4)
+    token <- progress_accept(server)$params$token
+    expect_false(identical(token, source))
+    server$report_metadata_progress(now = 1.7)
+    values <- progress_values(server, token)
+    expect_identical(values[[1L]]$kind, "begin")
+    expect_identical(values[[1L]]$title, "Preparing R package metadata")
+    expect_null(values[[1L]]$percentage)
+    expect_false(values[[1L]]$cancellable)
+    expect_identical(tail(values, 1L)[[1L]]$message,
+        "2 namespace jobs and 1 member job remaining (2 running)")
+
+    fixture$index$discovering <- FALSE
+    server$report_workspace_progress(now = 2)
+    expect_identical(tail(progress_values(server, source), 1L)[[1L]]$kind, "end")
+    server$report_metadata_progress(now = 2)
+    expect_identical(progress_values(server, token), values)
+    server$resolve_task_manager <- progress_jobs()
+    server$report_metadata_progress(now = 2.1)
+    expect_identical(progress_values(server, token), values)
+    server$report_metadata_progress(now = 2.3)
+    report <- tail(progress_values(server, token), 1L)[[1L]]
+    expect_identical(report$kind, "report")
+    expect_identical(report$message, "0 namespace jobs and 1 member job remaining (1 running)")
+    expect_null(report$percentage)
+    server$member_task_manager <- progress_jobs()
+    server$report_metadata_progress(now = 2.6)
+    end <- tail(progress_values(server, token), 1L)[[1L]]
+    expect_identical(end$kind, "end")
+    expect_identical(end$message, "Package metadata jobs finished")
+})
+
+test_that("metadata progress handles late and rejected acknowledgments and shutdown", {
+    server <- progress_fixture(mode = "auto")$server
+    server$member_task_manager <- progress_jobs(running = 1L)
+    server$report_metadata_progress(now = 0)
+    server$report_metadata_progress(now = 1.1)
+    first <- server$messages[[1L]]
+    server$member_task_manager <- progress_jobs()
+    server$report_metadata_progress(now = 1.4)
+    expect_length(progress_values(server), 0L)
+
+    server$member_task_manager <- progress_jobs(running = 1L)
+    server$report_metadata_progress(now = 2)
+    server$report_metadata_progress(now = 3.1)
+    second <- server$messages[[2L]]
+    expect_false(identical(first$params$token, second$params$token))
+    server$handle_response(list(id = first$id, result = NULL))
+    values <- progress_values(server, first$params$token)
+    expect_identical(vapply(values, `[[`, character(1L), "kind"), c("begin", "end"))
+    expect_length(progress_values(server, second$params$token), 0L)
+    server$handle_response(list(id = second$id, error = list(code = -32601L, message = "unsupported")))
+    previous <- length(server$messages)
+    server$report_metadata_progress(now = 4)
+    server$report_metadata_progress(now = 6)
+    expect_length(server$messages, previous)
+
+    server <- progress_fixture(mode = "auto")$server
+    server$resolve_task_manager <- progress_jobs(1L)
+    server$report_metadata_progress(now = 0)
+    server$report_metadata_progress(now = 1.1)
+    token <- progress_accept(server)$params$token
+    on_shutdown(server, 21L, list())
+    on_exit(server, list())
+    values <- progress_values(server, token)
+    expect_identical(vapply(values, `[[`, character(1L), "kind"), c("begin", "end"))
+    expect_identical(values[[2L]]$message, "Server stopped")
+})
 
 test_that("workspace progress is capability gated and starts after client acknowledgment", {
     unsupported <- progress_fixture(FALSE)

@@ -5,6 +5,10 @@
   disk summaries. The server renders documentation for closed-file functions
   on first use. Existing workspace index caches rebuild once after updating.
 
+- Show how many namespace and package-member jobs are still running or queued
+  in editors that support progress reporting, including after workspace files
+  have finished indexing.
+
 - Use incremental tree-sitter syntax trees for completion in open R documents
   and executable R Markdown and Quarto cells. Typing a qualified name such as
   `stats::med` can use the available package information immediately. Simple

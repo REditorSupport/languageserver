@@ -4,6 +4,8 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
     private = list(
         scheduler = NULL,
         entries = NULL,
+        # Refreshes waiting for their predecessor to finish before scheduling.
+        successors = NULL,
         aliases = NULL,
         cache = NULL,
         cache_ttl = NULL,
@@ -41,7 +43,6 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
             entry$scheduled <- FALSE
             entry$refresh_requested <- FALSE
             entry$predecessor <- predecessor
-            entry$successor <- NULL
             entry$delay <- task$delay
             entry
         },
@@ -55,9 +56,8 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
             invisible(NULL)
         },
         launch_successor = function(entry) {
-            successor <- entry$successor
+            successor <- private$successors$pop(entry$id, NULL)
             if (is.null(successor)) return(invisible(NULL))
-            entry$successor <- NULL
             successor$predecessor <- NULL
             if (private$stopping || !successor$subscribers$size()) return(invisible(NULL))
             aliases <- successor$subscribers$values()
@@ -83,8 +83,8 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
             }
             if (isTRUE(entry$scheduled)) private$scheduler$cancel(entry$id)
             predecessor <- entry$predecessor
-            if (!is.null(predecessor) && identical(predecessor$successor, entry)) {
-                predecessor$successor <- NULL
+            if (!is.null(predecessor) && identical(private$successors$get(predecessor$id, NULL), entry)) {
+                private$successors$remove(predecessor$id)
                 if (!predecessor$subscribers$size() && !isTRUE(predecessor$finished)) {
                     private$retire(predecessor)
                 }
@@ -170,6 +170,7 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
             max_cache_entries = 32L, cache_ttl = 60) {
             private$scheduler <- TaskManager$new(name, ...)
             private$entries <- collections::dict()
+            private$successors <- collections::dict()
             private$aliases <- collections::dict()
             private$cache <- ByteLruCache$new(max_cache_bytes, max_cache_entries)
             private$cache_ttl <- max(as.numeric(cache_ttl), 0)
@@ -202,10 +203,12 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
                 if (!is.null(entry$worker$execution_started_at) &&
                         (isTRUE(sharing$refresh) || isTRUE(entry$refresh_requested))) {
                     entry$refresh_requested <- TRUE
-                    if (is.null(entry$successor)) {
-                        entry$successor <- private$new_entry(key, task, predecessor = entry)
+                    successor <- private$successors$get(entry$id, NULL)
+                    if (is.null(successor)) {
+                        successor <- private$new_entry(key, task, predecessor = entry)
+                        private$successors$set(entry$id, successor)
                     }
-                    entry <- entry$successor
+                    entry <- successor
                 }
                 private$subscribe(id, task, entry)
                 if (task$delay < entry$worker$delay) {
@@ -249,7 +252,8 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
             entry <- alias$entry
             private$remove_alias(alias)
             if (!entry$subscribers$size() && !isTRUE(entry$finished)) {
-                if (is.null(entry$successor) || !entry$successor$subscribers$size()) {
+                successor <- private$successors$get(entry$id, NULL)
+                if (is.null(successor) || !successor$subscribers$size()) {
                     private$retire(entry)
                 }
             }
@@ -269,11 +273,17 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
             private$scheduler$wait_timeout(max_timeout)
         },
         has_work = function() private$scheduler$has_work(),
+        work_counts = function() {
+            counts <- private$scheduler$work_counts()
+            counts[["queued"]] <- counts[["queued"]] + private$successors$size()
+            counts
+        },
         stop = function() {
             if (private$stopping) return(invisible(NULL))
             private$stopping <- TRUE
             private$aliases$clear()
             private$entries$clear()
+            private$successors$clear()
             private$cache$clear()
             private$scheduler$stop()
             invisible(NULL)

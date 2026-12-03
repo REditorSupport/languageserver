@@ -8,6 +8,10 @@
 
 DEFAULT_WORKSPACE <- "_default_"
 
+metadata_work_counts <- function(manager) {
+    if (is.function(manager$work_counts)) manager$work_counts() else c(queued = 0L, running = 0L)
+}
+
 #' The language server
 #'
 #' Describe the language server and how it interacts with clients.
@@ -20,6 +24,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
         workspace_document_queue = NULL,
         workspace_document_keys = NULL,
         workspace_progress = NULL,
+        metadata_progress = NULL,
+        metadata_progress_poll = -Inf,
         diagnostics_workspaces = NULL,
         parse_retries = NULL,
         queue_workspace_document = function(workspace, uri) {
@@ -70,8 +76,37 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }
             invisible(NULL)
         },
-        send_workspace_progress = function(state, value) {
+        send_progress = function(state, value) {
             self$deliver(Notification$new("$/progress", list(token = state$token, value = value)))
+            invisible(NULL)
+        },
+        create_progress = function(state, prefix, title, on_error = NULL) {
+            state$token <- paste0(prefix, self$get_ticket())
+            state$active <- FALSE
+            self$deliver(self$request("window/workDoneProgress/create", list(token = state$token)),
+                callback = function(self, result, error = NULL) {
+                    if (!is.null(error)) {
+                        if (!is.null(on_error)) on_error()
+                        return(invisible(NULL))
+                    }
+                    state$active <- TRUE
+                    private$send_progress(state, list(kind = "begin", title = title,
+                            cancellable = FALSE, message = state$message))
+                    if (!is.null(state$end_message)) {
+                        private$send_progress(state, list(kind = "end", message = state$end_message))
+                    }
+                })
+            invisible(NULL)
+        },
+        finish_progress = function(state, message) {
+            state$end_message <- message
+            if (isTRUE(state$active)) private$send_progress(state, list(kind = "end", message = message))
+            invisible(NULL)
+        },
+        end_metadata_progress = function(message) {
+            state <- private$metadata_progress
+            private$metadata_progress <- NULL
+            if (!is.null(state$token)) private$finish_progress(state, message)
             invisible(NULL)
         },
         start_workspace_progress = function(workspace) {
@@ -81,29 +116,15 @@ LanguageServer <- R6::R6Class("LanguageServer",
             state <- new.env(parent = emptyenv())
             state$workspace <- workspace
             state$index <- workspace$index
-            state$token <- paste0("r-workspace-index-", self$get_ticket())
-            state$active <- FALSE
-            state$ended <- FALSE
+            state$message <- "Discovering R files"
             state$last_report <- -Inf
             state$last_value <- NULL
             state$percentage <- 0L
-            state$end_message <- NULL
             private$workspace_progress$set(workspace$root, state)
-            self$deliver(self$request("window/workDoneProgress/create", list(token = state$token)),
-                callback = function(self, result, error = NULL) {
-                    if (!is.null(error)) {
-                        state$ended <- TRUE
-                        if (identical(private$workspace_progress$get(workspace$root, NULL), state)) {
-                            private$workspace_progress$remove(workspace$root)
-                        }
-                        return(invisible(NULL))
-                    }
-                    state$active <- TRUE
-                    private$send_workspace_progress(state, list(kind = "begin",
-                            title = paste0("Indexing R workspace: ", basename(workspace$root)),
-                            cancellable = FALSE, message = "Discovering R files"))
-                    if (state$ended) {
-                        private$send_workspace_progress(state, list(kind = "end", message = state$end_message))
+            private$create_progress(state, "r-workspace-index-",
+                paste0("Indexing R workspace: ", basename(workspace$root)), on_error = function() {
+                    if (identical(private$workspace_progress$get(workspace$root, NULL), state)) {
+                        private$workspace_progress$remove(workspace$root)
                     }
                 })
             invisible(NULL)
@@ -332,6 +353,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             self$refresh_workspace_diagnostics()
             poll_backend_configuration(self)
             self$report_workspace_progress()
+            self$report_metadata_progress()
             for (workspace in self$workspaces$values()) {
                 if (!isTRUE(workspace$poll_namespace_file(throttle = TRUE))) next
                 for (doc in workspace$documents$values()) {
@@ -735,11 +757,13 @@ LanguageServer <- R6::R6Class("LanguageServer",
         end_workspace_progress = function(workspace, message = "Indexing complete") {
             if (is.null(private$workspace_progress)) return(invisible(NULL))
             state <- private$workspace_progress$get(workspace$root, NULL)
-            if (is.null(state) || state$ended || !identical(state$workspace, workspace)) return(invisible(NULL))
+            if (is.null(state) || !identical(state$workspace, workspace)) return(invisible(NULL))
             private$workspace_progress$remove(workspace$root)
-            state$ended <- TRUE
-            state$end_message <- message
-            if (state$active) private$send_workspace_progress(state, list(kind = "end", message = message))
+            private$finish_progress(state, message)
+        },
+        end_all_progress = function() {
+            for (workspace in self$workspaces$values()) self$end_workspace_progress(workspace, "Server stopped")
+            private$end_metadata_progress("Server stopped")
             invisible(NULL)
         },
         refresh_workspace_diagnostics = function(now = proc.time()[[3L]]) {
@@ -772,7 +796,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
         report_workspace_progress = function(now = proc.time()[[3L]], interval = 0.25) {
             if (is.null(private$workspace_progress)) return(invisible(NULL))
             for (state in private$workspace_progress$values()) {
-                if (!state$active || state$ended || now - state$last_report < interval) next
+                if (!state$active || now - state$last_report < interval) next
                 workspace <- state$workspace
                 if (!identical(workspace$index, state$index)) {
                     self$end_workspace_progress(workspace, "Indexing restarted")
@@ -805,9 +829,41 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     value$message <- sprintf("Indexed %d of %d R files", status$completed, status$total)
                 }
                 if (!identical(value, state$last_value)) {
-                    private$send_workspace_progress(state, value)
+                    private$send_progress(state, value)
                     state$last_value <- value
                 }
+            }
+            invisible(NULL)
+        },
+        report_metadata_progress = function(now = proc.time()[[3L]], interval = 0.25, delay = 1) {
+            if (!isTRUE(self$ClientCapabilities$window$workDoneProgress) ||
+                    now - private$metadata_progress_poll < interval) return(invisible(NULL))
+            private$metadata_progress_poll <- now
+            namespaces <- metadata_work_counts(self$resolve_task_manager)
+            members <- metadata_work_counts(self$member_task_manager)
+            state <- private$metadata_progress
+            if (sum(namespaces, members) == 0L) {
+                if (!is.null(state)) private$end_metadata_progress("Package metadata jobs finished")
+                return(invisible(NULL))
+            }
+            if (is.null(state)) {
+                state <- new.env(parent = emptyenv())
+                state$started <- now
+                private$metadata_progress <- state
+            }
+            # Avoid flashing progress for short edits. Jobs are shared across
+            # workspace folders and new jobs can arrive while files are parsed.
+            if (now - state$started < delay) return(invisible(NULL))
+            counts <- c(sum(namespaces), sum(members), namespaces[["running"]] + members[["running"]])
+            if (identical(state$counts, counts)) return(invisible(NULL))
+            state$counts <- counts
+            state$message <- sprintf("%d %s and %d %s remaining (%d running)",
+                counts[[1L]], ngettext(counts[[1L]], "namespace job", "namespace jobs"),
+                counts[[2L]], ngettext(counts[[2L]], "member job", "member jobs"), counts[[3L]])
+            if (is.null(state$token)) {
+                private$create_progress(state, "r-package-metadata-", "Preparing R package metadata")
+            } else if (state$active) {
+                private$send_progress(state, list(kind = "report", cancellable = FALSE, message = state$message))
             }
             invisible(NULL)
         },
