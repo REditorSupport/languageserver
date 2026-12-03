@@ -202,6 +202,41 @@ test_that("Attachment order and namespace requests keep distinct resolution jobs
     expect_identical(third$requested_packages$namespace_packages, "processx")
 })
 
+test_that("S3-only workers share implicit startup namespaces with exact subscriber requests", {
+    fixture <- package_reuse_fixture(members = TRUE, s3 = TRUE)
+    received <- new.env(parent = emptyenv())
+    apply_result <- resolve_callback
+    testthat::local_mocked_bindings(resolve_callback = function(self, uri, version, packages) {
+        if (length(packages$s3)) received[[uri]] <- packages$requested
+        apply_result(self, uri, version, packages)
+    }, .package = "languageserver")
+    first <- package_reuse_document(fixture, "first", "callr", c("utils", "ps", "stats", "processx"))
+    second <- package_reuse_document(fixture, "second", "callr", c("base", "ps", "processx"))
+    reverse <- package_reuse_document(fixture, "reverse", "callr", c("processx", "utils", "ps"))
+    package_reuse_start(fixture)
+    jobs <- lapply(fixture$state$processes, function(proc) proc$args)
+    members <- vapply(jobs, `[[`, FALSE, "prepare")
+    expect_equal(sum(members), 3L)
+    expect_equal(sum(!members), 2L)
+    s3_names <- lapply(jobs[!members], `[[`, "namespace_packages")
+    expect_true(any(vapply(s3_names, identical, FALSE, c("ps", "processx"))))
+    expect_true(any(vapply(s3_names, identical, FALSE, c("processx", "ps"))))
+    for (doc in list(first, second, reverse)) {
+        expect_true(any(vapply(jobs[members], function(job) {
+            identical(job$namespace_packages, doc$requested_packages$namespace_packages)
+        }, FALSE)))
+    }
+    package_reuse_finish(fixture)
+    for (doc in list(first, second, reverse)) expect_identical(received[[doc$uri]], doc$requested_packages)
+
+    # The cached S3 result also carries the new subscriber's exact request.
+    cached <- package_reuse_document(fixture, "cached", "callr", c("stats", "ps", "processx", "methods"))
+    expect_identical(received[[cached$uri]], cached$requested_packages)
+    package_reuse_start(fixture)
+    expect_length(fixture$state$processes, 6L)
+    expect_true(fixture$state$processes[[6L]]$args$prepare)
+})
+
 test_that("Closing one subscriber preserves shared work and closing the last cancels it", {
     for (running in c(FALSE, TRUE)) {
         fixture <- package_reuse_fixture(members = TRUE, s3 = TRUE)

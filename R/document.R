@@ -1579,8 +1579,19 @@ resolve_task <- function(self, uri, document, packages, delay = 0, namespace_pac
             s3_wake_hint_dependents(self, self$get_workspace(uri), uri, forget = TRUE)
         }
     }
+    # S3 loads every startup namespace first, regardless of the attached
+    # search path. Explicit startup qualifiers cannot change its registry
+    # context. Member workers model the requested names themselves and keep
+    # their original request; preserve all attachment and other namespace order.
+    resolve_namespaces <- namespace_packages
+    if (shared_resolve && isTRUE(installations$complete) && prepare_s3 && (split_members || !prepare_members)) {
+        resolve_namespaces <- setdiff(namespace_packages, startup_packages)
+    }
     callback <- function(result) {
         on.exit(settle_combined(), add = TRUE)
+        if (!identical(resolve_namespaces, namespace_packages) && is.list(result) && is.list(result$requested)) {
+            result$requested$namespace_packages <- normalize_package_request(unique(namespace_packages))
+        }
         resolve_callback(self, uri, version, result)
     }
     error <- function(e) {
@@ -1592,12 +1603,12 @@ resolve_task <- function(self, uri, document, packages, delay = 0, namespace_pac
             list(schema = 1L, package = package, generation = "", functions = list(), objects = list(), methods = list(), dependencies = character(), error = conditionMessage(e)))
     }
     sharing <- if (shared_resolve) package_task_sharing(self, uri, document,
-        package_resolution_request(packages, namespace_packages, prepare_members && !split_members, prepare_s3,
+        package_resolution_request(packages, resolve_namespaces, prepare_members && !split_members, prepare_s3,
             installations = installations, member_packages = if (!split_members) member_packages),
         callback, error, refresh = isTRUE(document$member_refresh))
     task <- create_task(
         target = package_call(member_resolve_packages),
-        args = list(pkgs = packages, lib_paths = .libPaths(), namespace_packages = namespace_packages,
+        args = list(pkgs = packages, lib_paths = .libPaths(), namespace_packages = resolve_namespaces,
             prepare = prepare_members && !split_members,
             prepare_s3 = prepare_s3, cache_dir = package_metadata_cache_root(),
             member_packages = if (!split_members) member_packages),
