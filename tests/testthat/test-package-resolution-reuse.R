@@ -202,6 +202,60 @@ test_that("Attachment order and namespace requests keep distinct resolution jobs
     expect_identical(third$requested_packages$namespace_packages, "processx")
 })
 
+test_that("Completed jobs serve redundant attached qualifiers with each document's exact request", {
+    fixture <- package_reuse_fixture(members = TRUE, s3 = TRUE)
+    received <- new.env(parent = emptyenv())
+    apply_result <- resolve_callback
+    testthat::local_mocked_bindings(resolve_callback = function(self, uri, version, packages) {
+        kind <- if (length(packages$s3)) "s3" else "members"
+        received[[paste(uri, kind)]] <- packages$requested
+        apply_result(self, uri, version, packages)
+    }, .package = "languageserver")
+
+    # Exercise both directions, starting a fresh context by reversing library order.
+    for (i in 1:2) {
+        packages <- if (i == 1L) c("callr", "ps", "stats") else c("ps", "callr", "stats")
+        namespaces <- list(c("R6", "processx"), c("callr", "R6", "ps", "processx"))
+        package_reuse_document(fixture, paste0("first", i), packages, namespaces[[i]])
+        package_reuse_start(fixture)
+        expect_length(fixture$state$processes, 2L * i)
+        package_reuse_finish(fixture, tail(fixture$state$processes, 2L))
+        cached <- package_reuse_document(fixture, paste0("cached", i), packages, namespaces[[3L - i]])
+        for (kind in c("s3", "members")) {
+            expect_identical(received[[paste(cached$uri, kind)]], cached$requested_packages)
+        }
+        package_reuse_start(fixture)
+        expect_length(fixture$state$processes, 2L * i)
+    }
+
+    # Explicitly qualifying an attached startup package needs its full member model.
+    package_reuse_document(fixture, "qualified-startup", packages, c("R6", "processx", "stats"))
+    package_reuse_start(fixture)
+    expect_length(fixture$state$processes, 5L)
+    expect_true(fixture$state$processes[[5L]]$args$prepare)
+})
+
+test_that("Unproven and failed attachments preserve qualified worker inputs", {
+    fixture <- package_reuse_fixture(members = TRUE, s3 = TRUE)
+    plain <- package_reuse_document(fixture, "plain")
+    qualified <- package_reuse_document(fixture, "qualified", namespace_packages = "callr")
+    package_reuse_start(fixture)
+    expect_length(fixture$state$processes, 4L)
+    for (prepare in c(FALSE, TRUE)) {
+        jobs <- Filter(function(p) identical(p$args$prepare, prepare), fixture$state$processes)
+        expect_identical(lapply(jobs, function(p) p$args$namespace_packages),
+            list(plain$requested_packages$namespace_packages, qualified$requested_packages$namespace_packages))
+    }
+    # library() can fail in an attachment hook even when asNamespace() succeeds.
+    package_reuse_finish(fixture, transform = function(result, process) {
+        result$packages <- setdiff(result$packages, "callr")
+        result
+    })
+    package_reuse_document(fixture, "retry", namespace_packages = "callr")
+    package_reuse_start(fixture)
+    expect_length(fixture$state$processes, 6L)
+})
+
 test_that("S3-only workers share implicit startup namespaces with exact subscriber requests", {
     fixture <- package_reuse_fixture(members = TRUE, s3 = TRUE)
     received <- new.env(parent = emptyenv())

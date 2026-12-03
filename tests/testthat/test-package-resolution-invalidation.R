@@ -151,6 +151,40 @@ invalidation_pending <- function(fixture) {
     Filter(function(process) !process$ready && process$killed == 0L, fixture$state$processes)
 }
 
+test_that("Worker-only namespace dependencies can serve the document but prevent caching", {
+    fixture <- invalidation_fixture(members = TRUE, s3 = TRUE)
+    first <- invalidation_document(fixture, "first")
+    invalidation_start(fixture)
+    invalidation_finish(fixture, transform = function(result, process) {
+        catalogs <- if (process$args$prepare) "members" else "s3"
+        result[[catalogs]]$callr$identity$context$packages <- list(list(package = "S7"))
+        result
+    })
+    expect_identical(first$loaded_packages, c(startup_packages, "R6", "callr"))
+    expect_true(fixture$workspace$member_metadata$has("callr"))
+    expect_true(fixture$workspace$s3_metadata$has("callr"))
+
+    second <- invalidation_document(fixture, "second")
+    expect_true(fixture$server$resolve_task_manager$has(second$uri))
+    expect_true(fixture$server$member_task_manager$has(second$uri))
+})
+
+test_that("Completed S4 and S7 models only reuse tracked class dependencies", {
+    process <- list(installation = "current", args = list(pkgs = "callr", namespace_packages = character(),
+            prepare = TRUE, prepare_s3 = FALSE))
+    result <- invalidation_result(process)
+    request <- list(packages = "callr", namespace_packages = character(), prepare = TRUE,
+        installations = list(complete = TRUE, packages = result$packages))
+    result$members$callr$identity$context$packages <- list(list(package = "R6"))
+    for (field in c("s4_dependencies", "s7_dependencies")) {
+        result$members$callr[[field]] <- list(R6 = list())
+        expect_true(package_resolution_cacheable(result, request), info = field)
+        result$members$callr[[field]] <- list(untracked = list())
+        expect_false(package_resolution_cacheable(result, request), info = field)
+        result$members$callr[[field]] <- NULL
+    }
+})
+
 test_that("Queued and running installation changes recover attachment resolution", {
     for (stage in c("queued", "running")) {
         fixture <- invalidation_fixture()

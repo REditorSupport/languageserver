@@ -8,6 +8,11 @@
 - Show the number of remaining R package metadata jobs in the editor, including
   after workspace files have finished indexing.
 
+- Reuse recently completed package metadata for up to ten minutes when opening
+  R files with the same imports. Compact cache entries keep more import
+  combinations in memory. Qualifying a package that was successfully attached,
+  such as calling `R6::R6Class()` after `library(R6)`, can reuse its result.
+
 - Use incremental tree-sitter syntax trees for completion in open R documents
   and executable R Markdown and Quarto cells. Typing a qualified name such as
   `stats::med` can use the available package information immediately. Simple

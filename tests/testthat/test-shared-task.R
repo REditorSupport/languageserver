@@ -307,6 +307,36 @@ test_that("failed and uncacheable results require a fresh worker", {
     }
 })
 
+test_that("a forced refresh invalidates older workers with the same completed cache key", {
+    testthat::local_mocked_bindings(detectCores = function(...) 2L, .package = "parallel")
+    manager <- SharedTaskManager$new("equivalent requests", max_running_tasks = 2L, cpu_load = 1)
+    withr::defer(manager$stop())
+    delivered <- NULL
+    old <- shared_task_fixture(key = "qualified", callback = function(value) delivered <<- value)
+    old$task$sharing$cache_key <- "attached"
+    old$task$sharing$cached <- function(value) paste(value, "for qualified")
+    manager$add_task("first", old$task)
+    manager$run_tasks()
+
+    fresh <- shared_task_fixture(key = "attached", refresh = TRUE)
+    fresh$state$value <- "refreshed"
+    manager$add_task("saved", fresh$task)
+    manager$run_tasks()
+    expect_identical(fresh$state$starts, 1L)
+    fresh$state$ready <- TRUE
+    manager$check_tasks()
+    old$state$ready <- TRUE
+    manager$check_tasks()
+    expect_identical(delivered, "refreshed for qualified")
+
+    observed <- NULL
+    later <- shared_task_fixture(key = "qualified", callback = function(value) observed <<- value)
+    later$task$sharing$cache_key <- "attached"
+    manager$add_task("next", later$task)
+    expect_identical(observed, "refreshed")
+    expect_false(manager$has_work())
+})
+
 test_that("cache age and byte budgets bound reuse", {
     for (expired in c(FALSE, TRUE)) {
         manager <- if (expired) shared_task_manager() else shared_task_manager(max_cache_bytes = 1)
@@ -327,6 +357,44 @@ test_that("cache age and byte budgets bound reuse", {
         expect_equal(later$state$starts, 1L)
         manager$stop()
     }
+})
+
+test_that("serialized results retain overlapping requests within the byte and age budgets", {
+    value <- as.list(seq_len(1024L))
+    stored <- list(value = serialize(value, NULL, xdr = FALSE), time = 0)
+    budget <- 2 * as.numeric(object.size(stored))
+    expect_gt(as.numeric(object.size(value)), budget)
+    manager <- shared_task_manager(max_cache_bytes = budget, cache_ttl = 600, serialize_cache = TRUE)
+    prepare <- function(key, value) {
+        item <- shared_task_fixture(key = key)
+        item$state$value <- value
+        manager$add_task(key, item$task)
+        manager$run_tasks()
+        item$state$ready <- TRUE
+        manager$check_tasks()
+    }
+    prepare("first", value)
+    prepare("second", rev(value))
+    cache <- manager$.__enclos_env__$private$cache
+    expect_setequal(cache$keys(), c("first", "second"))
+    expect_lte(cache$bytes(), budget)
+
+    record <- cache$get("first")
+    record$time <- record$time - 61
+    cache$set("first", record)
+    received <- NULL
+    later <- shared_task_fixture(key = "first", callback = function(result) received <<- result)
+    manager$add_task("another document", later$task)
+    expect_identical(received, value)
+    expect_false(manager$has_work())
+
+    prepare("third", value)
+    expect_setequal(cache$keys(), c("first", "third"))
+    expect_lte(cache$bytes(), budget)
+    record$time <- record$time - 600
+    cache$set("first", record)
+    manager$add_task("after expiry", later$task)
+    expect_identical(manager$work_counts(), c(queued = 1L, running = 0L))
 })
 
 test_that("shared promotion and ordinary compatibility use the existing scheduler", {

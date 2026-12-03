@@ -246,11 +246,12 @@ LanguageServer <- R6::R6Class("LanguageServer",
 
             # Share equivalent package requests; each cache miss still runs in
             # an isolated process so package hooks cannot leak between jobs.
-            self$resolve_task_manager <- SharedTaskManager$new("resolve")
+            self$resolve_task_manager <- SharedTaskManager$new("resolve", cache_ttl = 600, serialize_cache = TRUE)
             # Member models can be much slower than namespace/S3 metadata.
             # Keep their workers out of the latency-sensitive resolve queue.
             self$member_task_manager <- SharedTaskManager$new("members",
-                process_recent_first = TRUE, cpu_load = 0.25, max_running_tasks = 3)
+                process_recent_first = TRUE, cpu_load = 0.25, max_running_tasks = 3,
+                cache_ttl = 600, serialize_cache = TRUE)
 
             self$formatting_task_manager <- TaskManager$new(
                 "formatting", use_session = TRUE,
