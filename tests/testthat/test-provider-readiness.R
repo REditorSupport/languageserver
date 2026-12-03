@@ -966,3 +966,22 @@ test_that("failed parse workers settle queued requests and allow a later parse",
     text_document_signature_help(server, 5L, readiness_params(fixture, 0L, 19L))
     expect_match(tail(server$replies, 1L)[[1L]]$result$signatures[[1L]]$label, "findInterval", fixed = TRUE)
 })
+
+test_that("disabled mixed annotations neither prepare nor wait for partial alternatives", {
+    old <- lsp_settings$get("roxygen_advisory_type_hints")
+    withr::defer(lsp_settings$set("roxygen_advisory_type_hints", old))
+    code <- c("#' @param x (`leftpkg::Left`) or [`rightpkg::Right`] Input.",
+        "wrap <- function(x) x", "wrap(opaque())$field", "keep <- ordinary::value")
+    f <- readiness_fixture(code)
+    data <- f$document$parse_data
+    f$server$member_task_manager <- readiness_task_manager()
+    f$server$member_task_manager$add_task(f$uri, list())
+    point <- list(row = 2L, col = nchar("wrap(opaque())$"))
+    for (enabled in c(FALSE, TRUE, FALSE)) {
+        lsp_settings$set("roxygen_advisory_type_hints", enabled)
+        f$document$requested_packages <- member_package_request(data)
+        expect_setequal(f$document$requested_packages$namespace_packages,
+            c("ordinary", if (enabled) c("leftpkg", "rightpkg")))
+        expect_identical(member_metadata_waiting(f$server, f$uri, f$document, point), enabled)
+    }
+})

@@ -81,7 +81,7 @@ workspace_did_change_configuration <- function(self, params) {
     settings <- params$settings
 
     # flatten vscode r-lsp settings
-    vscode_settings <- settings$r$lsp
+    vscode_settings <- settings[["r"]][["lsp"]]
     settings <- if (is.null(vscode_settings)) settings else vscode_settings
 
     logger$info("settings ", settings)
@@ -95,7 +95,7 @@ workspace_did_change_configuration <- function(self, params) {
     previous_backends <- backend_settings_identity()
     previous_s3 <- isTRUE(lsp_settings$get("s3_dispatch"))
     previous_members <- isTRUE(lsp_settings$get("member_completion"))
-    previous_hints <- roxygen_type_hints_enabled()
+    previous_hints <- roxygen_hint_mode()
     previous_highlighting <- glue_highlight_config()
     lsp_settings$update_from_workspace(settings)
     if (!identical(previous_highlighting, glue_highlight_config()) &&
@@ -112,14 +112,22 @@ workspace_did_change_configuration <- function(self, params) {
 
     providers_changed <- previous_s3 != isTRUE(lsp_settings$get("s3_dispatch")) ||
         previous_members != isTRUE(lsp_settings$get("member_completion"))
-    hints_changed <- previous_hints != roxygen_type_hints_enabled()
+    current_hints <- roxygen_hint_mode()
+    hints_changed <- previous_hints != current_hints
+    advisory_changed <- hints_changed && previous_hints != "off" && current_hints != "off"
     if ((providers_changed || hints_changed) && !is.null(self$resolve_task_manager)) {
         for (workspace in self$workspaces$values()) {
-            if (previous_s3 && !isTRUE(lsp_settings$get("s3_dispatch")) && !is.null(workspace$s3_hint_workers)) {
-                for (owner in workspace$s3_hint_workers$keys()) s3_wake_hint_dependents(self, workspace, owner, forget = TRUE)
+            if (!is.null(workspace$s3_hint_workers)) {
+                disabled <- !roxygen_type_hints_enabled() ||
+                    (!isTRUE(lsp_settings$get("s3_dispatch")) && !isTRUE(lsp_settings$get("member_completion")))
+                for (owner in workspace$s3_hint_workers$keys()) {
+                    s3_wake_hint_dependents(self, workspace, owner, forget = disabled, recheck = TRUE)
+                }
             }
             for (document in workspace$documents$values()) {
-                if (!providers_changed && !isTRUE(document$parse_data$member_data$has_type_hints)) next
+                data <- document$parse_data$member_data
+                if (!providers_changed && !isTRUE(data$has_type_hints)) next
+                if (!providers_changed && advisory_changed && is.null(data$s3_hint_packages)) next
                 # Remember changed preparation modes while an in-flight or
                 # failed parse prevents immediate resolution replacement.
                 document$member_refresh <- TRUE
