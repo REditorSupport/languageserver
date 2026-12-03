@@ -108,6 +108,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 })
             invisible(NULL)
         },
+        #' @param source (`Workspace`) Workspace currently holding the document.
+        #' @param target (`Workspace`) Workspace that will take over the document.
         transfer_document = function(source, target, uri) {
             doc <- source$documents$get(uri)
             parsed <- doc$parse_data
@@ -367,10 +369,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 self$workspace_cache$clear()
             }
         },
+        #' @returns (`Workspace`) The closest enclosing workspace, or the default workspace.
         get_workspace = function(uri) {
-            # Find the best matching workspace for a given URI.
-            # If no match is found, or if URI is empty, return the default workspace.
-
             # Determine the default workspace to use as a fallback
             default_key <- if (length(self$rootUri) == 0) DEFAULT_WORKSPACE else self$rootUri
             fallback <- self$workspaces$get(default_key, self$workspaces$get(DEFAULT_WORKSPACE))
@@ -405,6 +405,9 @@ LanguageServer <- R6::R6Class("LanguageServer",
             self$workspace_cache$set(uri, best_match)
             best_match
         },
+        #' @param workspace (`Workspace`) Workspace that owns the document.
+        #' @returns (`Document | NULL`) The cached or newly loaded document, or `NULL`
+        #'   if the file could not be loaded.
         load_index_document = function(workspace, uri, reload = FALSE) {
             existing <- workspace$documents$get(uri, NULL)
             if (!is.null(existing) && (!reload || isTRUE(existing$is_open))) return(invisible(existing))
@@ -804,6 +807,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }
             invisible(NULL)
         },
+        #' @param document (`Document`) The document to parse or diagnose.
         text_sync = function(uri, document, run_diagnostics = FALSE, parse = FALSE,
             delay = 0, parse_delay = delay,
             diagnostics_delay = delay) {
