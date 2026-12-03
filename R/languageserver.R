@@ -314,15 +314,19 @@ LanguageServer <- R6::R6Class("LanguageServer",
             if (!is.null(self$index_task_manager)) self$index_task_manager$run_tasks()
             self$diagnostics_task_manager$run_tasks()
             if (inherits(self$resolve_task_manager, "SharedTaskManager") &&
-                    (indexing || (!is.null(self$member_task_manager) && self$member_task_manager$has_work()))) {
+                    (indexing || (is.function(self$member_task_manager$has_work) && self$member_task_manager$has_work()))) {
                 # Reserve capacity for foreground queries when closed sources
                 # produce a burst of isolated namespace and member workers.
                 self$resolve_task_manager$run_tasks(background_limit = if (indexing) 2L else 4L)
-            } else self$resolve_task_manager$run_tasks()
+            } else {
+                self$resolve_task_manager$run_tasks()
+            }
             if (!is.null(self$member_task_manager)) {
                 if (indexing && inherits(self$member_task_manager, "SharedTaskManager")) {
                     self$member_task_manager$run_tasks(background_limit = 1L)
-                } else self$member_task_manager$run_tasks()
+                } else {
+                    self$member_task_manager$run_tasks()
+                }
             }
             self$formatting_task_manager$run_tasks()
             self$refresh_workspace_diagnostics()

@@ -477,7 +477,9 @@ TaskManager <- R6::R6Class("TaskManager",
                 # waiting on metadata use any free slot in the normal pool.
                 promoted <- if (private$promoted_tasks$size()) {
                     length(intersect(pending_ids, private$promoted_tasks$keys()))
-                } else 0L
+                } else {
+                    0L
+                }
                 n <- min(n, max(background_limit - running, promoted))
                 if (n <= 0L) return(invisible(NULL))
             }
