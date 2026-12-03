@@ -100,6 +100,7 @@ member_package_context <- function(index, package) {
 }
 
 member_subset_method <- function(value, operator, index, bindings, budget, depth, trail) {
+    if (isTRUE(value$advisory_type)) return(member_value(reason = "unresolved_subset_dispatch"))
     owner <- member_package_context(index, value$member_package)
     if (is.null(owner)) return(NULL)
     if (identical(value$reason, "ambiguous_class")) return(member_value(reason = "unresolved_subset_dispatch"))
@@ -240,6 +241,20 @@ member_join <- function(a, b) {
                 (isTRUE(a$named_elements) && isTRUE(b$named_elements))) "list" else "environment"
     }
     if (isTRUE(a$s7) && isTRUE(b$s7)) value$s7 <- TRUE
+    if (isTRUE(a$advisory_type) || isTRUE(b$advisory_type)) value$advisory_type <- TRUE
+    if (length(a$slot_hints) && length(b$slot_hints)) {
+        for (key in intersect(names(a$slot_hints), names(b$slot_hints))) {
+            if (!identical(a$slot_hints[[key]], b$slot_hints[[key]])) next
+            left <- a$slots[[key]]
+            right <- b$slots[[key]]
+            # A concrete value or a deferred default on either branch can
+            # contradict the documented type on the other branch.
+            if (identical(left, right) || (is.null(left$binding_expr) && is.null(right$binding_expr) &&
+                        member_needs_call_hint(left) && member_needs_call_hint(right))) {
+                value$slot_hints[[key]] <- a$slot_hints[[key]]
+            }
+        }
+    }
     if (identical(a$r6_class, b$r6_class)) value$r6_class <- a$r6_class
     if (identical(a$r6_role, b$r6_role)) value$r6_role <- a$r6_role
     if (!is.null(a$r6_class_locked) && !is.null(b$r6_class_locked)) {
@@ -287,6 +302,7 @@ member_join_return_evidence <- function(a, b) {
 }
 
 member_hint_dispatch_classes <- function(value, index) {
+    if (isTRUE(value$advisory_type)) return(character())
     if (identical(value$r6_role, "generator")) return("R6ClassGenerator")
     if (identical(value$r6_role, "instance")) {
         if (is.null(value$r6_class)) return(character())
@@ -643,7 +659,7 @@ member_ambiguous_names <- function(value, sets, labels, index, bindings, accesso
             fields <- lapply(candidates, function(candidate) {
                 if (identical(accessor, "@")) return(member_slot(candidate, name, index, bindings, budget))
                 if (identical(accessor, "[[")) return(member_lookup(candidate$fields, name))
-                member_access(candidate, name, index, bindings)
+                member_access(candidate, name, index, bindings, budget)
             })
             return(isTRUE(budget$exhausted) || !all(vapply(fields, member_r6_value_equiv, logical(1L), fields[[1L]])))
         }
@@ -702,7 +718,7 @@ member_shape_key <- function(value, depth = 0L) {
         known = value$known_literal, function_key = value$function_key,
         fields = lapply(value$fields, member_shape_key, depth + 1L),
         slots = lapply(value$slots, member_shape_key, depth + 1L),
-        slot_types = value$slot_types, s4_class = value$s4_class,
+        slot_types = value$slot_types, slot_hints = value$slot_hints, s4_class = value$s4_class,
         s4_generator = value$s4_generator, s4_contains = value$s4_contains,
         s7 = value$s7, s7_descriptor = value$s7_descriptor,
         s7_storage = if (!is.null(value$s7_storage)) member_shape_key(value$s7_storage, depth + 1L),
@@ -733,8 +749,9 @@ member_cacheable <- function(value, depth = 0L) {
     if (is.null(value)) {
         return(TRUE)
     }
-    if (depth > 4L || !is.null(value$origin) || isTRUE(value$open) || length(value$possible_returns) || !is.null(value$function_expr) || !is.null(value$closure) ||
-            !is.null(value$binding_cache) || !is.null(value$binding_expr) || !is.null(value$hint_types) || !is.null(value$return_evidence)) {
+    if (depth > 4L || !is.null(value$origin) || isTRUE(value$open) || isTRUE(value$advisory_type) || length(value$possible_returns) || !is.null(value$function_expr) || !is.null(value$closure) ||
+            !is.null(value$binding_cache) || !is.null(value$binding_expr) || !is.null(value$hint_types) || !is.null(value$return_evidence) ||
+            !is.null(value$slot_hints)) {
         return(FALSE)
     }
     if (value$known_literal && length(value$literal) > 8L) {
@@ -793,7 +810,8 @@ member_slot <- function(value, name, index, bindings, budget = NULL) {
 }
 
 # Closures retain their receiver when selected from the object's stored fields.
-member_stored_field <- function(lhs, value) {
+member_stored_field <- function(lhs, value, index = NULL, budget = NULL) {
+    if (!is.null(value$r6_field_hint)) value <- member_r6_read_field(value, index, budget)
     if (identical(value$r6_role, "clone")) {
         if (is.null(value$receiver_value)) {
             value$receiver_value <- if (is.null(lhs$r6_self)) lhs else lhs$r6_self
@@ -861,22 +879,22 @@ member_stored_field <- function(lhs, value) {
     value
 }
 
-member_access <- function(lhs, name, index, bindings) {
+member_access <- function(lhs, name, index, bindings, budget = NULL) {
     unknown <- member_value(reason = "unsupported")
     if (is.null(name)) return(unknown)
     if (identical(lhs$reason, "type_hint_union")) {
         return(member_possible_result(lapply(lhs$possible_returns, member_access, name = name,
-                    index = index, bindings = bindings), closed = TRUE))
+                    index = index, bindings = bindings, budget = budget), closed = TRUE))
     }
     if (!is.null(lhs$s7_storage) && member_s7_reference(lhs)) {
         storage <- member_s7_environment_storage(lhs, "$", index, bindings)
-        return(if (is.null(storage)) unknown else member_access(storage, name, index, bindings))
+        return(if (is.null(storage)) unknown else member_access(storage, name, index, bindings, budget))
     }
     possible <- member_possible_receiver(lhs, index, bindings, inspect = character())
     if (!is.null(possible)) {
         if (!name %in% possible$members) return(unknown)
         return(member_possible_result(lapply(lhs$possible_returns, function(candidate) {
-            member_access(candidate, name, index, bindings)
+            member_access(candidate, name, index, bindings, budget)
         })))
     }
     if (isTRUE(lhs$column_names_only) || identical(lhs$reason, "unresolved_dollar_dispatch")) {
@@ -908,14 +926,14 @@ member_access <- function(lhs, name, index, bindings) {
     }
     value <- member_lookup(lhs$fields, name)
     if (!is.null(value)) {
-        value <- member_stored_field(lhs, value)
+        value <- member_stored_field(lhs, value, index, budget)
         if (length(value$type) || !is.null(value$function_expr) || !is.null(value$function_key) ||
                 !is.null(value$r6_owner) || !is.null(value$origin)) {
             return(value)
         }
     }
     if (length(lhs$type) > 1L) {
-        return(Reduce(member_join, lapply(lhs$type, function(type) member_access(member_value(type = type), name, index, bindings))))
+        return(Reduce(member_join, lapply(lhs$type, function(type) member_access(member_value(type = type), name, index, bindings, budget))))
     }
     property <- member_lookup(member_lookup(index$properties, lhs$type), name)
     if (!is.null(property)) {
@@ -982,7 +1000,10 @@ member_infer <- function(
         # Only the initializer's outer body returns its instance effects.
         # Nested expressions and called functions keep ordinary return values.
         if (isTRUE(ctx$r6_initialize)) ctx$r6_initialize <- FALSE
-        member_infer(x, index, env, receiver, depth + 1L, trail, budget, ctx)
+        before <- budget$advisory_reads
+        value <- member_infer(x, index, env, receiver, depth + 1L, trail, budget, ctx)
+        if (is.null(budget$advisory_reads) && !isTRUE(value$advisory_type)) return(value)
+        member_advisory_result(value, before, budget)
     }
     join <- if (isTRUE(budget$track_returns)) member_join_return_evidence else member_join
     local_object <- function(env, name) {
@@ -1312,7 +1333,7 @@ member_infer <- function(
         env
     }
     apply_function <- function(key = NULL, self = NULL, actuals = list(),
-        fn = NULL, lexical = package_env, dispatch = NULL, r6_initialize = FALSE) {
+        fn = NULL, lexical = package_env, dispatch = NULL, r6_initialize = FALSE, fallback_result = NULL) {
         # A local function looks up attached objects when its body runs.
         # Its captured assignments still carry their own evaluation positions.
         if (is.null(key) && !is.null(lexical$.__member_position__) && length(index$attachment_history)) {
@@ -1354,14 +1375,16 @@ member_infer <- function(
         }
         # Package syntax and captures are immutable. A cached invocation has
         # already passed matching; look it up before defaults and delegation.
+        before_hint <- budget$advisory_reads
         cache_values <- c(list(self), actuals)
-        cache_key <- if (is.null(budget$origin_name) && !is.null(key) && !isTRUE(attr(actuals, "member_open_dots")) &&
+        cache_key <- if (is.null(budget$origin_name) && is.null(budget$hint_wait) && !is.null(key) && !isTRUE(attr(actuals, "member_open_dots")) &&
                 all(vapply(cache_values, member_cacheable, logical(1L)))) {
             digest::digest(list(key, lapply(cache_values, member_shape_key), dispatch), algo = "xxhash64")
         } else {
             NULL
         }
         if (!is.null(cache_key) && isTRUE(budget$track_returns)) cache_key <- paste0("returns:", cache_key)
+        if (!is.null(cache_key) && isTRUE(budget$explicit_hints_only)) cache_key <- paste0("explicit:", cache_key)
         if (!is.null(cache_key) && exists(cache_key, index$cache, inherits = FALSE)) {
             return(get(cache_key, index$cache, inherits = FALSE))
         }
@@ -1376,7 +1399,8 @@ member_infer <- function(
             fn <- returned$fn
         }
         hints <- roxygen_inference_hints(fn)
-        param_hints <- if (length(hints$params)) hints$params[intersect(names(hints$params), setdiff(names(fn[[2L]]), "..."))]
+        params <- if (!is.null(hints)) member_parameter_hints(hints, names(fn[[2L]]))
+        param_hints <- if (length(params)) params[intersect(names(params), setdiff(names(fn[[2L]]), "..."))]
         env <- bind_arguments(fn, actuals, lexical, param_hints = param_hints)
         if (is.null(env)) {
             return(member_value(reason = "argument_matching"))
@@ -1437,7 +1461,7 @@ member_infer <- function(
                 r6_initialize = r6_initialize,
                 namespace_code = !is.null(index$package) && is.null(index$document_bindings))
             if (is.null(key) && !is.null(index$dispatch_document)) ctx$caller <- bindings
-            if (!r6_initialize && length(hints$returns) && !isTRUE(budget$track_returns)) {
+            if (!r6_initialize && (length(hints$returns) || !is.null(fallback_result)) && !isTRUE(budget$track_returns)) {
                 budget$track_returns <- TRUE
                 on.exit(budget$track_returns <- NULL, add = TRUE)
             }
@@ -1447,8 +1471,11 @@ member_infer <- function(
             )
             if (!r6_initialize && length(hints$returns)) {
                 result <- member_refine_call_hint(result, hints$returns, index, lexical, budget)
+            } else if (!is.null(fallback_result)) {
+                result <- member_refine_class_hint(result, fallback_result, index, budget)
             }
         }
+        if (!is.null(budget$advisory_reads)) result <- member_advisory_result(result, before_hint, budget)
         if (!is.null(cache_key) && !budget$exhausted && !isTRUE(budget$transient) && is.null(result$function_expr)) {
             size <- as.numeric(utils::object.size(result))
             if (size <= 1024^2) {
@@ -1583,7 +1610,7 @@ member_infer <- function(
     }
     if (member_head(expr, "$")) {
         lhs <- infer(expr[[2L]])
-        out <- member_access(lhs, member_name(expr[[3L]]), index, bindings)
+        out <- member_access(lhs, member_name(expr[[3L]]), index, bindings, budget)
         key <- member_key(expr)
         if (!identical(lhs$reason, "type_hint_union") && !length(out$type) && is.null(out$function_key) && !is.null(key) &&
                 key %in% names(index$definitions) && !member_name(expr[[2L]]) %in% names(bindings)) {
@@ -1630,9 +1657,9 @@ member_infer <- function(
                     # Default [[ selects exact storage. Special $ methods can
                     # expose additional names that do not exist in that storage.
                     field <- member_lookup(lhs$fields, name)
-                    return(if (is.null(field)) unknown else member_extracted_callable(member_stored_field(lhs, field)))
+                    return(if (is.null(field)) unknown else member_extracted_callable(member_stored_field(lhs, field, index, budget)))
                 }
-                return(member_access(lhs, name, index, bindings))
+                return(member_access(lhs, name, index, bindings, budget))
             }
             if (head == "[[" && !is.null(elements) && is.numeric(name) &&
                     name >= 1L && name <= length(elements)) {
@@ -1666,6 +1693,7 @@ member_infer <- function(
             } else {
                 infer(as.name(context$formals[[1L]]))
             }
+            if (isTRUE(input$advisory_type)) return(unknown)
             closed <- identical(input$reason, "type_hint_union")
             source <- !is.null(index$dispatch_document) && is.null(context$key) && !isTRUE(context$namespace_code)
             if ((source || closed || length(input$type) > 1L) && length(generic) == 1L) {
@@ -1754,8 +1782,11 @@ member_infer <- function(
     }
     actuals <- vector("list", length(args))
     names(actuals) <- names(args)
-    track_args <- !is.null(callee$function_expr) && length(roxygen_inference_hints(callee$function_expr)$params) &&
-        !isTRUE(budget$track_returns)
+    reads_before_args <- budget$advisory_reads
+    track_args <- !is.null(callee$function_expr) && !isTRUE(budget$track_returns) && {
+        hints <- roxygen_inference_hints(callee$function_expr)
+        length(hints$params) > 0L || (!is.null(hints) && isTRUE(attr(hints, "roxygen_inherits", exact = TRUE)))
+    }
     if (track_args) {
         budget$track_returns <- TRUE
         on.exit(budget$track_returns <- NULL, add = TRUE)
@@ -2021,6 +2052,7 @@ member_infer <- function(
     }
     operators <- c("+", "-", "*", "/", "^", "%%", "%/%", "&", "|", "!", "==", "!=", ">", "<", ">=", "<=", "&&", "||")
     if (head %in% operators && intrinsic(head)) {
+        if (!is.null(budget$advisory_reads) && any(vapply(actuals, function(value) isTRUE(value$advisory_type), logical(1L)))) return(unknown)
         keys <- lapply(actuals[seq_len(min(2L, length(actuals)))], function(value) {
             candidates <- paste(head, member_classes(value, index), sep = ".")
             candidates <- candidates[candidates %in% names(index$definitions)]
@@ -2082,7 +2114,21 @@ member_infer <- function(
     if (!is.null(callee$s7_generator)) {
         return(member_s7_construct(callee, actuals, index, bindings, budget))
     }
-    if (!is.null(callee$s7_dispatch_args)) return(unknown)
+    if (!is.null(callee$s7_dispatch_args)) {
+        fallback <- callee$s7_return_hint
+        if (is.null(fallback) && !isTRUE(callee$s7_typed_methods)) return(unknown)
+        if (open_dots) return(unknown)
+        supplied <- member_s7_match(actuals, names(callee$function_expr[[2L]]))
+        if (is.null(supplied) || !all(callee$s7_dispatch_args %in% names(supplied$args))) return(unknown)
+        selected <- member_s7_exact_method(callee, supplied$args, budget, require_certain = TRUE)
+        if (isTRUE(budget$class_hint_probe) && (roxygen_authoritative_types(fallback$types) ||
+                    roxygen_authoritative_types(roxygen_inference_hints(selected$implementation$function_expr)$returns))) {
+            budget$used_method_result <- TRUE
+        }
+        if (is.null(selected$implementation)) return(member_refine_class_hint(unknown, fallback, index, budget))
+        callee <- selected$implementation
+        if (!is.null(fallback)) callee$s7_call_return <- fallback
+    }
     if (!is.null(callee$s4_generator)) {
         return(member_s4_construct(callee$s4_generator, actuals, index, bindings, budget))
     }
@@ -2136,6 +2182,7 @@ member_infer <- function(
             position <- match(match(descriptor$formal, names(fn[[2L]])), matched)
             if (!is.na(position)) {
                 input <- actuals[[position]]
+                if (isTRUE(input$advisory_type)) return(unknown)
                 closed <- identical(input$reason, "type_hint_union")
                 candidates <- if (closed) input$possible_returns else list(input)
                 values <- lapply(candidates, function(candidate) {
@@ -2155,6 +2202,14 @@ member_infer <- function(
         return(namespace_call(actuals))
     }
     if (!is.null(callee$function_expr)) {
+        # R functions receive promises. Inspecting the actuals above must not
+        # taint an independent return. The body propagates the marked values
+        # of arguments it reads. Keep evidence used to choose the callee.
+        if (!is.null(budget$advisory_reads) && !isTRUE(callee$advisory_type)) {
+            budget$advisory_reads <- reads_before_args
+        }
+        if (isTRUE(budget$class_hint_probe) && !is.null(callee$r6_owner) &&
+                roxygen_authoritative_types(roxygen_inference_hints(callee$function_expr)$returns)) budget$used_method_result <- TRUE
         if (!is.null(callee$function_uri) && !identical(callee$function_uri, index$source_uri)) {
             # Arguments were inferred at the call site. Interpret the source
             # body and its documented class names in the defining file.
@@ -2173,7 +2228,7 @@ member_infer <- function(
         env <- callee$closure
         if (!is.null(callee$receiver_name)) env[callee$receiver_name] <- list(callee$receiver_value)
         return(apply_function(actuals = actuals, fn = callee$function_expr, lexical = env,
-                r6_initialize = isTRUE(callee$r6_initialize)))
+                r6_initialize = isTRUE(callee$r6_initialize), fallback_result = callee$s7_call_return))
     }
     key <- callee$function_key
     # Follow named aliases with the original abstract arguments intact.

@@ -958,8 +958,8 @@ test_that("closed S3 method lookup and invalidation survive a compact cache roun
     path <- file.path(root, "R", "methods.R")
     target <- file.path(root, "R", "target.R")
     cache <- file.path(root, "index.rds")
-    definitions <- c("draw <- function(x, ...) UseMethod('draw')",
-        "#' @param digits Decimal places.", "draw_number <- function(x, digits = 2, ...) NULL")
+    definitions <- c("#' @param x Object to draw.", "draw <- function(x, ...) UseMethod('draw')",
+        "#' @inherit draw params", "#' @param digits Decimal places.", "draw_number <- function(x, digits = 2, ...) NULL")
     writeLines(definitions, path)
     writeLines("draw(1, )", target)
     lookup <- function(warm) {
@@ -974,6 +974,8 @@ test_that("closed S3 method lookup and invalidation survive a compact cache roun
             workspace$index$update_path(target)
             workspace$index$save_cache()
         }
+        expect_identical(workspace$index$roxygen_topic_uris("draw"), path_to_uri(path))
+        expect_identical(workspace$index$roxygen_inherit_uris("draw"), path_to_uri(path))
         uri <- path_to_uri(target)
         doc <- Document$new(uri, content = "draw(1, )", version = 1L)
         workspace$documents$set(uri, doc)
@@ -995,4 +997,11 @@ test_that("closed S3 method lookup and invalidation survive a compact cache roun
     refreshed <- lookup(FALSE)
     expect_match(refreshed$signature, "digits = 100", fixed = TRUE)
     expect_identical(refreshed, lookup(TRUE))
+
+    previous <- readRDS(cache)
+    previous$version <- 26L
+    saveRDS(previous, cache)
+    old_schema <- WorkspaceIndex$new(root, cache_path = cache)
+    old_schema$load_cache()
+    expect_equal(old_schema$summaries$size(), 0L)
 })
