@@ -1,5 +1,8 @@
 #' The response to a textDocument/documentLink Request
-#' @param rootPath Path of workspace folder
+#' @param workspace (`Workspace`) Workspace holding the parse data for `uri`.
+#' @param document (`Document`) Source document used to locate links in the requested version.
+#' @param rootPath Base directory for resolving relative file paths.
+#' @returns (`Response | NULL`) The document-link response, or `NULL` while waiting for current parse data.
 #' @noRd
 document_link_reply <- function(id, uri, workspace, document, rootPath) {
     result <- NULL

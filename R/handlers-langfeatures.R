@@ -319,8 +319,7 @@ completion_item_resolve  <- function(self, id, params) {
 }
 #' `textDocument/hover` request handler
 #'
-#' Handler to the `textDocument/hover` [Request].
-#'
+#' @param self (`LanguageServer`) Server handling the hover request.
 #' @noRd
 text_document_hover  <- function(self, id, params) {
     textDocument <- params$textDocument
@@ -548,7 +547,7 @@ code_lens_resolve  <- function(self, id, params) {
 
 #' `textDocument/documentLink` request handler
 #'
-#' Handler to the `textDocument/documentLink` [Request].
+#' @param self (`LanguageServer`) Server handling the document link request.
 #' @noRd
 text_document_document_link  <- function(self, id, params) {
     textDocument <- params$textDocument
@@ -845,7 +844,7 @@ type_hierarchy_subtypes <- function(self, id, params) {
 
 #' `textDocument/linkedEditingRange` request handler
 #'
-#' Handler to the `textDocument/linkedEditingRange` [Request].
+#' @param self (`LanguageServer`) Server handling the linked editing request.
 #' @noRd
 text_document_linked_editing_range <- function(self, id, params) {
     uri <- uri_escape_unicode(params$textDocument$uri)

@@ -43,6 +43,9 @@ argument_hover_contents <- function(doc, sig, parameter) {
 #'
 #' When hovering on a symbol, if it is a function, return its help text
 #' if it exists in the current [Workspace].
+#' @param workspace Workspace that owns the document, or the list returned by
+#'   `glue_provider_workspace()` for an embedded expression.
+#' @param document (`Document`) Document containing the hovered expression.
 #' @noRd
 hover_reply <- function(id, uri, workspace, document, point, embedded = FALSE) {
     context <- if (!embedded) glue_cursor_context(document, point, workspace)

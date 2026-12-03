@@ -863,8 +863,11 @@ find_s3_subtypes_child <- function(doc, xdoc, parent_name, uri) {
     subtypes
 }
 
-#' Helper function to get element range in LSP format
+#' Convert a parsed XML element's source range to LSP positions
 #'
+#' @param document (`Document`) Source document used to convert the element's columns to UTF-16 offsets.
+#' @returns (`range | NULL`) The range of the element, excluding string delimiters for a literal,
+#'   or `NULL` when the element has no usable source coordinates.
 #' @noRd
 get_element_range <- function(document, element) {
     if (!length(element)) {
@@ -896,10 +899,11 @@ get_element_range <- function(document, element) {
 #'
 #' Extracts public and private fields and methods for R6, S4, and RefClass definitions.
 #'
-#' @param document The document object
-#' @param xdoc The parsed XML document
-#' @param def The class definition with name, range, and classType
-#' @return A list of document symbols representing class members
+#' @param document (`Document`) Source document containing the class definition.
+#' @param xdoc XML parse tree for `document`.
+#' @param def Class definition whose `name` and `type` identify the class and its class system.
+#' @returns (`list | NULL`) Document symbols for the class members, or `NULL` if the class type
+#'   is missing or unsupported.
 #' @noRd
 extract_class_members <- function(document, xdoc, def) {
     class_type <- def$type
