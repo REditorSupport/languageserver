@@ -25,10 +25,17 @@
 #'   `installed` (visible package names) and `attached` (first-to-last search
 #'   order), or `NULL` to use this R interpreter's own library. The host makes
 #'   compatible package files available on `.libPaths()` before sending a
-#'   request. A changing optional `revision` invalidates cached metadata when
-#'   the package names and attachment order stay the same. Optional character
-#'   vector `unavailable` lists installed packages whose namespace metadata
-#'   cannot be inspected in this interpreter. Their names can still complete.
+#'   request. `attached` includes packages whose metadata is unavailable.
+#'   The optional character vector `unavailable` identifies installed packages
+#'   whose namespaces the analysis runtime cannot inspect. Their names can
+#'   still complete. An unqualified name may resolve to a later package when
+#'   an earlier package cannot be inspected.
+#'   Change the optional `revision` to invalidate the server's package caches
+#'   when package names and attachment order stay the same. R retains loaded
+#'   namespaces and DLLs. When replacing or removing a package already loaded
+#'   in the analysis runtime, the host must start a fresh R runtime (a new
+#'   worker in webR), create a new dispatcher, and replay initialization and
+#'   open documents.
 #' @return A function taking a single JSON string and returning a character
 #'   vector of unframed JSON replies. Notifications normally return `character(0)`.
 #' @export
