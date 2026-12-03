@@ -2007,6 +2007,12 @@ pending_member_completion <- function(self, id, uri, workspace, document, point,
     if (!isTRUE(access$standalone) || !isTRUE(access$operator %in% c("$", "@")) ||
             point$col < access$name_start || point$col > access$name_end) return(NULL)
 
+    # Inheritance resolves recipients and donors through current workspace
+    # documents. A file with no topics cannot supply either for this read.
+    hints <- document$parse_data$member_data$type_hints
+    if ((length(attr(hints, "topics", exact = TRUE)) || isTRUE(attr(hints, "has_inheritance", exact = TRUE))) &&
+            hint_package_inherits(workspace, document)) return(NULL)
+
     # Current package attachments belong to the session. Cursor and receiver
     # caches belong to these accepted source positions and stay request-local.
     accepted <- Document$new(uri, language = document$language, version = document$parse_data$version,

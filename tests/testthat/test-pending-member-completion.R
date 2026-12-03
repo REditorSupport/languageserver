@@ -65,6 +65,35 @@ test_that("pending member prefix completion matches the accepted semantic respon
     }
 })
 
+test_that("a pending member edit waits for inherited parameter types in the same document", {
+    f <- pending_member_fixture(c(
+        'Box <- R6::R6Class("Box", public = list(read = function() list(first = 1)))',
+        "#' @param item (`Box`) An input.", "described <- function(item) item",
+        "#' @inheritParams described", "fn <- function(item) item$read()",
+        "cached <- list()", "cached$foo <- fn(opaque())", "cached$old"))
+    f$server$request_handlers <- list(`textDocument/completion` = text_document_completion)
+    row <- length(f$document$content) - 1L
+    pending_member_edit(f, row, "cached$f")
+    expect_null(pending_member_request(f, row, 8L))
+    parsed <- parse_document(f$uri, f$document$content, include_xml = FALSE)
+    parsed$version <- f$document$version
+    f$document$update_parse_data(parsed)
+    expect_identical(drain_pending_replies(f$server, f$uri, parsed$version)$processed, 1L)
+    delivered <- f$server$response$result
+    expect_identical(vapply(delivered$items, `[[`, "", "label"), "foo")
+    expect_identical(delivered, pending_member_request(f, row, 8L))
+})
+
+test_that("inheritance elsewhere in a package does not delay an ordinary member edit", {
+    f <- pending_member_fixture(c("box <- list(alpha = 1L)", "box$old"))
+    f$workspace$index <- list(package_has_hint_inheritance = function(uri) TRUE)
+    expect_true(hint_package_inherits(f$workspace, f$document))
+    pending_member_edit(f, 1L, "box$al")
+    reply <- pending_member_request(f, 1L, 6L)
+    expect_identical(vapply(reply$items, `[[`, "", "label"), "alpha")
+    expect_identical(f$server$pending_replies$get(f$uri)[["textDocument/completion"]]$size(), 0L)
+})
+
 test_that("member semantic waits are preserved for dependencies and edits of other expressions", {
     for (setup in c("binding", "import", "local", "assignment", "receiver", "metadata", "s3_pending")) {
         lines <- switch(setup,
