@@ -133,8 +133,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 if (!isTRUE(parsed$parse_error) && !is.null(self$resolve_task_manager)) {
                     doc$requested_packages <- member_package_request(parsed)
                     self$resolve_task_manager$add_task(uri,
-                        resolve_task(self, uri, doc, normalize_package_request(parsed$packages),
-                            namespace_packages = parsed$member_data$packages))
+                        resolve_task(self, uri, doc, doc$requested_packages$packages,
+                            namespace_packages = doc$requested_packages$namespace_packages))
                     doc$member_refresh <- FALSE
                 }
                 if (isTRUE(parsed$parse_error) && !is.null(self$parse_task_manager)) {

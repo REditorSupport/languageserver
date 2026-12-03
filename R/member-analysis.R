@@ -140,7 +140,7 @@ member_document_cache_revision <- function(document, metadata, source_revision =
     }
     revision <- if (is.null(metadata)) 0L else if (is.function(metadata$revision)) metadata$revision() else NULL
     identity <- list(metadata = if (is.function(metadata$identity)) metadata$identity() else metadata,
-        revision = revision, sources = source_revision, roxygen = roxygen_type_hints_enabled())
+        revision = revision, sources = source_revision, roxygen = roxygen_hint_mode())
     document$member_binding_cache <- analysis_cache(document, "member-bindings", identity, max_bytes = 4 * 1024^2)
     if (!identical(document$member_revision, identity)) {
         document$member_receivers$clear()
@@ -193,6 +193,7 @@ member_local_value <- function(value, index, budget, depth = 0L, trail = charact
     if (!is.null(cache) && exists("value", cache, inherits = FALSE) &&
             (!isTRUE(budget$track_returns) || isTRUE(cache$tracked) ||
                     !isTRUE(cache$value$reason %in% c("unknown_branch", "unknown_union_result")))) return(cache$value)
+    before <- budget$advisory_reads
     result <- if (!is.null(value$binding_choices)) {
         limit <- if (is.null(budget$depth_limit)) 64L else budget$depth_limit
         budget$remaining <- budget$remaining - 1L
@@ -220,6 +221,7 @@ member_local_value <- function(value, index, budget, depth = 0L, trail = charact
         hint <- member_parameter_hint_value(value$hint_types, index, value$binding_env, budget)
         if (is.null(hint)) member_value(reason = "formal") else hint
     }
+    if (!is.null(budget$advisory_reads)) result <- member_advisory_result(result, before, budget)
     if (!is.null(cache) && !isTRUE(budget$exhausted) && !isTRUE(budget$transient)) {
         cache$value <- result
         if (isTRUE(budget$track_returns)) cache$tracked <- TRUE

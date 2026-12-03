@@ -149,8 +149,7 @@ member_metadata_waiting <- function(self, uri, document, point, cursor = NULL, n
     if (inherited_only || !manager$has(uri)) return(FALSE)
     if (is.null(cursor)) cursor <- member_cursor(document, point)
     request <- document$requested_packages
-    only <- document$parse_data$member_data$hint_only_packages
-    if (length(only) && !roxygen_type_hints_enabled()) request$namespace_packages <- setdiff(request$namespace_packages, only)
+    request$namespace_packages <- member_request_namespaces(data, request$namespace_packages)
     uses_s7 <- "S7" %in% c(request$packages, request$namespace_packages)
     bare_call <- is.null(cursor)
     if (bare_call) {
@@ -203,7 +202,7 @@ member_metadata_waiting <- function(self, uri, document, point, cursor = NULL, n
     hint_dependencies <- document$parse_data$member_data$type_hint_dependencies
     if (length(hint_dependencies) && roxygen_type_hints_enabled()) {
         types <- intersect(names(hint_dependencies), referenced)
-        packages <- union(packages, unlist(hint_dependencies[types], use.names = FALSE))
+        packages <- union(packages, roxygen_type_dependency_packages(data, types))
     }
     # An attached S7 factory is normally written without S7::. Its generated
     # formals still depend on the member worker, even when S3 is disabled.

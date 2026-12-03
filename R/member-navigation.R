@@ -418,7 +418,7 @@ member_navigation_proof_cache <- function(workspace, doc, domain) {
         revision = workspace$s3_revision, index = workspace$index, index_revision = workspace$index$revision,
         topology = workspace$index$topology_revision, packages = workspace$index$package_revision,
         metadata = workspace$member_metadata$identity(), metadata_revision = workspace$member_metadata$revision(),
-        startup = workspace$startup_packages, imported = workspace$imported_packages, roxygen = roxygen_type_hints_enabled())
+        startup = workspace$startup_packages, imported = workspace$imported_packages, roxygen = roxygen_hint_mode())
     analysis_cache(doc, domain, context, max_bytes = 256L * 1024L, max_entries = 16L)
 }
 
@@ -1256,7 +1256,7 @@ member_navigation_rename_conflict <- function(workspace, uris, refs, old, new) {
             } else {
                 loc <- member_hover_location(doc, member_navigation_point(s, row))
                 if (is.null(loc)) next
-                receiver <- member_resolve_cursor(uri, workspace, doc, loc$point, loc$cursor)
+                receiver <- member_resolve_cursor(uri, workspace, doc, loc$point, loc$cursor, explicit_hints_only = TRUE)
                 if (!is.null(receiver) && new %in% names(member_members(receiver$value, receiver$index,
                             receiver$bindings, loc$cursor$accessor))) {
                     return("Another member of this object already has the new name")

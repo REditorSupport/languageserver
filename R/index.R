@@ -1,5 +1,5 @@
 # Topic summaries record general inheritance references and their parameter sections.
-index_cache_version <- 25L
+index_cache_version <- 26L
 
 #' Recognize a package without recursively searching a workspace
 #' @noRd

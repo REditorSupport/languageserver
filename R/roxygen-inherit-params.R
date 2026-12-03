@@ -163,7 +163,7 @@ roxygen_effective_params <- function(hints, workspace, document, hint_wait = NUL
     versioned <- is.null(root) || (!is.null(index$revision) && !is.null(workspace$s3_revision))
     cache <- if (is.null(hint_wait) && !recovered && !is.null(owner) && versioned) {
         peers <- if (!is.null(root)) c(index$revision, workspace$s3_revision, workspace$documents$size())
-        analysis_cache(owner, "inherited-params", list(owner$parse_generation, data$content_key, peers), max_bytes = 512L * 1024L)
+        analysis_cache(owner, "inherited-params", list(owner$parse_generation, data$content_key, peers, roxygen_hint_mode()), max_bytes = 512L * 1024L)
     }
     hit <- analysis_cache_get(cache, key)
     if (hit$hit) return(hit$value)
@@ -228,6 +228,8 @@ roxygen_effective_params <- function(hints, workspace, document, hint_wait = NUL
 # Named donors are top-level source topics. Resolve each type at the physical
 # donor declaration, with that document's imports, class definitions and origins.
 member_inherited_hint_value <- function(record, workspace, budget, index = NULL) {
+    links <- attr(record$types, "roxygen_class_links", exact = TRUE)
+    if (length(links) && !roxygen_advisory_allowed(budget)) return(NULL)
     doc <- roxygen_hint_document(workspace, record$uri)
     if (!is.null(budget$hint_wait)) s3_record_hint_wait(budget$hint_wait, workspace, doc, record$types, uri = record$uri)
     if (is.null(doc)) return(member_value(reason = "unavailable_hint_donor"))
@@ -235,6 +237,7 @@ member_inherited_hint_value <- function(record, workspace, budget, index = NULL)
     # is fixed for this request, including the member whose origin is wanted.
     key <- paste(record$uri, record$row, record$col, paste(record$types, collapse = "|"),
         budget$origin_name %s3_or% "", sep = "\r")
+    if (length(links)) key <- paste(key, paste(links, collapse = "|"), sep = "\r")
     memo <- budget$inherited_values
     if (is.null(memo)) budget$inherited_values <- memo <- new.env(parent = emptyenv())
     if (!is.null(memo[[key]])) return(memo[[key]])

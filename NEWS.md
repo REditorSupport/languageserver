@@ -11,6 +11,12 @@
   `@return` descriptions. In this example, `box$` inside the function and
   `copy_box(Box$new())$` at the call site both offer `value`. A function that
   sometimes returns `NULL` can use `` @return (`Box | NULL`) ``.
+  A description can also begin with an Rd marker such as `[\code{Box}]`.
+  A hint after grouped parameter names applies to each argument. Enable
+  `r.lsp.roxygen_advisory_type_hints` (off by default) to use verified
+  Markdown class links such as `` [`Box`] `` and class descriptions for member completion.
+  S3 dispatch and Rename require explicit type markers. Set
+  `r.lsp.roxygen_type_hints` to `false` to disable documentation-derived inference.
   Renaming a generator updates its references in type annotations.
   A function can inherit argument hints from a local source topic with
   `@inheritParams donor`, `@inherit donor params`, or `@inherit donor`.
@@ -29,7 +35,7 @@
   stored_value(Crate(contents = Box$new()))  # 1L
 
   #' @param box (`Box`) A box to copy.
-  #' @return (`Box`) A copy of the box.
+  #' @return [\code{Box}] A copy of the box.
   copy_box <- function(box) box$clone()
 
   copy_box(Box$new())$value  # 1L

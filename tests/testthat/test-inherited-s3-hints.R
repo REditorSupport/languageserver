@@ -170,7 +170,7 @@ test_that("the first LSP reply uses a closed package donor and follows its unsav
     path <- file.path(root, "R", "use.R")
     donor <- c('First <- R6::R6Class("First", public = list(old_member = function(count = 1L) self))',
         'Second <- R6::R6Class("Second", public = list(new_member = function() self))',
-        "#' @param x (`First`) An instance.", "donor <- function(x) x")
+        "#' @param x [`First`] An instance.", "donor <- function(x) x")
     use <- c("#' @inheritParams donor", "use <- function(x) x$old_member(1L)")
     writeLines(donor, origin)
     writeLines(use, path)
@@ -184,6 +184,12 @@ test_that("the first LSP reply uses a closed package donor and follows its unsav
         intersect(vapply(reply$items, `[[`, "", "label"), c("old_member", "new_member"))
     }
     open(path, use)
+    expect_length(members(), 0L)
+    notify(client, "workspace/didChangeConfiguration", list(settings = list(roxygen_advisory_type_hints = TRUE)))
+    expect_identical(members(), "old_member")
+    notify(client, "workspace/didChangeConfiguration", list(settings = list(r = list(lsp = list(roxygen_advisory_type_hints = FALSE)))))
+    expect_length(members(), 0L)
+    notify(client, "workspace/didChangeConfiguration", list(settings = list(roxygen_advisory_type_hints = TRUE)))
     expect_identical(members(), "old_member")
     signature <- respond_signature(client, path, c(1L, nchar("use <- function(x) x$old_member(")), retry = FALSE)
     expect_identical(signature$signatures[[1L]]$label, "old_member(count = 1L)")
