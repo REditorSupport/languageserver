@@ -884,11 +884,13 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
     }
     # Cursor recovery also tracks unfinished member accesses and their package
     # hints. Keep its original source and bounded recovery on a syntax error.
-    hints <- member_roxygen_type_index(content, env$syntax_data, value_source = value_source,
+    hints <- member_roxygen_type_index(content, env$syntax_data, uri = uri, value_source = value_source,
+        parsed = if (!is_rmarkdown && !env$parse_error && is.null(value_source)) expr,
         barriers = c(incomplete_lines + 1L, if (is_rmarkdown) vapply(regions$cells, `[[`, integer(1L), "start_line")))
+    hints <- member_type_hint_uri(member_merge_type_hints(if (is_rmarkdown) literate$type_hints else recovery$type_hints, hints), uri)
     env$member_data <- member_document_index(content, expr, data, recovery$incomplete_lines,
         defer_small_scopes = is_rmarkdown && length(incomplete_lines) > 0L, value_source = value_source,
-        verified = verified, type_hints = member_merge_type_hints(if (is_rmarkdown) literate$type_hints else recovery$type_hints, hints),
+        verified = verified, type_hints = hints,
         recovered_imports = if (!is.null(recovery)) member_projected_imports(expr, incomplete_lines, env$syntax_data),
         wrapper_syntax = env$syntax_data,
         verified_restart = if (identical(incomplete_lines, recovery$incomplete_lines)) recovery$member_restart,
@@ -901,7 +903,7 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
         env$member_data$hint_only_packages <- setdiff(env$member_data$hint_only_packages, literate$member_packages)
     }
     hint_names <- if (isTRUE(env$member_data$has_type_hints)) {
-        types <- unique(unlist(env$member_data$type_hints, use.names = FALSE))
+        types <- roxygen_declared_types(env$member_data$type_hints)
         setdiff(types[!grepl("::", types, fixed = TRUE)], c(member_builtin_hint_types, names(env$member_data$bindings)))
     }
     use_hint_imports <- length(hint_names) > 0L
@@ -997,6 +999,12 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
         dependencies <- member_type_hint_packages(env)
         env$member_data$type_hint_dependencies <- dependencies
         env$member_data$type_hint_packages <- unique(unlist(dependencies, use.names = FALSE))
+        sites <- attr(hints, "occurrences", exact = TRUE)
+        if (any(sites$advisory)) {
+            explicit <- unique(sites$type[!sites$advisory_hint])
+            env$member_data$advisory_only_types <- setdiff(names(dependencies), explicit)
+            env$member_data$s3_hint_packages <- as.character(unique(unlist(dependencies[explicit], use.names = FALSE)))
+        }
     }
     if (length(classes) || length(attributes(classes))) env$class_data$bytes <- sum(env$class_data$bytes, as.numeric(utils::object.size(classes)))
     # These original-id lookup tables are used only while constructing
@@ -1015,11 +1023,38 @@ normalize_package_request <- function(packages) {
     enc2utf8(unname(as.character(packages)))
 }
 
-member_package_request <- function(parse_data) {
-    namespaces <- parse_data$member_data$packages
-    if (length(parse_data$member_data$hint_only_packages) && !roxygen_type_hints_enabled()) {
-        namespaces <- setdiff(namespaces, parse_data$member_data$hint_only_packages)
+# With only S3 dispatch enabled, advisory links never need a class model.
+s3_document_hint_packages <- function(data) {
+    if (is.null(data$s3_hint_packages)) data$type_hint_packages else data$s3_hint_packages
+}
+
+# Only enabled providers need models from documentation. Executable code
+# always retains its namespaces, including packages also mentioned in prose.
+roxygen_document_hint_packages <- function(data, members = isTRUE(lsp_settings$get("member_completion"))) {
+    if (!roxygen_type_hints_enabled()) return(NULL)
+    if (members && (is.null(data$s3_hint_packages) || isTRUE(lsp_settings$get("roxygen_advisory_type_hints")))) {
+        return(data$type_hint_packages)
     }
+    if (members || isTRUE(lsp_settings$get("s3_dispatch"))) s3_document_hint_packages(data)
+}
+
+roxygen_type_dependency_packages <- function(data, types) {
+    if (length(data$advisory_only_types) && !isTRUE(lsp_settings$get("roxygen_advisory_type_hints"))) {
+        types <- setdiff(types, data$advisory_only_types)
+    }
+    unique(unlist(data$type_hint_dependencies[types], use.names = FALSE))
+}
+
+member_request_namespaces <- function(data, namespaces = data$packages) {
+    only <- data$hint_only_packages
+    if (length(only)) {
+        namespaces <- setdiff(namespaces, setdiff(only, roxygen_document_hint_packages(data)))
+    }
+    namespaces
+}
+
+member_package_request <- function(parse_data) {
+    namespaces <- member_request_namespaces(parse_data$member_data)
     list(
         packages = normalize_package_request(parse_data$packages),
         namespace_packages = normalize_package_request(unique(namespaces))
@@ -1100,8 +1135,8 @@ parse_callback <- function(self, uri, version, parse_data, source_content = NULL
     }
 
     detected_packages <- member_package_request(parse_data)
-    hint_packages_changed <- roxygen_type_hints_enabled() && !isTRUE(lsp_settings$get("member_completion")) && isTRUE(lsp_settings$get("s3_dispatch")) &&
-        !identical(old_parse_data$member_data$type_hint_packages, parse_data$member_data$type_hint_packages)
+    hint_packages_changed <- !isTRUE(lsp_settings$get("member_completion")) && isTRUE(lsp_settings$get("s3_dispatch")) &&
+        roxygen_type_hints_enabled() && !identical(s3_document_hint_packages(old_parse_data$member_data), s3_document_hint_packages(parse_data$member_data))
     if (!isTRUE(parse_data$parse_error)) {
         requested_packages <- detected_packages
         if (is.null(previous_packages) || isTRUE(doc$member_refresh) || hint_packages_changed ||
@@ -1188,7 +1223,7 @@ drain_pending_replies <- function(self, uri, version, max_replies = Inf, first =
             point <- document$from_lsp_position(item$params$position)
             return(identical(document$version, document$parse_data$version) &&
                     !index_context_waiting(self, self$get_workspace(uri), document, point, hover = TRUE) &&
-                    !member_metadata_waiting(self, uri, document, point))
+                    !member_metadata_waiting(self, uri, document, point, request_id = item$id))
         }
         if (!is.null(document) && identical(item$version, document$version) &&
                 method %in% c("textDocument/completion", "textDocument/hover", "textDocument/signatureHelp")) {
@@ -1200,7 +1235,7 @@ drain_pending_replies <- function(self, uri, version, max_replies = Inf, first =
             }
             if (index_context_waiting(self, self$get_workspace(uri), document, point,
                     hover = identical(method, "textDocument/hover"), call = call)) return(FALSE)
-            if (!identical(method, "textDocument/hover") && member_metadata_waiting(self, uri, document, point,
+            if (member_metadata_waiting(self, uri, document, point, request_id = item$id, inherited_only = identical(method, "textDocument/hover"),
                     call = if (is.null(call)) document$detect_call(point) else call)) return(FALSE)
             if (s3_metadata_waiting(self, uri, document, point,
                     hover = identical(method, "textDocument/hover"), call = call, request_id = item$id)) return(FALSE)
@@ -1448,7 +1483,7 @@ resolve_member_task <- function(self, uri, document, packages, namespace_package
         manager <- self$member_task_manager
         active <- if (is.function(manager$get_task)) manager$get_task(uri) else NULL
         hinted <- length(member_packages) && roxygen_type_hints_enabled() && isTRUE(lsp_settings$get("s3_dispatch")) &&
-            identical(document$parse_data$member_data$type_hint_packages, member_packages)
+            identical(s3_document_hint_packages(document$parse_data$member_data), member_packages)
         (isTRUE(lsp_settings$get("member_completion")) || hinted) &&
             (!is.function(manager$get_task) || identical(active$context, state)) &&
             identical(.libPaths(), state$request$lib_paths) &&
@@ -1507,11 +1542,10 @@ resolve_task <- function(self, uri, document, packages, delay = 0, namespace_pac
     package_requests <- length(packages) > 0L || length(namespace_packages) > 0L
     prepare_s3 <- isTRUE(lsp_settings$get("s3_dispatch"))
     members_enabled <- isTRUE(lsp_settings$get("member_completion"))
-    hinted <- if (roxygen_type_hints_enabled()) document$parse_data$member_data$type_hint_packages
-    member_packages <- if (!members_enabled && prepare_s3) hinted
+    hinted <- roxygen_document_hint_packages(document$parse_data$member_data, members_enabled)
+    member_packages <- if (!members_enabled && prepare_s3 && roxygen_type_hints_enabled()) hinted
     prepare_members <- package_requests && (members_enabled || length(member_packages) > 0L)
-    hinted <- document$parse_data$member_data$type_hint_packages
-    if (prepare_s3 && prepare_members && length(hinted)) {
+    if (prepare_members && length(hinted)) {
         workspace <- self$get_workspace(uri)
         if (is.null(workspace$s3_hint_workers)) workspace$s3_hint_workers <- collections::dict()
         if (!workspace$s3_hint_workers$has(uri)) workspace$s3_hint_workers$set(uri, list())
