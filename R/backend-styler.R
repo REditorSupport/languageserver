@@ -112,6 +112,7 @@ remove_formatting_sentinel <- function(text, sentinel) {
 
 
 #' Format a document
+#' @param document (`Document`) Document reconstructed from the submitted content.
 #' @noRd
 styler_document_edits <- function(uri, document, options) {
     style <- get_style(options)
@@ -164,6 +165,8 @@ styler_document_edits <- function(uri, document, options) {
 
 
 #' Format a part of a document
+#' @param document (`Document`) Source document containing the selection.
+#' @param range Selection endpoints with zero-based rows and code-point columns.
 #' @noRd
 styler_range_edits <- function(uri, document, range, options) {
     row1 <- range$start$row
@@ -220,6 +223,8 @@ styler_range_edits <- function(uri, document, range, options) {
 }
 
 #' Format several non-overlapping document ranges (LSP 3.18)
+#' @param document (`Document`) Source document containing all selections.
+#' @param ranges Selections in document coordinates, merged by line before formatting.
 #' @noRd
 styler_ranges_edits <- function(uri, document, ranges, options) {
     if (!length(ranges)) return(list())
@@ -340,6 +345,8 @@ formatting_indent_width <- function(text, tab_size) {
 
 
 #' Format on type
+#' @param document (`Document`) Source document after the triggering edit.
+#' @param point Cursor after the edit, with a zero-based row and code-point column.
 #' @noRd
 styler_on_type_edits <- function(uri, document, point, ch, options) {
     if (!check_scope(uri, document, point)) {

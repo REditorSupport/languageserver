@@ -13,6 +13,11 @@ DiagnosticSeverity <- list(
     Hint = 4
 )
 
+#' Publish diagnostics for the current document version
+#' @param self (`LanguageServer`) Server sending the diagnostics to the client.
+#' @param diagnostics (`list | NULL`) LSP diagnostics. An empty list clears published
+#'   diagnostics and `NULL` skips publication.
+#' @noRd
 diagnostics_callback <- function(self, uri, version, diagnostics, clear = FALSE) {
     workspace <- self$get_workspace(uri)
     if (is.null(diagnostics) || !workspace$documents$has(uri)) return(NULL)
@@ -63,6 +68,8 @@ diagnostics_path_has_parent <- function(path, parent) {
 }
 
 #' Queue diagnostics after the current parse has completed
+#' @param self (`LanguageServer`) Server managing the diagnostics queue.
+#' @param document (`Document`) Document whose current contents should be checked.
 #' @noRd
 schedule_diagnostics <- function(self, uri, document, delay = 0) {
     if (!lsp_settings$get("diagnostics")) return(NULL)
@@ -99,6 +106,11 @@ diagnostics_needs_workspace_globals <- function() {
     tryCatch(isTRUE(backend_descriptor("diagnostics")$needs_workspace_globals), error = function(e) FALSE)
 }
 
+#' Prepare diagnostics for a document version
+#' @param self (`LanguageServer`) Server that receives the worker result.
+#' @param document (`Document`) Document whose contents and version are captured for the worker.
+#' @returns (`Task | NULL`) The diagnostics task, or `NULL` after a cache hit or request setup failure.
+#' @noRd
 diagnostics_task <- function(self, uri, document, delay = 0) {
     workspace <- self$get_workspace(uri)
     request <- tryCatch(backend_request("diagnostics", uri, document, workspace), error = function(error) {

@@ -1243,6 +1243,11 @@ drain_pending_replies <- function(self, uri, version, max_replies = Inf, first =
     list(processed = processed, ready = any(ready), first = first)
 }
 
+#' Prepare a parse for the current document version
+#' @param self (`LanguageServer`) Server receiving the parse result.
+#' @param document (`Document`) Source buffer to parse.
+#' @returns (`Task | NULL`) The parse task, or `NULL` when an existing parse was reused.
+#' @noRd
 parse_task <- function(self, uri, document, delay = 0, retry = TRUE) {
     version <- document$version
     source_content <- document$content
@@ -1426,6 +1431,11 @@ member_task_request <- function(workspace, document, packages, namespace_package
         cache_dir = package_metadata_cache_root())
 }
 
+#' Prepare a worker task to load package member information for a document
+#' @param self (`LanguageServer`) Server managing the member lookup.
+#' @param document (`Document`) Source buffer that requested the package members.
+#' @returns (`Task`) The member lookup task for the scheduler.
+#' @noRd
 resolve_member_task <- function(self, uri, document, packages, namespace_packages, force_refresh = FALSE,
     resolution_request = NULL, member_packages = NULL) {
     workspace <- self$get_workspace(uri)
@@ -1507,6 +1517,11 @@ resolve_member_task <- function(self, uri, document, packages, namespace_package
     task
 }
 
+#' Prepare a worker task to resolve a document's package information
+#' @param self (`LanguageServer`) Server managing package resolution.
+#' @param document (`Document`) Source buffer whose package information is being resolved.
+#' @returns (`Task | NULL`) The resolution task, or `NULL` when no package information needs resolving.
+#' @noRd
 resolve_task <- function(self, uri, document, packages, delay = 0, namespace_packages = character()) {
     split_members <- !is.null(self$member_task_manager)
     package_requests <- length(packages) > 0L || length(namespace_packages) > 0L

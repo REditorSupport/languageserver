@@ -145,6 +145,10 @@ backend_file_fingerprints <- function(paths, contents = TRUE) {
         mtime = as.numeric(stats$mtime), hash = hashes)
 }
 
+#' Capture the document and backend settings for a worker invocation
+#' @param document (`Document`) Document supplying the content, version and language.
+#' @param workspace (`Workspace | NULL`) Owning workspace, when available, for resolving backend configuration.
+#' @noRd
 backend_request <- function(kind, uri, document, workspace = NULL,
     mode = "document", options = list(), range = NULL, ranges = NULL, point = NULL, ch = NULL) {
     descriptor <- backend_descriptor(kind)
@@ -230,6 +234,11 @@ backend_check_available <- function(request) {
     }
 }
 
+#' Run the selected adapter in its captured working directory
+#' @param request (`list`) Backend invocation containing the document snapshot and adapter settings.
+#' @returns (`list | NULL`) LSP diagnostics or text edits. A formatting adapter may return `NULL`
+#'   when it has no edit.
+#' @noRd
 run_backend <- function(request) {
     if (!backend_supported(request)) {
         if (request$kind == "formatting") backend_error(backend_unsupported_message(request), unsupported = TRUE)
