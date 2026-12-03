@@ -839,10 +839,10 @@ LanguageServer <- R6::R6Class("LanguageServer",
             if (!isTRUE(self$ClientCapabilities$window$workDoneProgress) ||
                     now - private$metadata_progress_poll < interval) return(invisible(NULL))
             private$metadata_progress_poll <- now
-            namespaces <- metadata_work_counts(self$resolve_task_manager)
-            members <- metadata_work_counts(self$member_task_manager)
+            remaining <- sum(metadata_work_counts(self$resolve_task_manager),
+                metadata_work_counts(self$member_task_manager))
             state <- private$metadata_progress
-            if (sum(namespaces, members) == 0L) {
+            if (remaining == 0L) {
                 if (!is.null(state)) private$end_metadata_progress("Package metadata jobs finished")
                 return(invisible(NULL))
             }
@@ -854,14 +854,11 @@ LanguageServer <- R6::R6Class("LanguageServer",
             # Avoid flashing progress for short edits. Jobs are shared across
             # workspace folders and new jobs can arrive while files are parsed.
             if (now - state$started < delay) return(invisible(NULL))
-            counts <- c(sum(namespaces), sum(members), namespaces[["running"]] + members[["running"]])
-            if (identical(state$counts, counts)) return(invisible(NULL))
-            state$counts <- counts
-            state$message <- sprintf("%d %s and %d %s remaining (%d running)",
-                counts[[1L]], ngettext(counts[[1L]], "namespace job", "namespace jobs"),
-                counts[[2L]], ngettext(counts[[2L]], "member job", "member jobs"), counts[[3L]])
+            if (identical(state$remaining, remaining)) return(invisible(NULL))
+            state$remaining <- remaining
+            state$message <- sprintf("%d left", remaining)
             if (is.null(state$token)) {
-                private$create_progress(state, "r-package-metadata-", "Preparing R package metadata")
+                private$create_progress(state, "r-package-metadata-", "R package metadata")
             } else if (state$active) {
                 private$send_progress(state, list(kind = "report", cancellable = FALSE, message = state$message))
             }
