@@ -733,6 +733,10 @@ package_reuse_transfer <- function(move, enabled, parse_state) {
         document$set_content(2L, c("library(callr)", "value <- )"))
         package_reuse_parse(fixture, document)
         expect_true(document$parse_data$parse_error)
+    } else if (parse_state == "advisory") {
+        document$set_content(2L, c("library(callr)", "#' @param x [`onlydocs::Topic`]", "f <- function(x) x"))
+        package_reuse_parse(fixture, document)
+        expect_identical(document$parse_data$member_data$hint_only_packages, "onlydocs")
     } else if (parse_state == "missing") {
         document$parse_data <- NULL
     } else if (parse_state == "namespace_error") {
@@ -791,6 +795,10 @@ package_reuse_transfer <- function(move, enabled, parse_state) {
         enabled && parse_state != "warm")
     package_reuse_start(fixture)
     count <- length(fixture$state$processes)
+    if (parse_state == "advisory") {
+        expected <- function(process) !"onlydocs" %in% process$args$namespace_packages
+        expect_true(all(vapply(fixture$state$processes, expected, logical(1L))))
+    }
     if (deferred || parse_state %in% c("namespace_error", "force")) {
         expect_equal(count, if (enabled) 4L else 2L)
     }
@@ -820,6 +828,13 @@ package_reuse_transfer <- function(move, enabled, parse_state) {
     package_reuse_start(fixture)
     expect_length(fixture$state$processes, count)
 }
+
+test_that("workspace transfers keep disabled advisory namespaces out of replacement workers", {
+    old <- lsp_settings$get("roxygen_advisory_type_hints")
+    withr::defer(lsp_settings$set("roxygen_advisory_type_hints", old))
+    lsp_settings$set("roxygen_advisory_type_hints", FALSE)
+    package_reuse_transfer("remove", TRUE, "advisory")
+})
 
 test_that("Workspace transfers retain package refresh for pending document versions", {
     for (move in c("remove", "add")) {
