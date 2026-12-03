@@ -255,8 +255,8 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
             }
             invisible(NULL)
         },
-        run_tasks = function() {
-            private$scheduler$run_tasks()
+        run_tasks = function(background_limit = Inf) {
+            private$scheduler$run_tasks(background_limit)
             private$synchronize()
             invisible(NULL)
         },

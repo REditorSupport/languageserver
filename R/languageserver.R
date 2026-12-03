@@ -229,7 +229,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             # Member models can be much slower than namespace/S3 metadata.
             # Keep their workers out of the latency-sensitive resolve queue.
             self$member_task_manager <- SharedTaskManager$new("members",
-                process_recent_first = TRUE, cpu_load = 0.25, max_running_tasks = 2)
+                process_recent_first = TRUE, cpu_load = 0.25, max_running_tasks = 3)
 
             self$formatting_task_manager <- TaskManager$new(
                 "formatting", use_session = TRUE,
@@ -300,16 +300,30 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }
             self$process_workspace_documents()
             self$process_context_replies()
+            indexing <- FALSE
             for (workspace in self$workspaces$values()) {
-                if (isTRUE(workspace$index$prune_pending) && workspace$index$complete()) {
+                index <- workspace$index
+                if (!isTRUE(index$enabled) && !isTRUE(index$prune_pending)) next
+                if (!index$complete()) {
+                    indexing <- TRUE
+                } else if (isTRUE(index$prune_pending)) {
                     self$prune_index_documents(workspace)
                 }
             }
             self$process_index_requests()
             if (!is.null(self$index_task_manager)) self$index_task_manager$run_tasks()
             self$diagnostics_task_manager$run_tasks()
-            self$resolve_task_manager$run_tasks()
-            if (!is.null(self$member_task_manager)) self$member_task_manager$run_tasks()
+            if (inherits(self$resolve_task_manager, "SharedTaskManager") &&
+                    (indexing || (!is.null(self$member_task_manager) && self$member_task_manager$has_work()))) {
+                # Reserve capacity for foreground queries when closed sources
+                # produce a burst of isolated namespace and member workers.
+                self$resolve_task_manager$run_tasks(background_limit = if (indexing) 2L else 4L)
+            } else self$resolve_task_manager$run_tasks()
+            if (!is.null(self$member_task_manager)) {
+                if (indexing && inherits(self$member_task_manager, "SharedTaskManager")) {
+                    self$member_task_manager$run_tasks(background_limit = 1L)
+                } else self$member_task_manager$run_tasks()
+            }
             self$formatting_task_manager$run_tasks()
             self$refresh_workspace_diagnostics()
             poll_backend_configuration(self)
