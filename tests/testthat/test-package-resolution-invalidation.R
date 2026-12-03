@@ -183,6 +183,11 @@ test_that("Completed S4 and S7 models only reuse tracked class dependencies", {
         expect_false(package_resolution_cacheable(result, request), info = field)
         result$members$callr[[field]] <- NULL
     }
+    result$members$callr$identity$context$cacheable <- FALSE
+    expect_false(package_resolution_cacheable(result, request))
+    result$members$callr$identity$context$cacheable <- TRUE
+    result$members$callr$identity$cacheable <- FALSE
+    expect_false(package_resolution_cacheable(result, request))
 })
 
 test_that("Queued and running installation changes recover attachment resolution", {

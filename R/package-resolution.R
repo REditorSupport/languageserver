@@ -134,6 +134,7 @@ package_resolution_cacheable <- function(result, request) {
     if (!all(result$packages %in% request$installations$packages)) return(FALSE)
     catalog_ok <- function(catalog, members = FALSE) {
         if (!is.list(catalog) || !identical(catalog$schema, 1L) || !is.null(catalog$error)) return(FALSE)
+        if (!is.null(catalog$identity) && !package_metadata_cache_allowed(catalog$identity)) return(FALSE)
         # Load hooks can bring in namespaces without attaching them. Reusing
         # their registrations or class descriptors requires tracking their files.
         tracked <- request$installations$packages
