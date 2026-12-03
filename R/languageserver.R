@@ -1219,10 +1219,11 @@ LanguageServer$set("public", "register_handlers", function() {
 
 
 #' Run the R language server
-#' @param debug set `TRUE` to show debug information in stderr;
-#'              or it could be a character string specifying the log file
-#' @param host the hostname used to create the tcp server, not used when `port` is `NULL`
-#' @param port the port used to create the tcp server. If `NULL`, use stdio instead.
+#' @param debug (`logical | character`) Use `TRUE` to log debug messages to
+#'   standard error, or supply the path to a log file.
+#' @param host (`character`) Host to connect to when using TCP.
+#' @param port (`numeric | NULL`) TCP port number, or `NULL` to communicate
+#'   over standard input and output.
 #' @examples
 #' \dontrun{
 #' # to use stdio
