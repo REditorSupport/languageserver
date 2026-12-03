@@ -139,3 +139,79 @@ member_refine_call_hint <- function(value, types, index, lexical, budget) {
     if (!is.null(value$return_evidence)) return(member_join(value$return_evidence, hint))
     hint
 }
+
+# Keep only lexical inputs to the documented type. Member values can outlive
+# a request, so look up the defining document on demand for cross-file reads.
+member_class_hint <- function(types, index, bindings) {
+    if (!length(types)) return(NULL)
+    keys <- c(member_type_dependencies(types), ".__member_position__", ".__s4_classes__")
+    list(types = types, bindings = bindings[intersect(names(bindings), keys)], uri = index$dispatch_document$uri)
+}
+
+member_s7_generic_hints <- function(value, expr, index, bindings) {
+    fn <- value$function_expr
+    hints <- roxygen_inference_hints(fn)
+    tags <- roxygen_inference_hints(expr, "member_class_hints")
+    if (length(tags$params) || length(tags$returns)) {
+        # A generated generic has no function literal on which to store its
+        # declaration's annotations. A wrapper around a named function can
+        # also supply more specific documentation at the factory call.
+        params <- intersect(names(tags$params), names(fn[[2L]]))
+        if (length(params)) hints$params[params] <- tags$params[params]
+        if (length(tags$returns)) hints$returns <- tags$returns
+        attr(fn, "member_type_hints") <- hints
+        value$function_expr <- fn
+    }
+    if (length(hints$returns)) value$s7_return_hint <- member_class_hint(hints$returns, index, bindings)
+    value
+}
+
+# Translate S7 declaration documentation into the same scoped property hints
+# used by member reads. Redeclaring a property also masks its inherited hint.
+member_s7_property_hints <- function(expr, descriptor, index, bindings, inherited_args) {
+    hints <- descriptor$parent$slot_hints
+    if (length(hints)) hints[descriptor$own] <- NULL
+    docs <- roxygen_inference_hints(expr, "member_class_hints")
+    if (length(docs$prop) || length(docs$params)) {
+        # Generated constructors store ordinary arguments directly. A custom
+        # constructor, getter or setter can give the property a different type.
+        args <- if (!descriptor$custom && length(docs$params)) names(descriptor$constructor[[2L]])
+        if (length(args) && !inherited_args) args <- intersect(args, descriptor$own)
+        for (key in intersect(names(descriptor$properties), union(names(docs$prop), names(docs$params)))) {
+            property <- descriptor$properties[[key]]
+            if (!identical(property$class$kind, "any") || !is.null(property$alias)) next
+            types <- docs$prop[[key]]
+            if (is.null(types) && key %in% args && !property$getter && !property$setter) types <- docs$params[[key]]
+            if (!is.null(types)) hints[[key]] <- member_class_hint(types, index, bindings)
+        }
+    }
+    if (length(hints)) hints
+}
+
+member_refine_class_hint <- function(value, hint, index, budget = NULL) {
+    if (is.null(hint)) return(value)
+    if (!member_needs_call_hint(value)) {
+        if (isTRUE(budget$class_hint_probe)) budget$used_member_hint <- TRUE
+        return(value)
+    }
+    if (is.null(budget)) budget <- member_request_budget()
+    if (!is.null(budget$hint_wait) && !is.null(hint$uri)) {
+        doc <- roxygen_hint_document(index$dispatch_workspace, hint$uri, index$dispatch_document)
+        s3_record_hint_wait(budget$hint_wait, index$dispatch_workspace, doc, hint$types, uri = hint$uri)
+    }
+    if (!is.null(hint$uri) && !identical(hint$uri, index$dispatch_document$uri)) {
+        workspace <- index$dispatch_workspace
+        doc <- roxygen_hint_document(workspace, hint$uri)
+        if (is.null(doc)) return(value)
+        at <- hint$bindings$.__member_position__ %s3_or% c(Inf, Inf)
+        index <- member_context_index(workspace, doc$uri, doc, at, referenced = member_type_dependencies(hint$types))
+        if (!is.null(budget$origin_name)) {
+            previous <- budget$document
+            budget$document <- doc
+            on.exit(budget$document <- previous)
+        }
+    }
+    result <- member_refine_call_hint(value, hint$types, index, hint$bindings, budget)
+    if (isTRUE(budget$class_hint_probe) && (length(result$type) || length(result$possible_returns))) budget$used_member_hint <- TRUE
+    result
+}
