@@ -1,6 +1,6 @@
 # Rebuild summaries so functions documented across blank lines and comments
 # contribute their type hints to package and S3 lookups.
-index_cache_version <- 20L
+index_cache_version <- 21L
 
 #' Recognize a package without recursively searching a workspace
 #' @noRd
@@ -428,7 +428,7 @@ index_shallow_summary <- function(path, content, workspace_root, metadata = NULL
     if (is.null(parse_data)) definitions <- class_binding_definitions(definitions, classes)
     if (!is.null(parse_data)) hints <- parse_data$member_data$type_hints
     hint_names <- unique(attr(hints, "occurrences", exact = TRUE)$type)
-    list(
+    summary <- list(
         uri = path_to_uri(path),
         path = path,
         size = as.numeric(size),
@@ -454,6 +454,16 @@ index_shallow_summary <- function(path, content, workspace_root, metadata = NULL
         parse_error = parse_error,
         package_root = index_package_root(path, workspace_root)
     )
+    # Functions and nested expressions keep srcrefs to this shallow parse.
+    # Their physical source is used by S3, but the full token table is only
+    # needed while constructing the summary. Never mutate a caller's parse.
+    if (is.null(parse_data)) {
+        source <- attr(expressions, "srcfile", exact = TRUE)
+        if (inherits(source, "srcfilecopy") && exists("parseData", source, inherits = FALSE)) {
+            rm("parseData", envir = source)
+        }
+    }
+    summary
 }
 
 #' Check that cached source calls still resolve to the same files

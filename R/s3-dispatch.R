@@ -764,6 +764,9 @@ s3_index_summary <- function(content, uri, expressions = NULL, parse_data = NULL
     # An enormous factory cannot be analyzed within a request. Retain its
     # generic descriptor/formals without duplicating its body in disk indexes.
     items <- lapply(items, function(item) {
+        # The S3 view has its own history index. The member provider's
+        # function-body index belongs to the full document only.
+        item$source <- NULL
         line <- item$start[[1L]] + 1L
         end <- item$end
         if (line >= 1L && line <= length(content) && end[[1L]] >= 0L && end[[1L]] < length(content) &&
