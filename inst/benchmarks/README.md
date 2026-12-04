@@ -868,3 +868,34 @@ from eight to six. Source indexing took 3.14 and 2.98 s respectively. Median
 time to drain every queue rose from 13.93 to 25.14 s. Both builds returned
 all 48 symbols and the open-file outline. The RAM value models admission;
 it does not constrain system memory. Summed RSS can count the same shared pages in multiple processes.
+
+## Native shallow disk indexing
+
+Run `Rscript --vanilla inst/benchmarks/native-source-index.R 5` with `R_LIBS`
+pointing at each installed revision. This exercises the existing isolated
+index worker on twelve files per case. Each sample checks definition records,
+source edges, reference tags and S3 binding histories against the conventional
+shallow summaries. Five timed samples follow one warm-up.
+
+| Source per file | Existing worker | With Tree-sitter batch |
+| --- | ---: | ---: |
+| 1,000 assignments to one name | 433 ms | 273 ms |
+| 300 distinct literal assignments | 131 ms | 98 ms |
+| 100 assignments calling `sum(c(1, 2, 3))` | 57 ms | 34 ms |
+| One function with 200 assignments in its body | 15 ms | 15 ms |
+| One roxygen-documented function | 8 ms | 8 ms |
+
+These macOS arm64 medians use R 4.6.1 and the same source fixture on both
+builds. Measured CPU time for the three assignment cases was 433, 131 and
+57 ms on the parent and 281, 101 and 36 ms with the native collector. This
+measures complete worker batches, including disk reads and S3 summary
+construction. The caller installs worker results separately.
+
+The index worker can scan two independent files on hosts reporting at least
+four cores. Small batches, constrained hosts and builds without native thread
+support use one lane. Each lane owns its parser, input and a temporary arena
+capped at 16 MiB. Files outside the supported grammar or resource limits go
+through the existing shallow index. Simple data and positional-call assignments
+can supply their R expressions directly. Ordinary functions retain R expression
+objects and source references for S3 lookup, with their declaration coordinates
+checked against Tree-sitter.

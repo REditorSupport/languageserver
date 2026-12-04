@@ -55,6 +55,39 @@ index_worker_release <- function(key) {
     invisible(NULL)
 }
 
+# A second native parser is confined to the index worker. Leave small or
+# constrained hosts a single lane and never let disk scans fill a CPU pool.
+index_worker_lanes <- local({
+    count <- NULL
+    function() {
+        if (is.null(count)) {
+            cores <- suppressWarnings(parallel::detectCores())
+            count <<- if (length(cores) == 1L && !is.na(cores) && cores >= 4L) 2L else 1L
+        }
+        count
+    }
+})
+
+index_worker_read <- function(request, max_file_bytes) {
+    info <- file.info(request$path)
+    if (!nrow(info) || isTRUE(info$isdir[[1L]]) || is.na(info$size[[1L]]) ||
+            info$size[[1L]] > max_file_bytes) return(NULL)
+    content <- tryCatch(read_text_lines(request$path), error = function(e) NULL)
+    if (!is.null(content)) list(info = info, content = content)
+}
+
+index_worker_records <- function(files, lanes) {
+    text <- vapply(files, function(file) {
+        if (is.null(file) || file$info$size[[1L]] > 131072L ||
+                any(grepl(index_class_pattern, file$content)) ||
+                any(grepl("#'|^#line|\\t", file$content))) return(NA_character_)
+        if (length(file$content) > 131073L ||
+                sum(nchar(file$content, type = "bytes"), length(file$content) - 1) > 131072L) return(NA_character_)
+        paste(file$content, collapse = "\n")
+    }, character(1L))
+    .Call("ls_source_index_batch", text, lanes, PACKAGE = "languageserver")
+}
+
 #' Read shallow disk summaries and maintain an inert persistent cache in a worker
 #' @noRd
 index_worker_batch <- function(key, root, updates, requests, bootstrap = FALSE,
@@ -86,16 +119,19 @@ index_worker_batch <- function(key, root, updates, requests, bootstrap = FALSE,
     retry <- logical(length(requests))
     processed <- 0L
     started <- proc.time()[[3L]]
-    for (i in seq_along(requests)) {
-        request <- requests[[i]]
-        processed <- i
-        path <- request$path
-        info <- file.info(path)
-        if (nrow(info) && !isTRUE(info$isdir[[1L]]) &&
-                !is.na(info$size[[1L]]) && info$size[[1L]] <= max_file_bytes) {
-            content <- tryCatch(read_text_lines(path), error = function(e) NULL)
-            if (!is.null(content)) {
-                summary <- index_shallow_summary(path, content, root, info)
+    lanes <- if (length(requests) > 1L && time_budget_ms > 0) index_worker_lanes() else 1L
+    while (processed < length(requests)) {
+        ids <- seq.int(processed + 1L, min(processed + lanes, length(requests)))
+        files <- lapply(requests[ids], index_worker_read, max_file_bytes)
+        records <- index_worker_records(files, lanes)
+        for (j in seq_along(ids)) {
+            i <- ids[[j]]
+            processed <- i
+            file <- files[[j]]
+            if (!is.null(file)) {
+                path <- requests[[i]]$path
+                parsed <- if (!is.null(records[[j]])) index_tree_parse(file$content, records[[j]])
+                summary <- index_shallow_summary(path, file$content, root, file$info, parse_data = parsed)
                 after <- file.info(path)
                 if (nrow(after) &&
                         identical(as.numeric(after$size[[1L]]), summary$size) &&
@@ -105,6 +141,7 @@ index_worker_batch <- function(key, root, updates, requests, bootstrap = FALSE,
                     retry[[i]] <- TRUE
                 }
             }
+            if ((proc.time()[[3L]] - started) * 1000 >= time_budget_ms) break
         }
         if ((proc.time()[[3L]] - started) * 1000 >= time_budget_ms) break
     }

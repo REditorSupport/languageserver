@@ -1,6 +1,6 @@
 # Tree-sitter sources
 
-The native build uses the parser, tree and cursor portions of tree-sitter and the generated R parser and external scanner. All sources build with the package's C compiler. The local change to `stack.c` returns false when the debug graph printer has no output stream. Allocation goes through R's checked allocator.
+The native build uses the parser, tree and cursor portions of tree-sitter and the generated R parser and external scanner. All sources build with the package's C compiler. The local change to `stack.c` returns false when the debug graph printer has no output stream. Document trees use R’s checked allocator. Independent disk-index scans use bounded scratch arenas, including allocations in the external scanner.
 
 From the repository root, run the following to download the pinned release archives, verify their SHA-256 digests, and compare the vendored sources and license notices byte for byte.
 
