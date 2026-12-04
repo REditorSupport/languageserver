@@ -261,12 +261,7 @@ navigation_hover <- function(uri, workspace, document, parse_data, line, col) {
         return(list(contents = contents, resolved = TRUE))
     }
     if (kind == "SYMBOL_PACKAGE") {
-        contents <- if (length(find.package(name, quiet = TRUE))) {
-            desc <- utils::packageDescription(name, fields = c("Title", "Description"))
-            sprintf("**%s**\n\n%s", desc$Title, gsub("\\s*\n\\s*", " ", desc$Description))
-        } else {
-            sprintf("Package `%s` is not installed.", name)
-        }
+        contents <- package_hover_contents(name, workspace$package_context)
         return(list(contents = contents, resolved = TRUE))
     }
     operators <- substr(kind, 1L, 1L) == "'" || startsWith(kind, "OP-")

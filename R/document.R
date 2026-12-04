@@ -242,6 +242,19 @@ Document <- R6::R6Class(
             # row and col are 0-indexed
             text <- self$line0(row)
             matches <- scan_token(text, col, forward)
+            if (!nzchar(matches$accessor) && grepl("`", text, fixed = TRUE)) {
+                # The scanner stops at the closing backtick of a quoted package
+                # name. Keep its source spelling for ranges and decode it for lookup.
+                start <- col + nchar(matches$right_token) - nchar(matches$full_token)
+                before <- substr(text, 1L, start)
+                pattern <- r"{(`(?:\\.|[^`\\])+`)[[:blank:]]*(:::?)[[:blank:]]*$}"
+                spelling <- regmatches(before, regexec(pattern, before, perl = TRUE))[[1L]]
+                if (length(spelling)) {
+                    matches$package <- reference_symbol_names(spelling[[2L]])
+                    matches$accessor <- spelling[[3L]]
+                    matches$full_token <- paste0(spelling[[1L]], matches$full_token)
+                }
+            }
             return(list(
                 full_token = matches$full_token,
                 right_token = matches$right_token,

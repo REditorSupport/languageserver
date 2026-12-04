@@ -182,9 +182,7 @@ run_embedded <- function(package_context = NULL) {
                     return(Response$new(id, list(isIncomplete = FALSE, items = list())))
                 }
                 if (identical(method, "textDocument/hover") && !is.null(blocked$range)) {
-                    message <- if (blocked$name %in% ws$package_context$unavailable) {
-                        sprintf("Package `%s` is installed in this session. Its namespace metadata is unavailable.", blocked$name)
-                    } else sprintf("Package `%s` is not installed.", blocked$name)
+                    message <- package_hover_contents(blocked$name, ws$package_context)
                     return(Response$new(id, list(contents = message, range = blocked$range)))
                 }
                 return(Response$new(id))
@@ -353,9 +351,11 @@ embedded_hidden_package <- function(workspace, document, point) {
     token <- document$detect_token(point)
     row <- member_navigation_token(document$parse_data, point)
     syntax <- document$parse_data$syntax_data
-    if (row && syntax$token[[row]] == "SYMBOL_PACKAGE" && !syntax$text[[row]] %in% visible) {
+    if (row && syntax$token[[row]] == "SYMBOL_PACKAGE") {
+        name <- reference_symbol_names(syntax$text[[row]])
+        if (name %in% visible) return(NULL)
         loc <- token$range
-        return(list(name = syntax$text[[row]], range = range(
+        return(list(name = name, range = range(
             document$to_lsp_position(loc$start$row, loc$start$col),
             document$to_lsp_position(loc$end$row, loc$end$col))))
     }

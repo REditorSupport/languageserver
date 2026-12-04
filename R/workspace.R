@@ -35,6 +35,20 @@ workspace_startup_packages <- local({
     }
 })
 
+# Resolve package descriptions through the same session catalogue for ordinary
+# tokens and projected expressions, including glue interpolations.
+package_hover_contents <- function(spelling, context) {
+    name <- reference_symbol_names(spelling)
+    if (!is.null(context) && name %in% context$unavailable) {
+        return(sprintf("Package `%s` is installed in this session. Its namespace metadata is unavailable.", name))
+    }
+    if ((!is.null(context) && !name %in% context$installed) || !length(find.package(name, quiet = TRUE))) {
+        return(sprintf("Package `%s` is not installed.", name))
+    }
+    desc <- utils::packageDescription(name, fields = c("Title", "Description"))
+    sprintf("**%s**\n\n%s", desc$Title, gsub("\\s*\n\\s*", " ", desc$Description))
+}
+
 #' Return semantic document scope with compatibility for lightweight fixtures
 #' @noRd
 workspace_document_uris <- function(workspace, uri = NULL) {

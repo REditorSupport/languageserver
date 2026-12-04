@@ -208,13 +208,7 @@ hover_reply <- function(id, uri, workspace, document, point, embedded = FALSE) {
                 resolved <- TRUE
             } else if (token_name == "SYMBOL_PACKAGE") {
                 # package
-                if (length(find.package(token_text, quiet = TRUE))) {
-                    desc <- utils::packageDescription(token_text, fields = c("Title", "Description"))
-                    description <- gsub("\\s*\n\\s*", " ", desc$Description)
-                    contents <- sprintf("**%s**\n\n%s", desc$Title, description)
-                } else {
-                    contents <- sprintf("Package `%s` is not installed.", token_text)
-                }
+                contents <- package_hover_contents(token_text, workspace$package_context)
                 resolved <- TRUE
             } else if (token_name == "SLOT") {
                 # S4 slot

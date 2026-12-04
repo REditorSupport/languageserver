@@ -265,6 +265,51 @@ test_that("a mounted data.table supports package-name and empty namespace comple
     expect_equal(e$ask("documentSymbol", u)$id, "rq")
 })
 
+test_that("embedded package qualifiers respect the session in quoted names and glue", {
+    skip_if_not_installed("glue")
+    ctx <- list(installed = c("base", "glue"), attached = c("base", "glue"))
+    client <- embedded_client(package_context = function() ctx)
+    uri <- "untitled:qualifiers"
+    client$open(uri, paste(c(
+        "jsonlite::fromJSON(1)",
+        '"\U0001f600"; `jsonlite`::fromJSON(1)',
+        'glue::glue("\U0001f600 {jsonlite::fromJSON(1)}")',
+        "`jsonlite`::fromJ",
+        "`jsonlite`:::fromJSON_str"
+    ), collapse = "\n"))
+    starts <- c(0L, 7L, 16L)
+    check <- function(label, available = FALSE) {
+        for (i in seq_along(starts)) {
+            row <- i - 1L
+            start <- starts[[i]]
+            hover <- client$ask("hover", uri, row, start + 2L)$result
+            expect_match(hover$contents, label, fixed = TRUE)
+            expect_identical(hover$range$start, list(line = row, character = start))
+            expect_identical(hover$range$end, list(line = row, character = start + 8L))
+        }
+        member <- client$ask("hover", uri, 1L, 22L)$result
+        expect_identical(!is.null(member), available)
+        functions <- c("fromJSON", "fromJSON_string")
+        ends <- c(17L, 25L)
+        for (i in seq_along(functions)) {
+            items <- client$ask("completion", uri, i + 2L, ends[[i]])$result$items
+            if (available) {
+                item <- Filter(function(x) identical(x$label, functions[[i]]), items)[[1L]]
+                expect_equal(item$kind, CompletionItemKind$Function)
+                expect_identical(item$data$package, "jsonlite")
+            } else {
+                expect_length(items, 0L)
+            }
+        }
+    }
+    check("not installed")
+    ctx$installed <- c(ctx$installed, "jsonlite")
+    ctx$unavailable <- "jsonlite"
+    check("metadata is unavailable")
+    ctx$unavailable <- character()
+    check(utils::packageDescription("jsonlite", fields = "Title"), available = TRUE)
+})
+
 test_that("attachment order survives unavailable namespace metadata", {
     packages <- c("graphics", "base")
     workspace <- function(order, unavailable = character()) {
