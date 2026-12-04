@@ -57,6 +57,33 @@ test_that("independent native parser lanes agree and can release their scratch s
     tree_sitter_release(list(tree))
 })
 
+test_that("Tree-sitter binding histories retain order, positions and the opaque-effect fallback", {
+    root <- withr::local_tempdir()
+    path <- file.path(root, "bindings.R")
+    targets <- paste0("binding", seq_len(80L))
+    terms <- paste(rep("1L", 32L), collapse = ",")
+    wide <- paste0("wide <- outer(", paste(rep(paste0("inner(", terms, ")"), 32L), collapse = ","), ")")
+    lines <- c(paste0("#", strrep(" header", 5000L)), paste(targets, "<- original"),
+        paste(rev(targets), "= 1L"), paste(targets, "<- make(2L)"))
+    for (content in list(lines, c(lines, wide))) {
+        writeLines(content, path)
+        file <- index_worker_read(list(path = path), Inf)
+        records <- index_worker_records(list(file), 1L)[[1L]]
+        expect_false(is.null(records[[3L]]))
+        parsed <- index_tree_parse(content, records)
+        actual <- index_shallow_summary(path, content, root, file$info, parse_data = parsed)
+        expected <- index_shallow_summary(path, content, root, file$info)
+        expect_identical(actual$s3$index, expected$s3$index)
+        expect_identical(actual$s3$items, expected$s3$items)
+        expect_equal(vapply(actual$s3$index$histories$binding1, `[[`, integer(1L), "item"), c(1L, 160L, 161L))
+        expect_identical(actual$s3$index$aliases, targets)
+        if (length(content) > length(lines)) {
+            expect_identical(actual$s3$items[[length(content) - 1L]]$expr, quote(.__s3_opaque_effect__))
+            expect_null(actual$s3$index$histories$wide)
+        }
+    }
+})
+
 test_that("native index declines projections, unsupported bindings and recovered syntax", {
     root <- withr::local_tempdir()
     cases <- list(c("#' @param x The input", "work <- function(x) x"), "obj <- R6::R6Class('a')",

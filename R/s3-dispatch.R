@@ -830,9 +830,15 @@ s3_index_summary <- function(content, uri, expressions = NULL, parse_data = NULL
         }
         item
     })
+    binding_index <- parse_data$member_data$binding_index
+    # Direct records always contain assignments. If compaction replaced one
+    # with an opaque effect, rebuild from the same items the provider reads.
+    if (!is.null(binding_index) && any(vapply(items, function(item) is.symbol(item$expr), logical(1L)))) {
+        binding_index <- NULL
+    }
     inherited <- if (is.null(parse_data$member_data)) roxygen_has_inheritance(content) else
         isTRUE(attr(parse_data$member_data$type_hints, "has_inheritance", exact = TRUE))
-    list(uri = uri, items = items, index = s3_source_index(items), hint_inheritance = inherited,
+    list(uri = uri, items = items, index = binding_index %s3_or% s3_source_index(items), hint_inheritance = inherited,
         member_hints = s3_has_member_hints(hints, classes),
         content_key = parse_data$member_data$content_key %s3_or% digest::digest(content, algo = "xxhash64"))
 }
