@@ -25,9 +25,11 @@ selection_worker <- function(content, points, byte_limit = 4L * 1024L^2L, budget
         budget_ms, PACKAGE = "languageserver")
     if (is.null(tree)) return(NULL)
     on.exit(tree_sitter_release(list(tree)))
+    cache <- if (length(points) > 1L) .Call("ls_position_cache", PACKAGE = "languageserver")
+    if (!is.null(cache)) on.exit(.Call("ls_position_cache_clear", cache, PACKAGE = "languageserver"), add = TRUE)
     results <- lapply(points, function(point) {
         if (point$row < 0L || point$row >= length(content)) return(NULL)
-        where <- tree_byte_point(point, content[[point$row + 1L]])
+        where <- tree_byte_point(point, content[[point$row + 1L]], cache)
         .Call("ls_tree_selection_bounded", tree, where, limit, PACKAGE = "languageserver")
     })
     if (isTRUE(.Call("ls_tree_declined", tree, PACKAGE = "languageserver"))) return(NULL)
@@ -105,7 +107,7 @@ selection_range_reply <- function(id, uri, workspace, document, points, defer_la
                 if (defer_large && point$row >= 0L && point$row < document$nline) declined <<- TRUE
                 return(cursor_range(point))
             }
-            where <- tree_byte_point(list(row = session$row, col = point$col), document$line0(point$row))
+            where <- tree_byte_point(list(row = session$row, col = point$col), document$line0(point$row), document$position_cache)
             spans <- .Call("ls_tree_selection_bounded", session$tree, where, limit, PACKAGE = "languageserver")
             if (is.null(spans)) {
                 if (defer_large && isTRUE(.Call("ls_tree_declined", session$tree, PACKAGE = "languageserver"))) {
