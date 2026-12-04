@@ -18,6 +18,8 @@ parser.add_argument("--semantic-edits", action="store_true",
     help="Measure didChange to semantic tokens for the viewport containing an incomplete R edit")
 parser.add_argument("--namespace-edits", metavar="SOURCE", type=Path,
     help="Open an R source file and measure completion and outline while editing stats::median at EOF")
+parser.add_argument("--selection-edits", metavar="SOURCE", type=Path,
+    help="Measure the first current selection range after an edit, retrying empty replies every 10 ms")
 parser.add_argument("--glue", action="store_true",
     help="Measure completion while typing inside an interpolation")
 parser.add_argument("--glue-every", type=int,
@@ -47,6 +49,10 @@ if args.semantic_edits and (args.glue or args.burst or args.warm_request or args
 if args.namespace_edits and (args.semantic_edits or args.glue or args.glue_every):
     parser.error("--namespace-edits requires ordinary R source")
 
+if args.selection_edits and any((args.semantic_edits, args.namespace_edits, args.glue, args.glue_every,
+                                 args.fresh_rounds, args.burst, args.warm_request, args.providers)):
+    parser.error("--selection-edits runs a separate current-range replay")
+
 root = Path(tempfile.mkdtemp(prefix="completion-fixture-"))
 file = root / "script.R"
 
@@ -60,8 +66,13 @@ def assignment(index):
 
 prefix = 'glue::glue("{' if args.glue else ""
 last_line = prefix + '}")' if args.glue else ""
-lines = (args.namespace_edits.read_text(encoding="utf-8").splitlines() + [""]
-         if args.namespace_edits else [assignment(i) for i in range(args.lines)] + [last_line])
+if args.selection_edits:
+    lines = args.selection_edits.read_text(encoding="utf-8").splitlines()
+    lines.extend(["bench <- function(arg) {", "    arg + 12345L", "}"])
+elif args.namespace_edits:
+    lines = args.namespace_edits.read_text(encoding="utf-8").splitlines() + [""]
+else:
+    lines = [assignment(i) for i in range(args.lines)] + [last_line]
 if args.fresh_rounds:
     lines.insert(0, "# round 0")
 cursor_line = len(lines) - 1
@@ -203,6 +214,33 @@ def pause(duration):
         check_reader()
 
 
+def selection_edit(version, previous):
+    row = len(lines) - 2
+    value = str(10 ** (3 + version % 5) + version)
+    edit = {"range": {"start": {"line": row, "character": 10},
+                      "end": {"line": row, "character": 10 + len(previous)}}, "text": value}
+    params = {**doc, "positions": [{"line": row, "character": 11}]}
+    started = time.monotonic()
+    send("textDocument/didChange", {"textDocument": {"uri": uri, "version": version},
+        "contentChanges": [edit]}, False)
+    attempts = 1
+    result = receive(send("textDocument/selectionRange", params))
+    first_ms = (time.monotonic() - started) * 1000
+    while not result:
+        if time.monotonic() - started > 10:
+            raise RuntimeError("Timed out waiting for a current selection range")
+        pause(0.01)
+        attempts += 1
+        result = receive(send("textDocument/selectionRange", params))
+    elapsed_ms = (time.monotonic() - started) * 1000
+    wanted = {"start": {"line": row, "character": 10}, "end": {"line": row, "character": 11 + len(value)}}
+    if len(result) != 1 or result[0]["range"] != wanted or not result[0].get("parent"):
+        raise RuntimeError(f"Wrong selection range for version {version}: {result}")
+    print(json.dumps({"version": version, "attempts": attempts,
+        "first_ms": round(first_ms, 3), "useful_ms": round(elapsed_ms, 3)}), flush=True)
+    return value
+
+
 # Editors keep consuming stdout between keystrokes. Continuously drain the
 # pipe here too, otherwise large background responses block the server during
 # the pauses and artificially inflate the following completion measurement.
@@ -217,7 +255,7 @@ try:
     send("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "r",
         "version": 1, "text": "\n".join(lines)}}, False)
     doc = {"textDocument": {"uri": uri}}
-    previous = ""
+    previous = "12345" if args.selection_edits else ""
     version = 1
     pause(args.open_delay)
     if args.semantic_edits:
@@ -232,6 +270,12 @@ try:
     else:
         tokens = ["v", "va", "val", "valu", "value", "value_", "value_0", "value_00"]
     for round_number in range(1, args.rounds + 1):
+        if args.selection_edits:
+            # Start each edit with the preceding version accepted by the worker.
+            receive(send("textDocument/documentSymbol", doc))
+            version += 1
+            previous = selection_edit(version, previous)
+            continue
         if args.fresh_rounds:
             version += 1
             changes = [{"range": {"start": {"line": 0, "character": 0},
