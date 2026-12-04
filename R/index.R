@@ -1,5 +1,5 @@
-# Rebuild the index with compact S3 summaries and roxygen inheritance references.
-index_cache_version <- 28L
+# Rebuild disk summaries with bounded, decoded lexical reference names.
+index_cache_version <- 29L
 
 #' Recognize a package without recursively searching a workspace
 #' @noRd
@@ -482,11 +482,16 @@ index_shallow_summary <- function(path, content, workspace_root, metadata = NULL
     hint_names <- unique(attr(hints, "occurrences", exact = TRUE)$type)
     hint_uri <- attr(hints, "uri", exact = TRUE)
     uri <- path_to_uri(path)
+    catalog <- if (is.null(parse_data)) !parse_error && catalog_declaration_file(expressions, classes) else parse_data$catalog_declarations
     summary <- list(
         uri = uri,
         path = path,
-        catalog_declarations = if (is.null(parse_data)) !parse_error &&
-            catalog_declaration_file(expressions, classes) else parse_data$catalog_declarations,
+        catalog_declarations = catalog,
+        reference_names = if (is.null(parse_data)) {
+            if (isTRUE(catalog)) index_reference_names(expressions, content)
+        } else {
+            parse_data$reference_names
+        },
         size = as.numeric(size),
         mtime = as.numeric(mtime),
         content_hash = get_content_hash(content),
@@ -1532,6 +1537,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             previous <- self$summaries$get(uri, NULL)
             if (is.null(summary$catalog_declarations) && identical(previous$content_hash, summary$content_hash)) {
                 summary$catalog_declarations <- previous$catalog_declarations
+                summary$reference_names <- previous$reference_names
             }
             if (private$awaiting_parses$has(uri)) summary$cacheable <- private$awaiting_parses$get(uri)
             if (isTRUE(summary$parse_error) && !is.null(previous)) {
