@@ -102,3 +102,20 @@ test_that("literate trees isolate cells and follow shifted fences and options", 
     expect_null(doc$tree_cache$trees[["9"]])
     expect_null(.Call("ls_tree_gap", cell, 1L, PACKAGE = "languageserver"))
 })
+
+test_that("oversized open files can regain foreground syntax after shrinking", {
+    expect_null(tree_sitter_foreground(rep("", 65537L)))
+    doc <- Document$new("file:///large.R", version = 1L, content = c("base::sum", strrep(" ", 1048577L)))
+    doc$did_open()
+    point <- list(row = 0L, col = 8L)
+    expect_null(document_tree_access(doc, point))
+    expect_identical(doc$tree_cache$trees[["0"]], FALSE)
+    expect_null(document_tree_access(doc, point))
+    doc$apply_content_changes(2L, list(list(range = range(position(1L, 0L), position(1L, 1048577L)), text = "")))
+    expect_identical(document_tree_access(doc, point)$prefix, "su")
+    retained <- doc$tree_cache$trees[["0"]]
+    doc$apply_content_changes(3L, list(list(range = range(position(1L, 0L), position(1L, 0L)),
+            text = strrep("\n", 65536L))))
+    expect_null(document_tree_access(doc, point))
+    expect_null(.Call("ls_tree_cursor", retained, c(0L, 8L), PACKAGE = "languageserver"))
+})

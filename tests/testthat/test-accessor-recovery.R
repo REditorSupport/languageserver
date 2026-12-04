@@ -61,3 +61,25 @@ test_that("a statement gap inside a long function preserves its lexical ownershi
             lapply(expected$member_data$items, `[[`, "end"))
     }
 })
+
+test_that("foreground interpolation recovery defers an unverified function-body gap", {
+    inner <- c("work <- function() {", "    stats::", "    0", "}")
+    host <- provider_fixture(c('glue::glue("{work <- function() {', inner[2:3], '}}")'))
+    fragment <- glue_fragment_at(host$document$parse_data, list(row = 1L, col = 5L))
+    expect_identical(fragment$content, inner)
+    legacy <- provider_fixture(c('glue::glue("{value}")', inner))
+    parsed <- legacy$document$parse_data
+    parsed$semantic_data <- NULL
+
+    requests <- list()
+    testthat::local_mocked_bindings(
+        tree_sitter_foreground = function(lines) {
+            requests[[length(requests) + 1L]] <<- lines
+            NULL
+        },
+        tree_sitter_new = function(...) stop("unbounded foreground recovery"))
+    expect_true(glue_fragment_document(host$document, fragment)$parse_data$parse_error)
+    tokens <- semantic_legacy_interpolation(legacy$workspace, legacy$document, parsed, NULL)
+    expect_gt(length(tokens$encoded), 0L)
+    expect_identical(requests, list(inner, legacy$document$content))
+})

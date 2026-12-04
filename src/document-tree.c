@@ -3,6 +3,11 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 
 const TSLanguage *tree_sitter_r(void);
 
@@ -10,6 +15,8 @@ typedef struct {
     TSParser *parser;
     TSTree *tree;
     bool dirty;
+    uint32_t byte_limit;
+    int budget_ms;
     char *text;
     uint32_t length;
     size_t text_capacity;
@@ -68,11 +75,11 @@ static void *reserve(void *buffer, size_t *capacity, size_t count, size_t width)
     return result;
 }
 
-SEXP ls_tree_new(SEXP text) {
+static SEXP new_document(SEXP text, uint32_t byte_limit, int budget_ms) {
     const char *input = utf8_text(text);
     if (!input) return R_NilValue;
     size_t length = strlen(input);
-    if (length > INT_MAX) return R_NilValue;
+    if (length > byte_limit) return R_NilValue;
     SEXP ptr = PROTECT(R_MakeExternalPtr(NULL, document_tag(), R_NilValue));
     R_RegisterCFinalizerEx(ptr, destroy_document, TRUE);
     DocumentTree *doc = calloc(1, sizeof(*doc));
@@ -81,6 +88,8 @@ SEXP ls_tree_new(SEXP text) {
         return R_NilValue;
     }
     R_SetExternalPtrAddr(ptr, doc);
+    doc->byte_limit = byte_limit;
+    doc->budget_ms = budget_ms;
     doc->length = (uint32_t) length;
     doc->line_count = 1 + count_newlines(input, length);
     doc->text = reserve(NULL, &doc->text_capacity, length + 1, 1);
@@ -98,6 +107,16 @@ SEXP ls_tree_new(SEXP text) {
     doc->dirty = true;
     UNPROTECT(1);
     return ptr;
+}
+
+SEXP ls_tree_new(SEXP text) {
+    return new_document(text, INT_MAX, -1);
+}
+
+SEXP ls_tree_new_bounded(SEXP text, SEXP bytes, SEXP milliseconds) {
+    int limit = Rf_asInteger(bytes), budget = Rf_asInteger(milliseconds);
+    if (limit <= 0 || budget < 0) return R_NilValue;
+    return new_document(text, (uint32_t) limit, budget);
 }
 
 static uint32_t line_end(const DocumentTree *doc, uint32_t row) {
@@ -132,6 +151,7 @@ SEXP ls_tree_edit(SEXP ptr, SEXP from, SEXP to, SEXP replacement) {
         return Rf_ScalarLogical(TRUE);
 
     uint32_t new_length = doc->length - removed + (uint32_t) inserted;
+    if (new_length > doc->byte_limit) return Rf_ScalarLogical(FALSE);
     uint32_t added_rows = count_newlines(insert, inserted);
     uint32_t removed_rows = edit.old_end_point.row - edit.start_point.row;
     uint32_t new_count = doc->line_count - removed_rows + added_rows;
@@ -163,18 +183,72 @@ SEXP ls_tree_edit(SEXP ptr, SEXP from, SEXP to, SEXP replacement) {
     return Rf_ScalarLogical(TRUE);
 }
 
+typedef struct {
+    DocumentTree *doc;
+    double deadline;
+    bool expired;
+    uint32_t supplied_end;
+} ParseBudget;
+
+static double monotonic_ms(void) {
+#ifdef _WIN32
+    return (double) GetTickCount64();
+#else
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t) != 0) return -1;
+    return 1000.0 * t.tv_sec + t.tv_nsec / 1000000.0;
+#endif
+}
+
+static bool budget_expired(ParseBudget *budget) {
+    double now = monotonic_ms();
+    if (now < 0 || now >= budget->deadline) budget->expired = true;
+    return budget->expired;
+}
+
+static bool stop_parse(TSParseState *state) {
+    return budget_expired(state->payload);
+}
+
+static const char *read_chunk(void *payload, uint32_t byte, TSPoint point, uint32_t *size) {
+    (void) point;
+    ParseBudget *budget = payload;
+    *size = 0;
+    /* The lexer can reread bytes it has already seen to decode UTF-8. After
+     * cancellation stop extending the input, but keep those bytes available. */
+    uint32_t end = budget_expired(budget) ? budget->supplied_end : budget->doc->length;
+    if (byte >= end) return "";
+    uint32_t remaining = end - byte;
+    *size = remaining < 16384 ? remaining : 16384;
+    if (byte + *size > budget->supplied_end) budget->supplied_end = byte + *size;
+    return budget->doc->text + byte;
+}
+
 static TSTree *current_tree(DocumentTree *doc) {
     if (!doc->dirty) return doc->tree;
     if (!doc->parser) {
         doc->parser = ts_parser_new();
         if (!ts_parser_set_language(doc->parser, tree_sitter_r())) return NULL;
     }
-    TSTree *tree = ts_parser_parse_string(doc->parser, doc->tree, doc->text, doc->length);
-    if (tree) {
-        ts_tree_delete(doc->tree);
-        doc->tree = tree;
-        doc->dirty = false;
+    TSTree *tree;
+    if (doc->budget_ms < 0) {
+        tree = ts_parser_parse_string(doc->parser, doc->tree, doc->text, doc->length);
+    } else {
+        ParseBudget budget = {.doc = doc, .deadline = monotonic_ms() + doc->budget_ms};
+        TSInput input = {.payload = &budget, .read = read_chunk, .encoding = TSInputEncodingUTF8};
+        TSParseOptions options = {.payload = &budget, .progress_callback = stop_parse};
+        tree = ts_parser_parse_with_options(doc->parser, doc->tree, input, options);
+        if (budget.expired) {
+            /* A deadline during an input read can look like EOF to the lexer. */
+            ts_tree_delete(tree);
+            tree = NULL;
+            ts_parser_reset(doc->parser);
+        }
     }
+    /* A declined parse has no current tree. Retry only after a real edit. */
+    ts_tree_delete(doc->tree);
+    doc->tree = tree;
+    doc->dirty = false;
     return tree;
 }
 
