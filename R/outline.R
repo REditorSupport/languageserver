@@ -26,16 +26,138 @@ outline_parse_data <- function(syntax) {
     )
 }
 
-# Editing one standalone read leaves declarations, comments and blocks in
-# place. Sections can end on this line, so recompute their ranges from the
+# Match a full R statement from the accepted version. Only a brace parent
+# establishes an independent body statement; a physical line can also be
+# the continuation of an assignment or the contents of a multiline string.
+outline_body_statement <- function(parsed, text, row) {
+    first <- as.integer(regexpr("[^[:blank:]]", text))
+    last <- nchar(sub("[[:blank:]]+$", "", text))
+    node <- navigation_token(parsed, row + 1L, first, prefer_start = TRUE)
+    s <- parsed$syntax_data
+    for (depth in seq_len(64L)) {
+        if (!length(node) || !node || s$line1[[node]] != row + 1L || s$line2[[node]] != row + 1L) return(FALSE)
+        parent <- s$parent_row[[node]]
+        if (parent && s$token[[node]] == "expr" && s$col1[[node]] == first && s$col2[[node]] == last) {
+            head <- s$children[[s$child_start[[parent]]]]
+            if (s$token[[head]] == "'{'") return(TRUE)
+        }
+        node <- parent
+    }
+    FALSE
+}
+
+# A whole, side-effect-free expression in a brace block can change its reads
+# without moving definitions or folds. Unlike an accessor edit this also
+# covers ordinary arithmetic in a function body.
+outline_body_read <- function(document, parsed, row) {
+    if (isTRUE(parsed$parse_error) || document$is_rmarkdown) return(FALSE)
+    lines <- c(document$parsed_content[[row + 1L]], document$line0(row))
+    if (any(nchar(lines, type = "bytes") > 2048L)) return(FALSE)
+    atom <- "(?:[A-Za-z.][A-Za-z0-9._]*|[0-9]+L?)"
+    pattern <- paste0("^[[:blank:]]*", atom, "(?:[[:blank:]]*[-+*/][[:blank:]]*", atom, ")*[[:blank:]]*$")
+    if (!all(grepl(pattern, lines, perl = TRUE)) || !outline_body_statement(parsed, lines[[1L]], row)) return(FALSE)
+    # Even a file over the foreground tree limit can reuse its current facts
+    # when the edited fragment still forms a single complete brace statement.
+    tree <- tree_sitter_foreground(c("{", lines[[2L]], "}"))
+    if (is.null(tree)) return(FALSE)
+    on.exit(tree_sitter_release(list(tree)))
+    if (!isTRUE(.Call("ls_tree_body_statement", tree, 1L, PACKAGE = "languageserver"))) return(FALSE)
+    # Cached structural positions can end on this line in a named section.
+    # Reuse results only if its UTF-16 width survives or the provider recorded
+    # that the section ends elsewhere.
+    document$structural_snapshot <- TRUE
+    rekey_outline_caches(document, parsed, row,
+        code_point_to_unit(lines[[1L]], nchar(lines[[1L]])) == code_point_to_unit(lines[[2L]], nchar(lines[[2L]])))
+    TRUE
+}
+
+# Produce definitive symbols only for ordinary unchained, direct assignments.
+# Rich declarations and nested functions retain their worker-backed outlines.
+tree_outline_bindings <- function(expressions) {
+    calls <- all.names(expressions, functions = TRUE, unique = FALSE)
+    if (any(calls %in% c(names(class_call_helpers), ":="))) return(NULL)
+    hooks <- c(names(parser_hooks), names(base_wrapper_arguments))
+    names <- types <- character(length(expressions))
+    for (i in seq_along(expressions)) {
+        expr <- expressions[[i]]
+        if (!is.call(expr)) next
+        if (!is.symbol(expr[[1L]])) return(NULL)
+        head <- as.character(expr[[1L]])
+        if (!head %in% c("<-", "=")) {
+            if (head %in% hooks) return(NULL)
+            next
+        }
+        if (length(expr) != 3L || !is.symbol(expr[[2L]])) return(NULL)
+        rhs <- expr[[3L]]
+        if (is.call(rhs) && (!is.symbol(rhs[[1L]]) || as.character(rhs[[1L]]) %in% hooks)) return(NULL)
+        names[[i]] <- as.character(expr[[2L]])
+        types[[i]] <- get_expr_type(rhs)
+    }
+    list(names, types, nested = sum(calls == "function") > sum(types == "function"))
+}
+
+# A bounded foreground snapshot is private to the open source version. It
+# supplies structural providers only and never installs partial semantic data.
+#' @inheritParams server-objects
+#' @noRd
+current_tree_structure <- function(document) {
+    if (!isTRUE(document$is_open) || document$is_rmarkdown || document$nline > 2048L ||
+            !is.null(document$superseded_parse_data)) return(NULL)
+    if (is.null(document$structural_snapshot)) {
+        document$structural_snapshot <- FALSE
+        lines <- document$content
+        bytes <- nchar(lines, type = "bytes")
+        if (sum(bytes, length(lines) - 1) > 32768 || any(bytes > 4096L) ||
+                any(startsWith(lines, "#line")) || any(grepl("\r", lines, fixed = TRUE))) return(NULL)
+        session <- document_tree_session(document, 0L)
+        if (is.null(session)) return(NULL)
+        facts <- .Call("ls_tree_structure", session$tree, PACKAGE = "languageserver")
+        if (is.null(facts)) return(NULL)
+        # The editor grammar accepts some source that R rejects (an unfinished
+        # namespace, repeated formals, or an invalid string escape). Check the
+        # bounded candidate without allocating srcrefs or a parser token table.
+        bindings <- facts[[7L]]
+        if (is.null(bindings)) {
+            expressions <- tryCatch(suppressWarnings(parse(text = lines, keep.source = FALSE)), error = function(e) NULL)
+            if (is.null(expressions)) return(NULL)
+            bindings <- tree_outline_bindings(expressions)
+        }
+        blocks <- facts[2:3]
+        index <- outline_block_index(blocks)
+        if (is.null(index)) return(NULL)
+        info <- new.env(parent = emptyenv())
+        info$outline_data <- list(blocks = blocks, block_index = index, nested_functions = list(),
+            comments = list(text = facts[[4L]], line = facts[[5L]], col = facts[[6L]]),
+            plain_ranges = !any(grepl(section_range_regex, lines, perl = TRUE)) && !any(is_binary_line(lines)))
+        if (!is.null(bindings) && length(bindings[[1L]]) == ncol(facts[[1L]])) {
+            rows <- which(nzchar(bindings[[1L]]))
+            names <- bindings[[1L]][rows]
+            if (!anyDuplicated(names)) {
+                defs <- lapply(rows, function(i) {
+                    at <- facts[[1L]][, i]
+                    list(name = bindings[[1L]][[i]], type = bindings[[2L]][[i]],
+                        range = range(position(as.numeric(at[[1L]]), at[[2L]]), position(as.numeric(at[[3L]]), at[[4L]])))
+                })
+                info$definitions <- stats::setNames(defs, names)
+                info$nested <- isTRUE(bindings$nested)
+            }
+        }
+        document$structural_snapshot <- info
+    }
+    if (is.environment(document$structural_snapshot)) document$structural_snapshot
+}
+
+# Editing a whole brace-body read or one standalone accessor leaves
+# declarations, comments and blocks in place. Sections can end on this line, so recompute their ranges from the
 # current text. Incomplete middle statements can affect recovery of a suffix.
 #' @inheritParams server-objects
 #' @noRd
-outline_after_single_access <- function(document, parsed) {
+outline_after_single_read <- function(document, parsed) {
     row <- document$single_edit_line
     if (is.null(row) || !isTRUE(document$is_open) || is.null(parsed$outline_data) ||
             !identical(parsed, document$parse_data) || isTRUE(parsed$has_line_directive)) return(FALSE)
-    if (isTRUE(document_read_edit(document, parsed)$standalone)) return(TRUE)
+    if (isTRUE(document$structural_snapshot) || outline_body_read(document, parsed, row) ||
+            isTRUE(document_read_edit(document, parsed)$standalone)) return(TRUE)
     tail <- !is.null(document_tail_edit_line(document))
     if (isTRUE(parsed$parse_error) && (!tail || !identical(parsed$partial_incomplete_lines, row))) return(FALSE)
     old <- trimws(document$parsed_content[[row + 1L]])

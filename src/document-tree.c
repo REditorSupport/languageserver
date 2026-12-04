@@ -538,6 +538,210 @@ static void selection_endpoint(const DocumentTree *doc, TSPoint point, TSPoint *
     out[1] = *units;
 }
 
+/* A complete expression on its own line in a brace block cannot change the
+ * extent of an enclosing function when both versions are ordinary reads. */
+SEXP ls_tree_body_statement(SEXP ptr, SEXP row) {
+    DocumentTree *doc = get_document(ptr);
+    int r = Rf_asInteger(row);
+    if (!doc || r < 0 || (uint32_t)r >= doc->line_count) return R_NilValue;
+    uint32_t a = doc->line_starts[r], b = line_end(doc, r);
+    while (a < b && blank(doc->text[a])) a++;
+    while (b > a && blank(doc->text[b - 1])) b--;
+    TSTree *tree = a < b ? current_tree(doc) : NULL;
+    if (!tree) return R_NilValue;
+    TSNode root = ts_tree_root_node(tree);
+    if (ts_node_has_error(root)) return R_NilValue;
+    TSNode node = ts_node_named_descendant_for_byte_range(root, a, b);
+    if (ts_node_is_null(node) || ts_node_start_byte(node) != a || ts_node_end_byte(node) != b) return R_NilValue;
+    TSNode parent = ts_node_parent(node);
+    return Rf_ScalarLogical(!ts_node_is_null(parent) && !strcmp(ts_node_type(parent), "braced_expression"));
+}
+
+/* The background R parser indexes a block by the first and last delimiter
+ * directly owned by an expr. In the R grammar a for header belongs to a
+ * forcond, while call arguments and function formals belong to the expr. */
+static bool outline_delimiters(TSNode node, TSNode *open, TSNode *close) {
+    const char *type = ts_node_type(node);
+    if (!strcmp(type, "function_definition")) {
+        node = ts_node_child_by_field_name(node, "parameters", 10);
+    } else if (!strcmp(type, "call") || !strcmp(type, "subset") || !strcmp(type, "subset2")) {
+        node = ts_node_child_by_field_name(node, "arguments", 9);
+    } else if (strcmp(type, "braced_expression") && strcmp(type, "parenthesized_expression") &&
+            strcmp(type, "if_statement") && strcmp(type, "while_statement")) {
+        return false;
+    }
+    if (ts_node_is_null(node)) return false;
+    *open = ts_node_child_by_field_name(node, "open", 4);
+    *close = ts_node_child_by_field_name(node, "close", 5);
+    return !ts_node_is_null(*open) && !ts_node_is_null(*close) &&
+        ts_node_start_point(*open).row < ts_node_start_point(*close).row;
+}
+
+/* Recognize the common intersection of the editor and R grammars. A file of
+ * simple assignments and functions with arithmetic bodies needs no second
+ * syntax check. Richer constructs still get the ordinary compatibility path. */
+static bool outline_simple_node(const DocumentTree *doc, TSNode node, unsigned depth) {
+    const char *type = ts_node_type(node);
+    if (!strcmp(type, "program") || !strcmp(type, "braced_expression") ||
+        !strcmp(type, "parenthesized_expression") || !strcmp(type, "binary_operator") ||
+        !strcmp(type, "unary_operator") || !strcmp(type, "comment") ||
+        !strcmp(type, "parameter") || !strcmp(type, "true") || !strcmp(type, "false")) return true;
+    if (!strcmp(type, "parameters")) {
+        /* Empty formals, or exactly one plain name with no default. */
+        uint32_t n = ts_node_named_child_count(node);
+        return ts_node_child_count(node) == 2 + n && (n == 0 || (n == 1 &&
+            ts_node_child_count(ts_node_named_child(node, 0)) == 1));
+    }
+    if (!strcmp(type, "function_definition")) return depth == 2;
+    uint32_t start = ts_node_start_byte(node), end = ts_node_end_byte(node);
+    const char *text = doc->text + start;
+    if (!strcmp(type, "identifier")) {
+        if (start == end || !(text[0] == '.' || (text[0] >= 'A' && text[0] <= 'Z') ||
+                (text[0] >= 'a' && text[0] <= 'z'))) return false;
+        for (uint32_t j = 1; j < end - start; j++) {
+            char c = text[j];
+            if (!(c == '.' || c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9'))) return false;
+        }
+        return true;
+    }
+    if (!strcmp(type, "integer") || !strcmp(type, "float")) {
+        if (!strcmp(type, "integer")) end--; /* L suffix */
+        if (start == end || end - start > 9) return false;
+        for (uint32_t j = start; j < end; j++)
+            if (doc->text[j] < '0' || doc->text[j] > '9') return false;
+        return true;
+    }
+    return !strcmp(type, "function") || !strcmp(type, "<-") || !strcmp(type, "L") ||
+        (type[0] && !type[1] && strchr("(){}+-*/^", type[0]));
+}
+
+static const char *outline_simple_binding(TSNode expr, TSRange *name) {
+    if (strcmp(ts_node_type(expr), "binary_operator")) return NULL;
+    TSNode lhs = ts_node_child_by_field_name(expr, "lhs", 3);
+    TSNode rhs = ts_node_child_by_field_name(expr, "rhs", 3);
+    TSNode op = ts_node_child_by_field_name(expr, "operator", 8);
+    if (ts_node_is_null(lhs) || ts_node_is_null(rhs) || ts_node_is_null(op) ||
+            strcmp(ts_node_type(op), "<-") || strcmp(ts_node_type(lhs), "identifier")) return NULL;
+    *name = node_span(lhs);
+    const char *type = ts_node_type(rhs);
+    if (!strcmp(type, "function_definition")) return "function";
+    if (!strcmp(type, "float")) return "double";
+    if (!strcmp(type, "integer")) return "integer";
+    if (!strcmp(type, "identifier")) return "symbol";
+    if (!strcmp(type, "true") || !strcmp(type, "false")) return "logical";
+    return NULL;
+}
+
+/* Walk only small current trees. Caps also bound the R objects the main loop
+ * must materialize before it can handle another message. All ranges are
+ * physical source positions; keep comment columns in R code points. */
+SEXP ls_tree_structure(SEXP ptr) {
+    DocumentTree *doc = get_document(ptr);
+    if (!doc || doc->length > 32768 || doc->line_count > 2048) return R_NilValue;
+    double deadline = monotonic_ms() + 25;
+    TSTree *tree = current_tree(doc);
+    if (!tree) return R_NilValue;
+    TSNode root = ts_tree_root_node(tree);
+    uint32_t nodes = ts_node_descendant_count(root);
+    if (ts_node_has_error(root) || nodes > 32768) return R_NilValue;
+    enum { limit = 512 };
+    TSRange roots[limit], comments[limit], names[limit];
+    const char *types[limit];
+    uint32_t first[limit], last[limit];
+    size_t nr = 0, nc = 0, nb = 0;
+    TSTreeCursor cursor = ts_tree_cursor_new(root);
+    bool ok = true, simple = true;
+    /* The editor lexer may discard non-R whitespace and empty semicolon
+     * statements. Keep those on the compatibility path. */
+    for (uint32_t i = 0; i < doc->length; i++) {
+        unsigned char c = (unsigned char)doc->text[i];
+        if (c == ';' || (c < 32 && c != '\n' && c != '\t') || c >= 127) {
+            simple = false;
+            break;
+        }
+    }
+    unsigned visited = 0;
+    for (;;) {
+        TSNode node = ts_tree_cursor_current_node(&cursor);
+        unsigned depth = ts_tree_cursor_current_depth(&cursor);
+        if (depth > 48 || (!(visited++ % 128) && monotonic_ms() >= deadline)) {
+            ok = false;
+            break;
+        }
+        const char *type = ts_node_type(node);
+        if (simple && !outline_simple_node(doc, node, depth)) simple = false;
+        TSNode open, close;
+        if (!strcmp(type, "comment")) {
+            if (nc >= limit) { ok = false; break; }
+            comments[nc++] = node_span(node);
+        } else {
+            if (depth == 1 && ts_node_is_named(node)) {
+                if (nr >= limit) { ok = false; break; }
+                if (simple) {
+                    types[nr] = outline_simple_binding(node, &names[nr]);
+                    if (!types[nr]) simple = false;
+                }
+                roots[nr++] = node_span(node);
+            }
+            if (outline_delimiters(node, &open, &close)) {
+                if (nb >= limit) { ok = false; break; }
+                first[nb] = ts_node_start_point(open).row + 1;
+                last[nb++] = ts_node_start_point(close).row;
+            }
+        }
+        if (ts_tree_cursor_goto_first_child(&cursor)) continue;
+        while (!ts_tree_cursor_goto_next_sibling(&cursor)) {
+            if (!ts_tree_cursor_goto_parent(&cursor)) goto done;
+        }
+    }
+done:
+    ts_tree_cursor_delete(&cursor);
+    if (!ok || monotonic_ms() >= deadline) return R_NilValue;
+    SEXP out = PROTECT(Rf_allocVector(VECSXP, 7));
+    SEXP spans = PROTECT(Rf_allocMatrix(INTSXP, 4, (int) nr));
+    SET_VECTOR_ELT(out, 0, spans);
+    TSPoint previous = {0};
+    int units = 0;
+    for (size_t i = 0; i < nr; i++) {
+        selection_endpoint(doc, roots[i].start_point, &previous, &units, INTEGER(spans) + 4 * i);
+        selection_endpoint(doc, roots[i].end_point, &previous, &units, INTEGER(spans) + 4 * i + 2);
+    }
+    SET_VECTOR_ELT(out, 1, Rf_allocVector(INTSXP, nb));
+    SET_VECTOR_ELT(out, 2, Rf_allocVector(INTSXP, nb));
+    for (size_t i = 0; i < nb; i++) {
+        INTEGER(VECTOR_ELT(out, 1))[i] = first[i];
+        INTEGER(VECTOR_ELT(out, 2))[i] = last[i];
+    }
+    SET_VECTOR_ELT(out, 3, Rf_allocVector(STRSXP, nc));
+    SET_VECTOR_ELT(out, 4, Rf_allocVector(INTSXP, nc));
+    SET_VECTOR_ELT(out, 5, Rf_allocVector(INTSXP, nc));
+    for (size_t i = 0; i < nc; i++) {
+        TSRange c = comments[i];
+        int col = 1;
+        for (uint32_t j = doc->line_starts[c.start_point.row]; j < c.start_byte; j++)
+            col += ((unsigned char)doc->text[j] & 0xc0) != 0x80;
+        SET_STRING_ELT(VECTOR_ELT(out, 3), i, Rf_mkCharLenCE(doc->text + c.start_byte,
+            (int)(c.end_byte - c.start_byte), CE_UTF8));
+        INTEGER(VECTOR_ELT(out, 4))[i] = (int)c.start_point.row + 1;
+        INTEGER(VECTOR_ELT(out, 5))[i] = col;
+    }
+    if (simple) {
+        SEXP bindings = PROTECT(Rf_allocVector(VECSXP, 2));
+        SET_VECTOR_ELT(out, 6, bindings);
+        SET_VECTOR_ELT(bindings, 0, Rf_allocVector(STRSXP, nr));
+        SET_VECTOR_ELT(bindings, 1, Rf_allocVector(STRSXP, nr));
+        for (size_t i = 0; i < nr; i++) {
+            SET_STRING_ELT(VECTOR_ELT(bindings, 0), i, Rf_mkCharLenCE(doc->text + names[i].start_byte,
+                (int)(names[i].end_byte - names[i].start_byte), CE_UTF8));
+            SET_STRING_ELT(VECTOR_ELT(bindings, 1), i, Rf_mkChar(types[i]));
+        }
+        UNPROTECT(1);
+    }
+    UNPROTECT(2);
+    return out;
+}
+
 SEXP ls_tree_selection(SEXP ptr, SEXP position) {
     DocumentTree *doc = get_document(ptr);
     TSPoint point;

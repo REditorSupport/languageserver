@@ -43,6 +43,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"ls_tree_release", (DL_FUNC) &ls_tree_release, 1},
     {"ls_tree_edit", (DL_FUNC) &ls_tree_edit, 4},
     {"ls_tree_cursor", (DL_FUNC) &ls_tree_cursor, 2},
+    {"ls_tree_body_statement", (DL_FUNC) &ls_tree_body_statement, 2},
+    {"ls_tree_structure", (DL_FUNC) &ls_tree_structure, 1},
     {"ls_tree_selection", (DL_FUNC) &ls_tree_selection, 2},
     {"ls_tree_gap", (DL_FUNC) &ls_tree_gap, 2},
     {"ls_tree_plain_token", (DL_FUNC) &ls_tree_plain_token, 2},
