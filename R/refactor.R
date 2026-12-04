@@ -1,3 +1,35 @@
+# Older snapshots can carry only parser XML. Reconstruct its ordered syntax
+# once, so the modern and legacy paths share every refactoring safety check.
+refactor_syntax <- function(parsed) {
+    s <- parsed$syntax_data
+    if (!is.null(s)) return(s)
+    if (!is.null(parsed$refactor_syntax)) return(parsed$refactor_syntax)
+    xdoc <- parsed$xml_doc
+    if (is.null(xdoc) && !is.null(parsed$xml_data)) {
+        xdoc <- tryCatch(xml2::read_xml(parsed$xml_data), error = function(e) NULL)
+    }
+    if (is.null(xdoc)) return(NULL)
+    s <- attr(xdoc, "top_level_index", exact = TRUE)$syntax
+    if (is.null(s)) {
+        nodes <- xml_find_all_(xdoc, "descendant::*[@line1]")
+        token <- xml_name(nodes)
+        terminal <- xml2::xml_length(nodes) == 0L
+        text <- character(length(nodes))
+        text[terminal] <- xml_text(nodes[terminal])
+        token[token == "OP-LAMBDA"] <- "'\\\\'"
+        token[token == "OP-PIPE"] <- "PIPE"
+        operators <- startsWith(token, "OP-")
+        token[operators] <- paste0("'", text[operators], "'")
+        # syntax_parse_data reconstructs the XML ancestry from physical spans.
+        s <- syntax_parse_data(data.frame(id = seq_along(nodes), parent = integer(length(nodes)),
+                token = token, text = text, terminal = terminal,
+                line1 = as.integer(xml_attr(nodes, "line1")), col1 = as.integer(xml_attr(nodes, "col1")),
+                line2 = as.integer(xml_attr(nodes, "line2")), col2 = as.integer(xml_attr(nodes, "col2"))))
+    }
+    if (is.environment(parsed)) parsed$refactor_syntax <- s
+    s
+}
+
 #' Compare internal code-point positions
 #' @noRd
 refactor_compare_point <- function(left, right) {
@@ -12,18 +44,12 @@ refactor_compare_point <- function(left, right) {
     }
 }
 
-#' Convert an XML parse node to an internal code-point range
+#' Convert a syntax row to an internal code-point range
 #' @noRd
-refactor_node_range <- function(node) {
+refactor_node_range <- function(s, row) {
     list(
-        start = list(
-            row = as.integer(xml_attr(node, "line1")) - 1L,
-            col = as.integer(xml_attr(node, "col1")) - 1L
-        ),
-        end = list(
-            row = as.integer(xml_attr(node, "line2")) - 1L,
-            col = as.integer(xml_attr(node, "col2"))
-        )
+        start = list(row = s$line1[[row]] - 1L, col = s$col1[[row]] - 1L),
+        end = list(row = s$line2[[row]] - 1L, col = s$col2[[row]])
     )
 }
 
@@ -129,75 +155,76 @@ refactor_lsp_range <- function(document, item_range) {
 
 #' Test whether a node is a sequential statement container
 #' @noRd
-refactor_sequence_container <- function(node) {
-    name <- xml_name(node)
-    identical(name, "exprlist") ||
-        identical(name, "expr") &&
-            xml_find_lgl_(node, "boolean(OP-LEFT-BRACE)")
+refactor_sequence_container <- function(s, row) {
+    !row || (s$token[[row]] == "expr" && "'{'" %in% s$token[syntax_children(s, row)])
 }
 
 #' Find the statement and sequential container enclosing an expression
 #' @noRd
-refactor_statement_context <- function(node) {
-    current <- node
+refactor_statement_context <- function(s, row) {
     repeat {
-        parent <- xml_parent(current)
-        if (inherits(parent, "xml_missing") || !length(parent)) {
-            return(NULL)
-        }
-        if (refactor_sequence_container(parent)) {
-            return(list(statement = current, container = parent))
-        }
-        parent_tokens <- xml_name(xml_children(parent))
-        if (any(parent_tokens %in% c(
-            "IF", "ELSE", "FOR", "WHILE", "REPEAT", "FUNCTION", "OP-LAMBDA"
-        ))) {
-            return(NULL)
-        }
-        current <- parent
+        parent <- s$parent_row[[row]]
+        if (refactor_sequence_container(s, parent)) return(list(statement = row, container = parent))
+        if (any(s$token[syntax_children(s, parent)] %in% c(
+            "IF", "ELSE", "FOR", "WHILE", "REPEAT", "FUNCTION", "OP-LAMBDA", "'\\\\'"
+        ))) return(NULL)
+        row <- parent
     }
 }
 
-#' Test whether two XML nodes are the same node
-#' @noRd
-refactor_same_node <- function(left, right) {
-    identical(xml_path(left), xml_path(right))
+# The terminal index is already ordered by physical position. The preorder
+# bounds distinguish siblings even when R assigns nested nodes the same span.
+refactor_leaves <- function(s, row) {
+    last <- row
+    while (s$child_start[[last]] <= s$child_end[[last]]) {
+        last <- s$children[[s$child_end[[last]]]]
+    }
+    first_token <- syntax_token_index(s, s$line1[[row]], s$col1[[row]])
+    last_token <- syntax_token_index(s, s$line2[[last]], s$col2[[last]])
+    if (!first_token || !last_token) return(integer())
+    # The point lookup can prefer the terminal ending just before a shared
+    # boundary. Include its successor and trim by actual subtree membership.
+    rows <- s$terminals[seq.int(first_token, min(last_token + 1L, length(s$terminals)))]
+    ranks <- s$order_rank[rows]
+    rows[ranks > s$order_rank[[row]] & ranks <= s$order_rank[[last]]]
+}
+
+refactor_global_statement <- function(s, row) {
+    parent <- s$parent_row[[row]]
+    while (parent) {
+        if (s$function_close[[parent]]) return(FALSE)
+        parent <- s$parent_row[[parent]]
+    }
+    TRUE
 }
 
 #' Test whether an expression can be replaced by another expression
 #' @noRd
-refactor_expression_movable <- function(node, statement) {
+refactor_expression_movable <- function(s, node, statement) {
     current <- node
     repeat {
-        if (refactor_same_node(current, statement)) {
+        if (current == statement) {
             return(TRUE)
         }
-        parent <- xml_parent(current)
-        if (inherits(parent, "xml_missing") || !length(parent)) {
-            return(FALSE)
-        }
-        children <- xml_children(parent)
-        paths <- vapply(children, xml_path, character(1L))
-        current_index <- match(xml_path(current), paths)
-        if (is.na(current_index)) {
-            return(FALSE)
-        }
-        child_names <- xml_name(children)
+        parent <- s$parent_row[[current]]
+        if (!parent) return(FALSE)
+        children <- syntax_children(s, parent)
+        current_index <- match(current, children)
+        child_names <- s$token[children]
 
         # The whole RHS needs its pipe argument, but independent expressions
         # inside its arguments may move. Keep placeholders and data-mask
         # expressions in the context that supplies their bindings.
         pipes <- which(child_names %in% c("PIPE", "OP-PIPE") |
-                child_names == "SPECIAL" & xml_text(children) %in% c("%>%", "%<>%", "%T>%", "%$%"))
+                child_names == "SPECIAL" & s$text[children] %in% c("%>%", "%<>%", "%T>%", "%$%"))
         if (length(pipes) && current_index > pipes[[1L]]) {
             pipe <- pipes[[1L]]
-            if (refactor_same_node(node, current) || xml_text(children[[pipe]]) == "%$%") return(FALSE)
-            placeholder <- if (child_names[[pipe]] == "SPECIAL") {
-                "boolean(.//PLACEHOLDER | .//SYMBOL[text() = '.' or text() = '`.`'] | .//SYMBOL_FUNCTION_CALL[text() = '.' or text() = '`.`'])"
-            } else {
-                "boolean(.//PLACEHOLDER)"
-            }
-            if (xml_find_lgl_(node, placeholder)) return(FALSE)
+            if (node == current || s$text[[children[[pipe]]]] == "%$%") return(FALSE)
+            leaves <- refactor_leaves(s, node)
+            if (any(s$token[leaves] == "PLACEHOLDER")) return(FALSE)
+            if (child_names[[pipe]] == "SPECIAL" &&
+                    any(s$token[leaves] %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL") &
+                            s$text[leaves] %in% c(".", "`.`"))) return(FALSE)
         }
 
         assignments <- which(child_names %in% c(
@@ -214,14 +241,14 @@ refactor_expression_movable <- function(node, statement) {
             }
         }
 
-        open_parenthesis <- which(child_names == "OP-LEFT-PAREN")
+        open_parenthesis <- which(child_names == "'('")
         if (length(open_parenthesis) &&
                 current_index < open_parenthesis[[1L]]) {
             return(FALSE)
         }
 
         member_operators <- which(child_names %in% c(
-            "OP-DOLLAR", "OP-AT", "NS_GET", "NS_GET_INT"
+            "'$'", "'@'", "NS_GET", "NS_GET_INT"
         ))
         if (length(member_operators) &&
                 current_index > member_operators[[1L]]) {
@@ -233,16 +260,16 @@ refactor_expression_movable <- function(node, statement) {
 
 #' Find expressions beginning at the selection, in document order
 #' @noRd
-refactor_starting_expressions <- function(xdoc, start) {
-    index <- attr(xdoc, "top_level_index", exact = TRUE)
-    syntax <- index$syntax
+refactor_starting_expressions <- function(s, start) {
     line <- start$row + 1L
     col <- start$col + 1L
-    if (is.null(syntax)) {
-        return(xml_find_all_(xdoc, sprintf("descendant::expr[@line1=%d and @col1=%d]", line, col)))
+    row <- navigation_token(list(syntax_data = s), line, col, prefer_start = TRUE)
+    starting <- integer()
+    while (row && s$line1[[row]] == line && s$col1[[row]] == col) {
+        if (s$token[[row]] == "expr") starting <- c(starting, row)
+        row <- s$parent_row[[row]]
     }
-    rows <- which(syntax$line1 == line & syntax$col1 == col & syntax$token == "expr")
-    index$all_nodes[sort(syntax$order_rank[rows])]
+    rev(starting)
 }
 
 #' Compare the rows and columns of any number of positions
@@ -253,30 +280,26 @@ refactor_at_or_before <- function(row, col, other_row, other_col) {
 
 #' Find contiguous statement expressions matching a selected range
 #' @noRd
-refactor_statement_selection <- function(starting, selected_range) {
-    result <- NULL
-    # The first selected statement must begin exactly at the selection's
-    # start. Only its direct siblings can form a contiguous sequence.
-    for (first in starting) {
-        container <- xml_parent(first)
-        if (!refactor_sequence_container(container)) next
-        children <- xml_children(container)
-        children <- children[xml_name(children) == "expr"]
-        line1 <- as.integer(xml_attr(children, "line1")) - 1L
-        col1 <- as.integer(xml_attr(children, "col1")) - 1L
-        line2 <- as.integer(xml_attr(children, "line2")) - 1L
-        col2 <- as.integer(xml_attr(children, "col2"))
-        selected <- which(refactor_at_or_before(selected_range$start$row,
-                selected_range$start$col, line1, col1) &
-                refactor_at_or_before(line2, col2, selected_range$end$row, selected_range$end$col))
-        if (!length(selected) || any(diff(selected) != 1L)) next
-        first_index <- selected[[1L]]
-        last_index <- selected[[length(selected)]]
-        if (line1[[first_index]] != selected_range$start$row || col1[[first_index]] != selected_range$start$col ||
-                line2[[last_index]] != selected_range$end$row || col2[[last_index]] != selected_range$end$col) next
-        result <- list(nodes = children[selected], container = container, range = selected_range)
+refactor_statement_selection <- function(s, starting, selected_range) {
+    # Work out from the deepest expression beginning at the selection.
+    # Its direct statement siblings are already in source order.
+    for (first in rev(starting)) {
+        container <- s$parent_row[[first]]
+        if (!refactor_sequence_container(s, container)) next
+        end <- selected_range$end
+        if (s$line2[[first]] == end$row + 1L && s$col2[[first]] == end$col) {
+            return(list(nodes = first, container = container, range = selected_range))
+        }
+        siblings <- syntax_children(s, container)
+        exprs <- siblings[s$token[siblings] == "expr"]
+        last <- which(s$line2[exprs] == end$row + 1L & s$col2[exprs] == end$col)
+        begin <- match(first, exprs)
+        if (length(last) && begin < last[[1L]]) {
+            return(list(nodes = exprs[seq.int(begin, last[[1L]])],
+                    container = container, range = selected_range))
+        }
     }
-    result
+    NULL
 }
 
 #' Validate that a range lies in one R source region
@@ -313,14 +336,14 @@ refactor_selection_context <- function(uri, workspace, document, item_range) {
         !refactor_range_in_r_region(document, selected_range)) {
         return(NULL)
     }
-    xdoc <- parse_data_xml(parse_data)
-    if (is.null(xdoc)) return(NULL)
-    starting <- refactor_starting_expressions(xdoc, selected_range$start)
+    s <- refactor_syntax(parse_data)
+    if (is.null(s)) return(NULL)
+    starting <- refactor_starting_expressions(s, selected_range$start)
     if (!length(starting)) return(NULL)
-    ends <- which(as.integer(xml_attr(starting, "line2")) == selected_range$end$row + 1L &
-            as.integer(xml_attr(starting, "col2")) == selected_range$end$col)
+    ends <- which(s$line2[starting] == selected_range$end$row + 1L &
+            s$col2[starting] == selected_range$end$col)
     expression <- if (length(ends)) starting[[ends[[length(ends)]]]]
-    statements <- refactor_statement_selection(starting, selected_range)
+    statements <- refactor_statement_selection(s, starting, selected_range)
     if (is.null(expression) && is.null(statements)) {
         return(NULL)
     }
@@ -333,66 +356,49 @@ refactor_selection_context <- function(uri, workspace, document, item_range) {
                 any(missing >= selected_range$start$row & missing <= selected_range$end$row)) {
             return(NULL)
         }
-        if (xml_name(statements$container) != "exprlist") {
+        if (statements$container) {
             # A verified endpoint proves the parent of these contiguous
             # siblings too. Any gap between them was excluded above.
-            span <- refactor_node_range(statements$nodes[[1L]])
+            span <- refactor_node_range(s, statements$nodes[[1L]])
             if (!partial_root_contains(parse_data, span$start, span$end)) return(NULL)
         }
     }
     list(
         parse_data = parse_data,
-        xdoc = xdoc,
+        syntax = s,
         range = selected_range,
         expression = expression,
         statements = statements
     )
 }
 
-#' Return direct token names contained by a parse node
-#' @noRd
-refactor_token_names <- function(node) {
-    xml_name(xml_find_all_(node, ".//*[not(*)]"))
-}
-
-#' Return function-call names contained by a parse node
-#' @noRd
-refactor_call_names <- function(node) {
-    xml_text(xml_find_all_(node, ".//SYMBOL_FUNCTION_CALL"))
-}
-
 #' Detect syntax whose evaluation context cannot safely move
 #' @noRd
-refactor_unsafe_syntax <- function(node, extracting_function = FALSE) {
-    token_names <- refactor_token_names(node)
-    token_text <- xml_text(xml_find_all_(
-        node,
-        ".//LEFT_ASSIGN | .//RIGHT_ASSIGN"
-    ))
-    calls <- refactor_call_names(node)
+refactor_unsafe_syntax <- function(s, node, extracting_function = FALSE) {
+    leaves <- refactor_leaves(s, node)
+    tokens <- s$token[leaves]
+    text <- s$text[leaves]
     unsafe_calls <- c(
         "quote", "substitute", "bquote", "expression", "alist",
         "missing", "match.call", "parent.frame", "sys.call", "sys.calls",
         "sys.frame", "sys.function"
     )
-    if (extracting_function) {
-        unsafe_calls <- c(unsafe_calls, "return", "on.exit", "nargs")
-    }
-    any(token_names %in% c("OP-TILDE", "BREAK", "NEXT")) ||
-        extracting_function && any(token_names %in% c("FUNCTION", "OP-LAMBDA")) ||
-        any(token_text %in% c("<<-", "->>")) ||
-        any(calls %in% unsafe_calls)
+    if (extracting_function) unsafe_calls <- c(unsafe_calls, "return", "on.exit", "nargs")
+    any(tokens %in% c("'~'", "BREAK", "NEXT")) ||
+        extracting_function && any(tokens %in% c("FUNCTION", "OP-LAMBDA", "'\\\\'")) ||
+        any(tokens %in% c("LEFT_ASSIGN", "RIGHT_ASSIGN") & text %in% c("<<-", "->>")) ||
+        any(tokens == "SYMBOL_FUNCTION_CALL" & text %in% unsafe_calls)
 }
 
 #' Parse a simple standalone assignment expression
 #' @noRd
-refactor_assignment_parts <- function(node) {
-    if (!identical(xml_name(node), "expr")) {
+refactor_assignment_parts <- function(s, node) {
+    if (!node || s$token[[node]] != "expr") {
         return(NULL)
     }
-    children <- xml_children(node)
-    children <- children[xml_name(children) != "COMMENT"]
-    names <- xml_name(children)
+    children <- syntax_children(s, node)
+    children <- children[s$token[children] != "COMMENT"]
+    names <- s$token[children]
     operators <- which(names %in% c(
         "LEFT_ASSIGN", "RIGHT_ASSIGN", "EQ_ASSIGN"
     ))
@@ -401,7 +407,7 @@ refactor_assignment_parts <- function(node) {
     }
     operator_index <- operators[[1L]]
     operator <- children[[operator_index]]
-    operator_text <- xml_text(operator)
+    operator_text <- s$text[[operator]]
     if (operator_text %in% c("<<-", "->>")) {
         return(NULL)
     }
@@ -418,16 +424,16 @@ refactor_assignment_parts <- function(node) {
         value <- children[[operator_index - 1L]]
         target <- children[[operator_index + 1L]]
     }
-    target_children <- xml_children(target)
+    target_children <- syntax_children(s, target)
     if (length(target_children) != 1L ||
-            !identical(xml_name(target_children[[1L]]), "SYMBOL")) {
+            !identical(s$token[[target_children[[1L]]]], "SYMBOL")) {
         return(NULL)
     }
     list(
         node = node,
         target = target,
         target_node = target_children[[1L]],
-        name = xml_text(target_children[[1L]]),
+        name = s$text[[target_children[[1L]]]],
         value = value,
         operator = operator_text
     )
@@ -435,25 +441,14 @@ refactor_assignment_parts <- function(node) {
 
 #' Find an assignment ancestor defining a symbol occurrence
 #' @noRd
-refactor_definition_assignment <- function(token_node) {
-    current <- token_node
-    repeat {
-        current <- xml_parent(current)
-        if (inherits(current, "xml_missing") || !length(current)) {
-            return(NULL)
-        }
-        assignment <- refactor_assignment_parts(current)
-        if (!is.null(assignment) &&
-            refactor_range_contains(
-                refactor_node_range(assignment$target),
-                refactor_node_range(token_node)
-            )) {
-            return(assignment)
-        }
-        if (identical(xml_name(current), "exprlist")) {
-            return(NULL)
-        }
+refactor_definition_assignment <- function(s, token) {
+    row <- s$parent_row[[token]]
+    while (row) {
+        assignment <- refactor_assignment_parts(s, row)
+        if (!is.null(assignment) && assignment$target_node == token) return(assignment)
+        row <- s$parent_row[[row]]
     }
+    NULL
 }
 
 #' Collect names visible to generated refactoring bindings
@@ -544,26 +539,10 @@ refactor_reindent_text <- function(text, original_col, prefix,
 #' Find multiline literals and quoted names whose interior whitespace is data
 #' @noRd
 refactor_multiline_quoted_ranges <- function(context) {
-    syntax <- context$parse_data$syntax_data
-    if (!is.null(syntax)) {
-        quoted <- which((syntax$token == "STR_CONST" | startsWith(syntax$token, "SYMBOL")) &
-                syntax$line1 < syntax$line2)
-        return(lapply(quoted, function(i) {
-            list(
-                start = list(row = syntax$line1[[i]] - 1L, col = syntax$col1[[i]] - 1L),
-                end = list(row = syntax$line2[[i]] - 1L, col = syntax$col2[[i]])
-            )
-        }))
-    }
-    quoted <- xml_find_all_(context$xdoc, paste(
-        "//STR_CONST[@line1 < @line2]",
-        "//SYMBOL[@line1 < @line2]",
-        "//SYMBOL_FUNCTION_CALL[@line1 < @line2]",
-        "//SYMBOL_FORMALS[@line1 < @line2]",
-        "//SYMBOL_SUB[@line1 < @line2]",
-        "//SYMBOL_PACKAGE[@line1 < @line2]",
-        sep = " | "))
-    lapply(quoted, refactor_node_range)
+    s <- context$syntax
+    if (is.null(s)) s <- refactor_syntax(context$parse_data)
+    quoted <- which((s$token == "STR_CONST" | startsWith(s$token, "SYMBOL")) & s$line1 < s$line2)
+    lapply(quoted, function(row) refactor_node_range(s, row))
 }
 
 #' Protect leading characters belonging to a multiline literal or quoted name
@@ -635,8 +614,8 @@ refactor_insert_and_replace <- function(document, insertion_point,
 
 #' Return indentation and insertion metadata for a statement
 #' @noRd
-refactor_insertion_context <- function(document, statement) {
-    statement_range <- refactor_node_range(statement)
+refactor_insertion_context <- function(document, s, statement) {
+    statement_range <- refactor_node_range(s, statement)
     row <- statement_range$start$row
     line <- document$line0(row)
     prefix <- substr(line, 1L, statement_range$start$col)
@@ -652,40 +631,39 @@ refactor_insertion_context <- function(document, statement) {
 
 #' Test whether an expression is only a single atomic token
 #' @noRd
-refactor_atomic_expression <- function(node) {
-    terminals <- xml_find_all_(node, ".//*[not(*)]")
-    length(terminals) == 1L && xml_name(terminals[[1L]]) %in% c(
-        "SYMBOL", "NUM_CONST", "STR_CONST", "NULL_CONST"
-    )
+refactor_atomic_expression <- function(s, node) {
+    leaves <- refactor_leaves(s, node)
+    length(leaves) == 1L && s$token[[leaves]] %in% c("SYMBOL", "NUM_CONST", "STR_CONST", "NULL_CONST")
 }
 
 #' Create an extract-variable code action
 #' @noRd
 refactor_extract_variable_action <- function(uri, workspace, document,
     context, client_capabilities = NULL) {
+    s <- context$syntax
     node <- context$expression
-    if (is.null(node) || refactor_atomic_expression(node) ||
-        refactor_unsafe_syntax(node) ||
-        any(refactor_token_names(node) %in% c(
-            "LEFT_ASSIGN", "RIGHT_ASSIGN", "EQ_ASSIGN", "FUNCTION", "OP-LAMBDA"
+    if (is.null(node) || refactor_atomic_expression(s, node) ||
+        refactor_unsafe_syntax(s, node) ||
+        any(s$token[refactor_leaves(s, node)] %in% c(
+            "LEFT_ASSIGN", "RIGHT_ASSIGN", "EQ_ASSIGN", "FUNCTION", "OP-LAMBDA", "'\\\\'"
         ))) {
         return(NULL)
     }
-    statement_context <- refactor_statement_context(node)
+    statement_context <- refactor_statement_context(s, node)
     if (is.null(statement_context)) {
         return(NULL)
     }
-    if (!refactor_expression_movable(node, statement_context$statement) ||
-            refactor_unsafe_syntax(statement_context$statement)) {
+    if (!refactor_expression_movable(s, node, statement_context$statement) ||
+            refactor_unsafe_syntax(s, statement_context$statement)) {
         return(NULL)
     }
     insertion <- refactor_insertion_context(
-        document, statement_context$statement
+        document, s, statement_context$statement
     )
     if (is.null(insertion)) {
         return(NULL)
     }
-    global <- !xml_find_lgl_(statement_context$statement, "boolean(ancestor::expr[FUNCTION or OP-LAMBDA])")
+    global <- refactor_global_statement(s, statement_context$statement)
     if (global && !refactor_index_ready(workspace)) return(NULL)
     name <- refactor_unique_name("extracted_value", workspace, uri, global)
     if (is.null(name)) return(NULL)
@@ -773,15 +751,16 @@ refactor_definition_precedes_read <- function(context, index, definition, read) 
     if (refactor_compare_point(
         definition_range$end, read_range$start) > 0L) return(FALSE)
 
-    token <- xdoc_find_token(
-        context$xdoc,
+    s <- context$syntax
+    token <- navigation_token(
+        list(syntax_data = s),
         definition_range$start$row + 1L,
         definition_range$start$col + 1L
     )
-    if (inherits(token, "xml_missing")) return(FALSE)
-    assignment <- refactor_definition_assignment(token)
+    if (!token) return(FALSE)
+    assignment <- refactor_definition_assignment(s, token)
     if (!is.null(assignment) && refactor_range_contains(
-        refactor_node_range(assignment$node), read_range)) return(FALSE)
+        refactor_node_range(s, assignment$node), read_range)) return(FALSE)
     TRUE
 }
 
@@ -827,28 +806,29 @@ refactor_function_bindings <- function(context) {
 #' @noRd
 refactor_extract_function_action <- function(uri, workspace, document,
     context, client_capabilities = NULL) {
+    s <- context$syntax
     selection <- context$statements
     if (is.null(selection)) {
         node <- context$expression
         if (is.null(node)) {
             return(NULL)
         }
-        statement_context <- refactor_statement_context(node)
+        statement_context <- refactor_statement_context(s, node)
         if (is.null(statement_context)) {
             return(NULL)
         }
-        if (refactor_atomic_expression(node) ||
+        if (refactor_atomic_expression(s, node) ||
             !refactor_expression_movable(
-                node, statement_context$statement
+                s, node, statement_context$statement
             ) ||
             refactor_unsafe_syntax(
-                statement_context$statement,
+                s, statement_context$statement,
                 extracting_function = TRUE
             )) {
             return(NULL)
         }
         selection <- list(
-            nodes = list(node),
+            nodes = node,
             container = statement_context$container,
             range = context$range
         )
@@ -856,39 +836,32 @@ refactor_extract_function_action <- function(uri, workspace, document,
     } else {
         statement <- selection$nodes[[1L]]
     }
-    unsafe <- vapply(
-        selection$nodes,
-        refactor_unsafe_syntax,
-        logical(1L),
-        extracting_function = TRUE
-    )
-    # Replacement assignments rebind their receiver. A helper's local write
-    # cannot update the caller's list, vector or S4 object, and the value of
-    # the assignment is the RHS rather than the updated receiver.
-    replacements <- any(vapply(selection$nodes, function(node) {
-        xml_find_lgl_(node, paste0("boolean(",
-                ".//LEFT_ASSIGN/preceding-sibling::expr[1][not(count(*) = 1 and SYMBOL)] | ",
-                ".//EQ_ASSIGN/preceding-sibling::expr[1][not(count(*) = 1 and SYMBOL)] | ",
-                ".//RIGHT_ASSIGN/following-sibling::expr[1][not(count(*) = 1 and SYMBOL)])"))
-    }, logical(1L)))
-    if (any(unsafe) || replacements) {
-        return(NULL)
+    for (node in selection$nodes) {
+        if (refactor_unsafe_syntax(s, node, extracting_function = TRUE)) return(NULL)
+        leaves <- refactor_leaves(s, node)
+        tokens <- s$token[leaves]
+        if (any(tokens %in% c("SYMBOL", "SYMBOL_FORMALS") & s$text[leaves] == "...")) return(NULL)
+        # Replacement assignments rebind their receiver in the caller.
+        writes <- leaves[tokens %in% c("LEFT_ASSIGN", "EQ_ASSIGN", "RIGHT_ASSIGN")]
+        for (write in writes) {
+            siblings <- syntax_children(s, s$parent_row[[write]])
+            exprs <- siblings[s$token[siblings] == "expr"]
+            if (s$token[[write]] == "RIGHT_ASSIGN") {
+                targets <- exprs[s$order_rank[exprs] > s$order_rank[[write]]]
+                target <- utils::head(targets, 1L)
+            } else {
+                targets <- exprs[s$order_rank[exprs] < s$order_rank[[write]]]
+                target <- utils::tail(targets, 1L)
+            }
+            if (length(target)) {
+                lhs <- syntax_children(s, target)
+                if (length(lhs) != 1L || s$token[[lhs]] != "SYMBOL") return(NULL)
+            }
+        }
     }
-    uses_dots <- vapply(selection$nodes, function(node) {
-        xml_find_lgl_(
-            node,
-            "boolean(.//SYMBOL[text() = '...'] | .//SYMBOL_FORMALS[text() = '...'])"
-        )
-    }, logical(1L))
-    if (any(uses_dots)) {
-        return(NULL)
-    }
-
-    insertion <- refactor_insertion_context(document, statement)
-    if (is.null(insertion)) {
-        return(NULL)
-    }
-    global <- !xml_find_lgl_(statement, "boolean(ancestor::expr[FUNCTION or OP-LAMBDA])")
+    insertion <- refactor_insertion_context(document, s, statement)
+    if (is.null(insertion)) return(NULL)
+    global <- refactor_global_statement(s, statement)
     # A top-level brace or control-flow block still writes into the file's
     # global scope. The selected assignment may be read in another document.
     if (global && (!refactor_index_ready(workspace) || refactor_selection_defines_binding(context))) return(NULL)
@@ -900,10 +873,13 @@ refactor_extract_function_action <- function(uri, workspace, document,
     if (length(bindings$outputs)) {
         last <- selection$nodes[[length(selection$nodes)]]
         # A brace expression returns the value of its last statement.
-        while (refactor_sequence_container(last)) {
-            last <- xml_find_first_(last, "expr[last()]")
+        while (refactor_sequence_container(s, last)) {
+            children <- syntax_children(s, last)
+            statements <- children[s$token[children] == "expr"]
+            if (!length(statements)) return(NULL)
+            last <- statements[[length(statements)]]
         }
-        final_assignment <- refactor_assignment_parts(last)
+        final_assignment <- refactor_assignment_parts(s, last)
         if (is.null(final_assignment) ||
                 !identical(final_assignment$name, bindings$outputs[[1L]])) {
             return(NULL)
@@ -1010,29 +986,30 @@ refactor_declaration_removal_range <- function(document, assignment_range) {
 # A binding read or overloaded operator can force promises or invoke an
 # active binding. Only closed integer/double literal arithmetic within these
 # bounds is movable across an arbitrary consumer (including lazy calls).
-refactor_inline_literal <- function(node, base_operator) {
-    if (xml_find_lgl_(node, "boolean(count(*) = 1 and (NUM_CONST or STR_CONST or NULL_CONST))")) return(TRUE)
-    children <- xml_children(node)
-    parts <- xml_name(children)
+refactor_inline_literal <- function(s, node, base_operator) {
+    children <- syntax_children(s, node)
+    parts <- s$token[children]
+    if (length(parts) == 1L && parts %in% c("NUM_CONST", "STR_CONST", "NULL_CONST")) return(TRUE)
     args <- children[parts == "expr"]
     op <- children[parts != "expr"]
     if (length(op) != 1L || !length(args) || length(args) > 2L ||
-            !xml_text(op) %in% c("+", "-", "*") || !base_operator(op)) return(FALSE)
+            !s$text[[op]] %in% c("+", "-", "*") || !base_operator(op)) return(FALSE)
     all(vapply(args, function(arg) {
-        tokens <- xml_children(arg)
-        if (length(tokens) != 1L || xml_name(tokens) != "NUM_CONST") return(FALSE)
-        value <- tryCatch(str2lang(xml_text(tokens)), error = function(e) NULL)
+        tokens <- syntax_children(s, arg)
+        if (length(tokens) != 1L || s$token[[tokens]] != "NUM_CONST") return(FALSE)
+        value <- tryCatch(str2lang(s$text[[tokens]]), error = function(e) NULL)
         is.numeric(value) && length(value) == 1L && is.finite(value) && abs(value) <= 32767
     }, logical(1L)))
 }
 
-refactor_inline_eager_use <- function(use, eager, base_operator) {
-    while (!refactor_same_node(use, eager)) {
-        parent <- xml_parent(use)
-        children <- xml_children(parent)
-        children <- children[xml_name(children) != "COMMENT"]
-        if (length(children) != 3L || !refactor_same_node(use, children[[1L]]) ||
-                !xml_text(children[[2L]]) %in% c("+", "-", "*", "/", "^", "%%", "%/%") ||
+refactor_inline_eager_use <- function(s, use, eager, base_operator) {
+    while (use != eager) {
+        parent <- s$parent_row[[use]]
+        if (!parent) return(FALSE)
+        children <- syntax_children(s, parent)
+        children <- children[s$token[children] != "COMMENT"]
+        if (length(children) != 3L || use != children[[1L]] ||
+                !s$text[[children[[2L]]]] %in% c("+", "-", "*", "/", "^", "%%", "%/%") ||
                 !base_operator(children[[2L]])) return(FALSE)
         # These primitive operators force the first operand before evaluating
         # the second. An intervening call or an earlier operand could skip or
@@ -1044,28 +1021,34 @@ refactor_inline_eager_use <- function(use, eager, base_operator) {
 
 # Test execution order across standalone brace statements. A block used as an
 # assignment value, call argument or conditional body cannot be stepped over.
-refactor_inline_sequence <- function(assignment, read, literal) {
-    container <- xml_parent(assignment)
-    read_parent <- xml_parent(read)
-    if (!identical(container, read_parent)) {
-        read_range <- refactor_node_range(read)
-        while (xml_name(container) != "exprlist" &&
-                !refactor_range_contains(refactor_node_range(container), read_range)) {
-            if (!literal && xml_find_lgl_(assignment, "boolean(following-sibling::expr)")) return(FALSE)
+refactor_inline_sequence <- function(s, assignment, read, literal) {
+    sibling <- function(row, before = FALSE) {
+        children <- syntax_children(s, s$parent_row[[row]])
+        expr <- children[s$token[children] == "expr"]
+        rank <- s$order_rank[[row]]
+        adjacent <- if (before) utils::tail(expr[s$order_rank[expr] < rank], 1L) else utils::head(expr[s$order_rank[expr] > rank], 1L)
+        if (length(adjacent)) adjacent[[1L]] else 0L
+    }
+    container <- s$parent_row[[assignment]]
+    read_parent <- s$parent_row[[read]]
+    if (container != read_parent) {
+        read_range <- refactor_node_range(s, read)
+        while (container && !refactor_range_contains(refactor_node_range(s, container), read_range)) {
+            if (!literal && sibling(assignment)) return(FALSE)
             assignment <- container
-            container <- xml_parent(assignment)
-            if (!refactor_sequence_container(container)) return(FALSE)
+            container <- s$parent_row[[assignment]]
+            if (!refactor_sequence_container(s, container)) return(FALSE)
         }
         if (!literal) {
-            while (!identical(read_parent, container)) {
-                if (xml_find_lgl_(read, "boolean(preceding-sibling::expr)")) return(FALSE)
+            while (read_parent != container) {
+                if (sibling(read, before = TRUE)) return(FALSE)
                 read <- read_parent
-                read_parent <- xml_parent(read)
-                if (!refactor_sequence_container(read_parent)) return(FALSE)
+                read_parent <- s$parent_row[[read]]
+                if (!refactor_sequence_container(s, read_parent)) return(FALSE)
             }
         }
     }
-    literal || identical(xml_find_first_(assignment, "following-sibling::expr[1]"), read)
+    literal || sibling(assignment) == read
 }
 
 refactor_inline_variable_action <- function(uri, workspace, document,
@@ -1099,44 +1082,44 @@ refactor_inline_variable_action <- function(uri, workspace, document,
         return(NULL)
     }
 
-    xdoc <- parse_data_xml(parse_data)
-    if (is.null(xdoc)) return(NULL)
-    token_node <- xdoc_find_token(
-        xdoc,
+    s <- refactor_syntax(parse_data)
+    if (is.null(s)) return(NULL)
+    token_node <- navigation_token(
+        list(syntax_data = s),
         definition_range$start$row + 1L,
         definition_range$start$col + 1L
     )
-    if (inherits(token_node, "xml_missing")) {
+    if (!token_node) {
         return(NULL)
     }
-    assignment <- refactor_definition_assignment(token_node)
+    assignment <- refactor_definition_assignment(s, token_node)
     if (is.null(assignment)) {
         return(NULL)
     }
-    parent <- xml_parent(assignment$node)
-    if (!refactor_sequence_container(parent) ||
-            refactor_unsafe_syntax(assignment$value)) {
+    parent <- s$parent_row[[assignment$node]]
+    if (!refactor_sequence_container(s, parent) ||
+            refactor_unsafe_syntax(s, assignment$value)) {
         return(NULL)
     }
 
     removal_range <- refactor_declaration_removal_range(
-        document, refactor_node_range(assignment$node)
+        document, refactor_node_range(s, assignment$node)
     )
     if (is.null(removal_range)) {
         return(NULL)
     }
-    read_node <- xdoc_find_token(
-        xdoc,
+    read_node <- navigation_token(
+        list(syntax_data = s),
         read_range$start$row + 1L,
         read_range$start$col + 2L
     )
-    if (inherits(read_node, "xml_missing") || !refactor_range_equal(refactor_node_range(read_node), read_range)) {
+    if (!read_node || !refactor_range_equal(refactor_node_range(s, read_node), read_range)) {
         return(NULL)
     }
-    read_statement <- refactor_statement_context(xml_parent(read_node))
+    read_statement <- refactor_statement_context(s, s$parent_row[[read_node]])
     if (is.null(read_statement) ||
-            !refactor_expression_movable(xml_parent(read_node), read_statement$statement) ||
-            refactor_unsafe_syntax(read_statement$statement)) {
+            !refactor_expression_movable(s, s$parent_row[[read_node]], read_statement$statement) ||
+            refactor_unsafe_syntax(s, read_statement$statement)) {
         return(NULL)
     }
 
@@ -1145,29 +1128,30 @@ refactor_inline_variable_action <- function(uri, workspace, document,
     # Keep such reads before any intervening computation.
     base_operator <- function(operator) {
         if (is.null(parse_data$syntax_data)) return(FALSE)
-        name <- xml_text(operator)
-        at <- refactor_node_range(operator)$start
+        name <- s$text[[operator]]
+        at <- refactor_node_range(s, operator)$start
         if (length(navigation_definitions(parse_data, at$row + 1L, at$col + 1L, name, last = TRUE))) return(FALSE)
         if (!is.function(workspace$guess_namespace)) return(TRUE)
         owner <- call_with_optional_uri(workspace$guess_namespace, name, isf = TRUE, uri = uri)
         is.null(owner) || identical(owner, "base")
     }
-    literal <- refactor_inline_literal(assignment$value, base_operator)
-    if (!refactor_inline_sequence(assignment$node, read_statement$statement, literal)) return(NULL)
+    literal <- refactor_inline_literal(s, assignment$value, base_operator)
+    if (!refactor_inline_sequence(s, assignment$node, read_statement$statement, literal)) return(NULL)
     if (!literal) {
-        use <- xml_parent(read_node)
-        target <- refactor_assignment_parts(read_statement$statement)
+        use <- s$parent_row[[read_node]]
+        target <- refactor_assignment_parts(s, read_statement$statement)
         eager <- if (is.null(target)) read_statement$statement else target$value
-        if (!refactor_inline_eager_use(use, eager, base_operator)) return(NULL)
-        writes <- xml_find_all_(read_statement$statement, ".//LEFT_ASSIGN | .//EQ_ASSIGN | .//RIGHT_ASSIGN")
+        if (!refactor_inline_eager_use(s, use, eager, base_operator)) return(NULL)
+        leaves <- refactor_leaves(s, read_statement$statement)
+        writes <- leaves[s$token[leaves] %in% c("LEFT_ASSIGN", "EQ_ASSIGN", "RIGHT_ASSIGN")]
         for (write in writes) {
-            if (refactor_compare_point(refactor_node_range(xml_parent(write))$end,
+            if (refactor_compare_point(refactor_node_range(s, s$parent_row[[write]])$end,
                     read_range$start) <= 0L) return(NULL)
         }
     }
 
     value_text <- refactor_range_text(
-        document, refactor_node_range(assignment$value)
+        document, refactor_node_range(s, assignment$value)
     )
     edits <- list(
         text_edit(refactor_lsp_range(document, removal_range), ""),

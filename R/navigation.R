@@ -87,6 +87,13 @@ navigation_exclude_masked <- function(syntax, records, masked) {
     navigation_parse_data(syntax, records)
 }
 
+# Binary lookup returns an index into the ordered terminal rows.
+syntax_token_index <- function(syntax, line, col) {
+    .Call("navigation_find_token_c", PACKAGE = "languageserver",
+        syntax$tokens$line1, syntax$tokens$col1, syntax$tokens$line2, syntax$tokens$col2,
+        syntax$tokens$is_string, as.integer(c(line, col)))
+}
+
 #' Find a token using the shared terminal interval index
 #'
 #' At a shared boundary, providers can prefer specific tokens that start
@@ -96,14 +103,12 @@ navigation_token <- function(parse_data, line, col, prefer_start = NULL) {
     syntax <- parse_data$syntax_data
     if (is.null(syntax)) return(NULL)
     rows <- syntax$terminals
-    selected <- .Call("navigation_find_token_c", PACKAGE = "languageserver",
-        syntax$tokens$line1, syntax$tokens$col1, syntax$tokens$line2, syntax$tokens$col2,
-        syntax$tokens$is_string, as.integer(c(line, col)))
+    selected <- syntax_token_index(syntax, line, col)
     if (!selected) return(0L)
     if (!is.null(prefer_start) && selected < length(rows)) {
         following <- rows[[selected + 1L]]
         if (syntax$line1[[following]] == line && syntax$col1[[following]] == col &&
-                syntax$token[[following]] %in% prefer_start) return(following)
+                (isTRUE(prefer_start) || syntax$token[[following]] %in% prefer_start)) return(following)
     }
     rows[[selected]]
 }
