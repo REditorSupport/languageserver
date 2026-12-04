@@ -32,6 +32,13 @@ test_that("native offsets agree with Unicode scalar boundaries in any order", {
     latin <- iconv("a\u00e9z", from = "UTF-8", to = "latin1")
     expect_identical(tree_byte_point(list(row = 0L, col = 2L), latin, cache), c(0L, 3L))
     expect_identical(tree_byte_point(list(row = 1L, col = NA_integer_), latin, cache), c(1L, NA_integer_))
+    # An unmarked string uses the original locale's character boundaries
+    # before the prefix is translated for Tree-sitter.
+    withr::local_locale(c(LC_CTYPE = "C"))
+    native <- rawToChar(as.raw(c(97, 233, 120)))
+    observed <- function(expr) tryCatch(expr, error = conditionMessage)
+    expect_identical(observed(tree_byte_point(list(row = 0L, col = 2L), native, cache)),
+        observed(c(0L, nchar(enc2utf8(substr(native, 1L, 2L)), type = "bytes"))))
 })
 
 test_that("selection on an indexed long line follows changed text and moved rows", {
