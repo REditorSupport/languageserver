@@ -1,3 +1,5 @@
+#' @inheritParams optional-server-objects
+#' @noRd
 rename_document_complete <- function(doc, uri, token, definition_key) {
     data <- doc$parse_data
     if (is.null(data) || !identical(doc$content, doc$parsed_content) ||
@@ -50,6 +52,8 @@ rename_target_scope <- function(parsed, name, key) {
 # Detect collisions in both directions. A changed use must not resolve to an
 # inner binding, and existing free uses of the new name must not become bound
 # by the renamed declaration. Only the two indexed spellings are inspected.
+#' @inheritParams server-objects
+#' @noRd
 rename_lexical_conflict <- function(workspace, doc, selected, new, owner_uri, owner_scope, indexed_new) {
     if (is.null(owner_scope) || (owner_scope && !identical(doc$uri, owner_uri))) return(FALSE)
     parsed <- doc$parse_data
@@ -120,6 +124,8 @@ data_column_rename_error <- function(id) {
 
 # A data.frame field can also be selected through its constructor tag or $.
 # Protect those entry points when the member edit would miss a masked read.
+#' @inheritParams server-objects
+#' @noRd
 data_column_member_conflict <- function(workspace, owner, target, row, name, uris) {
     syntax <- owner$parse_data$syntax_data
     if (!row || !syntax$token[[row]] %in% c("SYMBOL_SUB", "STR_CONST")) return(FALSE)
@@ -172,6 +178,11 @@ data_mask_capture_rows <- function(mask, name) {
     }), use.names = FALSE)
 }
 
+#' Check whether lexical rename can account for all uses in a document
+#' @inheritParams optional-server-objects
+#' @returns (`Response | NULL`) An error response describing the conflicting or incomplete
+#'   lookup, or `NULL` when the document passes these checks.
+#' @noRd
 rename_lexical_document_error <- function(id, doc, uri, token, key, new_name = NULL) {
     if (!rename_document_complete(doc, uri, token, key)) return(rename_incomplete_error(id))
     syntax <- doc$parse_data$syntax_data
@@ -207,6 +218,11 @@ rename_lexical_document_error <- function(id, doc, uri, token, key, new_name = N
     NULL
 }
 
+#' Locate the source range that a rename request can replace
+#' @inheritParams server-objects
+#' @param point Zero-based row and code-point column of the target.
+#' @returns (`Response`) The range to rename, or an error response if the target cannot be renamed.
+#' @noRd
 prepare_rename_reply <- function(id, uri, workspace, document, point) {
     if (!check_r_region(document, point)) {
         return(ResponseErrorMessage$new(
@@ -321,6 +337,8 @@ rename_roxygen_names <- function(text, offset) {
 }
 
 #' Rename attached @param tags only for formal declarations selected by Rename
+#' @inheritParams server-objects
+#' @returns A list of text edits, possibly empty, or `NULL` if a grouped tag cannot represent the new name.
 #' @noRd
 rename_roxygen_edits <- function(document, formal, new_name) {
     parsed <- document$parse_data
@@ -329,13 +347,41 @@ rename_roxygen_edits <- function(document, formal, new_name) {
     row <- member_navigation_token(parsed, point)
     if (!row || syntax$token[[row]] != "SYMBOL_FORMALS" ||
             !equal_range(navigation_range(document, syntax, row), formal$range)) return(list())
+    name <- reference_symbol_names(syntax$text[[row]])
+    quote_label <- grepl("[[:space:],`]", new_name)
+    replacement <- if (quote_label) quote_completion_name(new_name) else new_name
+    edits <- list()
+    tag_edits <- function(line, offset) {
+        parameters <- rename_roxygen_names(document$content[[line + 1L]], offset)
+        matches <- Filter(function(parameter) identical(parameter$name, name), parameters)
+        # Only a whole roxygen label can be quoted. Quoting an individual
+        # name changes how the other names and the description are parsed.
+        if (length(matches) && length(parameters) > 1L && quote_label) return(NULL)
+        lapply(matches, function(parameter) {
+            text_edit(range(document$to_lsp_position(line, parameter$start),
+                    document$to_lsp_position(line, parameter$end)), replacement)
+        })
+    }
+    # Verified typed tags may be separated from their declaration by blank
+    # lines or comments. Each union shares a single parameter-name spelling.
+    sites <- attr(parsed$member_data$type_hints, "occurrences", exact = TRUE)
+    typed <- NULL
+    if (length(sites$parameter_row)) {
+        owner <- syntax$parent_row[[row]]
+        keep <- !is.na(sites$parameter_row) & sites$function_row == syntax$line1[[owner]] - 1L &
+            sites$function_col == syntax$col1[[owner]] - 1L
+        typed <- unique(sites[keep, c("parameter_row", "parameter_start"), drop = FALSE])
+        for (i in seq_len(nrow(typed))) {
+            tag <- tag_edits(typed$parameter_row[[i]], typed$parameter_start[[i]])
+            if (is.null(tag)) return(NULL)
+            edits <- c(edits, tag)
+        }
+    }
     declaration <- rename_function_declaration(syntax, row)
-    if (!declaration) return(list())
+    if (!declaration) return(edits)
     first <- syntax$line1[[declaration]]
     prefix <- substr(document$content[[first]], 1L, syntax$col1[[declaration]] - 1L)
-    if (first <= 1L || nzchar(trimws(prefix)) || !startsWith(trimws(document$content[[first - 1L]]), "#'")) return(list())
-    name <- reference_symbol_names(syntax$text[[row]])
-    edits <- list()
+    if (first <= 1L || nzchar(trimws(prefix)) || !startsWith(trimws(document$content[[first - 1L]]), "#'")) return(edits)
     # Look up only the contiguous roxygen block immediately above this
     # declaration. Text resembling a tag inside a string is not a comment.
     first_comment <- first
@@ -350,7 +396,6 @@ rename_roxygen_edits <- function(document, formal, new_name) {
     }
     if (first_comment == first) return(edits)
     rows <- seq.int(first_comment, first - 1L)
-    replacement <- if (grepl("[[:space:],]", new_name)) quote_completion_name(new_name) else new_name
     for (row in rows) {
         text <- document$content[[row]]
         tag <- regexpr("^[[:space:]]*#'[[:space:]]*@param(?:[[:space:]]+|$)", text, perl = TRUE)
@@ -368,18 +413,18 @@ rename_roxygen_edits <- function(document, formal, new_name) {
                 break
             }
         }
-        if (interrupted) next
-        names <- rename_roxygen_names(text, offset)
-        for (parameter in names) {
-            if (!identical(parameter$name, name)) next
-            edits[[length(edits) + 1L]] <- text_edit(range(
-                start = document$to_lsp_position(name_row - 1L, parameter$start),
-                end = document$to_lsp_position(name_row - 1L, parameter$end)), replacement)
-        }
+        if (interrupted || any(typed$parameter_row == name_row - 1L & typed$parameter_start == offset)) next
+        tag <- tag_edits(name_row - 1L, offset)
+        if (is.null(tag)) return(NULL)
+        edits <- c(edits, tag)
     }
     edits
 }
 
+#' Build a workspace edit for a renamed symbol
+#' @inheritParams server-objects
+#' @returns (`Response`) The workspace edit, an empty response when there are no edits,
+#'   or an error response if the rename cannot proceed.
 #' @noRd
 rename_reply <- function(id, uri, workspace, document, point, newName) {
     if (!is.character(newName) || length(newName) != 1L || is.na(newName) || !nzchar(newName)) {
@@ -396,23 +441,36 @@ rename_reply <- function(id, uri, workspace, document, point, newName) {
         refs <- references_reply(id, uri, workspace, document, point, for_rename = TRUE, new_name = newName)
     }
     if (!is.null(refs$error)) return(refs)
+    formal <- attr(refs$result, "rename_formal", exact = TRUE)
+    topic <- attr(refs$result, "rename_topic", exact = TRUE)
+    if (!is.null(formal) || !is.null(topic)) {
+        owner_uri <- if (is.null(topic)) formal$uri else topic$uri
+        owner <- workspace$documents$get(owner_uri, NULL)
+        extra <- roxygen_topic_rename(workspace, owner, topic$name, newName, if (is.null(topic)) formal, owner_uri)
+        if (!is.null(extra$problem)) return(ResponseErrorMessage$new(id, "RequestFailed", extra$problem))
+        if (length(extra$locations)) refs$result <- c(refs$result, extra$locations)
+    }
     uris <- vapply(refs$result, function(ref) ref$uri, character(1L))
     groups <- split(seq_along(uris), factor(uris, levels = unique(uris)))
     replacement <- quote_completion_name(newName)
     result <- lapply(groups, function(indices) {
         lapply(refs$result[indices], function(ref) {
             quote <- attr(ref, "spelling", exact = TRUE)
-            text <- if (length(quote) && nzchar(quote)) encodeString(newName, quote = quote) else replacement
+            roxygen_label <- attr(ref, "roxygen_label", exact = TRUE)
+            text <- if (!is.null(roxygen_label)) roxygen_label else if (isTRUE(attr(ref, "roxygen_type", exact = TRUE))) newName else
+                if (length(quote) && nzchar(quote)) encodeString(newName, quote = quote) else replacement
             fragment <- attr(ref, "fragment", exact = TRUE)
             if (!is.null(fragment)) text <- glue_encode_text(fragment, text)
             text_edit(range = ref$range, new_text = text)
         })
     })
-    formal <- attr(refs$result, "rename_formal", exact = TRUE)
     if (!is.null(formal)) {
         doc <- workspace$documents$get(formal$uri, NULL)
         if (!is.null(doc)) {
             documentation <- rename_roxygen_edits(doc, formal, newName)
+            if (is.null(documentation)) {
+                return(ResponseErrorMessage$new(id, "RequestFailed", "The new name cannot be represented in this grouped roxygen tag"))
+            }
             if (length(documentation)) result[[formal$uri]] <- c(result[[formal$uri]], documentation)
         }
     }

@@ -35,7 +35,26 @@ outgoing <- c(
     "client/registerCapability", "client/unregisterCapability", "window/showMessage",
     "workspace/semanticTokens/refresh"
 )
-methods <- c(requests, notifications, outgoing)
+# Embedded hosts negotiate pull diagnostics independently of the native registry.
+dispatch <- languageserver::run_embedded()
+embedded_message <- function(method, params, id = NULL) {
+    packet <- list(jsonrpc = "2.0", method = method, params = params)
+    packet$id <- id
+    replies <- dispatch(jsonlite::toJSON(packet, auto_unbox = TRUE))
+    if (length(replies)) jsonlite::fromJSON(replies[[1L]], simplifyVector = FALSE)
+}
+init <- embedded_message("initialize", list(capabilities = list(
+    workspace = list(diagnostics = list(refreshSupport = TRUE)))), 1L)
+embedded_message("initialized", list())
+pull_method <- "textDocument/diagnostic"
+diagnostic <- embedded_message(pull_method, list(textDocument = list(uri = "untitled:example.R")), 2L)
+refresh <- embedded_message("workspace/didChangeConfiguration", list(settings = list(diagnostics = FALSE)))
+stopifnot(is.list(init$result$capabilities$diagnosticProvider),
+    identical(diagnostic$result$kind, "full"), identical(refresh$method, "workspace/diagnostic/refresh"))
+invisible(embedded_message("shutdown", list(), 3L))
+embedded_message("exit", list())
+
+methods <- c(requests, notifications, outgoing, pull_method, refresh$method)
 features <- tools::parse_Rd("man/languageserver-capabilities.Rd")
 # Roxygen renders inline method names starting with `$/` as verbatim text.
 inline <- c(rd_nodes(features, "\\code"), rd_nodes(features, "\\verb"))
@@ -65,5 +84,6 @@ for (i in seq_along(items)) {
         stop(key, " has documented default ", actual, " but the R default is ", expected, call. = FALSE)
     }
 }
-cat("Checked", length(requests), "requests,", length(notifications), "notifications,",
-    length(outgoing), "outgoing messages and", length(defaults), "setting defaults.\n")
+cat("Checked", length(requests), "native requests,", length(notifications), "notifications,",
+    length(outgoing), "outgoing messages, embedded pull diagnostics and refresh, and",
+    length(defaults), "setting defaults.\n")

@@ -11,7 +11,9 @@ An implementation of the Language Server Protocol for R. The Language Server pro
 \details{
 To try the editor features, open the installed walkthrough with
 \code{vignette("quick-start", package = "languageserver")}.
-Consult \code{\link[=run]{run()}} for startup and transport options. Use the help topics on
+Use \code{\link[=run]{run()}} for an editor that launches an R process, or \code{\link[=run_embedded]{run_embedded()}}
+for an editor host that exchanges messages in a dedicated R runtime.
+Use the help topics on
 \link[=languageserver-settings]{server settings},
 \link[=languageserver-backends]{diagnostics and formatting backends}, and
 \link[=languageserver-capabilities]{editor features} to configure your editor.

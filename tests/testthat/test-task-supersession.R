@@ -41,6 +41,7 @@ test_that("superseded parses discard results and reuse a finishing worker", {
     manager$run_tasks()
     expect_true(private$running_tasks$has("doc"))
     expect_equal(private$pending_tasks$size(), 1L)
+    expect_identical(manager$work_counts(), c(queued = 1L, running = 0L))
     state$ready <- TRUE
     manager$check_tasks()
     expect_length(state$delivered, 0L)

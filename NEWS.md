@@ -1,5 +1,80 @@
 # languageserver (development version)
 
+- Speed up package workspace indexing by prioritizing source files over
+  background metadata jobs, sharing equivalent S3 lookups and storing smaller
+  disk summaries. The server renders documentation for closed-file functions
+  on first use. Existing workspace index caches rebuild once after updating.
+
+- Show the number of remaining R package metadata jobs in the editor, including
+  after workspace files have finished indexing.
+
+- Reuse recently completed package metadata for up to ten minutes when opening
+  R files with the same imports. Compact cache entries keep more import
+  combinations in memory. Qualifying a package that was successfully attached,
+  such as calling `R6::R6Class()` after `library(R6)`, can reuse its result.
+  Overlapping workers now preserve the latest package metadata after a save,
+  including when a fresh result is usable only for the waiting documents.
+
+- Use incremental tree-sitter syntax trees for completion in open R documents
+  and executable R Markdown and Quarto cells. Typing a qualified name such as
+  `stats::med` can use the available package information immediately. Simple
+  accessor edits can also return a current outline and folding ranges while
+  background analysis runs. Large files and slow syntax queries fall back to
+  the normal analysis path to keep the editor responsive.
+
+- Preserve the scope of surrounding functions during recovery from an isolated
+  unfinished accessor. A top-level `box$` following a long function now
+  offers fields of the global `box` even if the function defines its own.
+
+- Offer member completion for package objects when `library()` or `require()`
+  is called inside `suppressPackageStartupMessages()`, `try()`, `tryCatch()`,
+  or another supported base R wrapper, including on the first completion request.
+
+- Add `run_embedded()` to serve open R documents over JSON-RPC messages
+  in a dedicated webR worker or another R host without subprocesses.
+  Notebook cells resolve symbols in their owning workspace folder, generated
+  package definitions open read-only, and R Markdown and Quarto diagnostics
+  identify errors in individual R chunks. Hosts can supply the execution
+  session's package search order, including attached packages whose metadata
+  the server cannot inspect.
+
+- Fix a native symbol collision that broke `collections` stack operations
+  when languageserver was loaded first in webR (#902).
+
+- Member providers and S3 dispatch now read types from roxygen `@param` and
+  `@return` descriptions. In this example, `box$` inside the function and
+  `copy_box(Box$new())$` at the call site both offer `value`. A function that
+  sometimes returns `NULL` can use `` @return (`Box | NULL`) ``.
+  A description can also begin with an Rd marker such as `[\code{Box}]`.
+  A hint after grouped parameter names applies to each argument. Enable
+  `r.lsp.roxygen_advisory_type_hints` (off by default) to use verified
+  Markdown class links such as `` [`Box`] `` and class descriptions for member completion.
+  S3 dispatch and Rename require explicit type markers. Set
+  `r.lsp.roxygen_type_hints` to `false` to disable documentation-derived inference.
+  Renaming a generator updates its references in type annotations.
+  A function can inherit argument hints from a local source topic with
+  `@inheritParams donor`, `@inherit donor params`, or `@inherit donor`.
+  Local `@param` descriptions take precedence. Renaming a donor function
+  also updates verified references to its default topic name in these tags. R6 `@field`, S4 `@slot` and S7 `@prop`
+  support the same syntax. In the example below, completion inside
+  `stored_value()` follows the `ANY` slot and offers the box's `value` field.
+
+  ```r
+  Box <- R6::R6Class("Box", public = list(value = 1L))
+
+  #' @slot contents (`Box`) The stored box.
+  Crate <- methods::setClass("Crate", slots = c(contents = "ANY"))
+  #' @param crate (`Crate`) A crate to inspect.
+  stored_value <- function(crate) crate@contents$value
+  stored_value(Crate(contents = Box$new()))  # 1L
+
+  #' @param box (`Box`) A box to copy.
+  #' @return [\code{Box}] A copy of the box.
+  copy_box <- function(box) box$clone()
+
+  copy_box(Box$new())$value  # 1L
+  ```
+
 - Rename and Find References distinguish lexical variables from column names
   in data.table queries and common dplyr and base R data masks. An explicit
   `.env$name` selects the enclosing binding. Rename declines edits when a

@@ -18,6 +18,12 @@ To return to the CRAN release, run `install.packages("languageserver", repos = "
 
 For a minimal development installation, add `roxygen2` if you want structured help from local `#'` comments, and `stringi` for ICU-based Unicode matching and detection of legacy-encoded files. The server reads UTF-8 and byte-order-marked UTF-16 and UTF-32 source files with base R. CRAN 0.3.22 installs both packages as dependencies.
 
+## Try the latest changes
+
+- **Use documented types in your editor.** Mark a parameter or return value with an R class and request member completion on it. Use Go to Type Definition on the annotated parameter to open its class, or rename the generator from its declaration to update verified annotations. Local topics can share parameter descriptions through `@inheritParams`. [Roxygen type hints](roxygen-type-hints.html)
+- **Keep editing while the project is analyzed.** Try completion after `stats::med` or a member prefix in an open R file or executable cell. A current tree-sitter syntax tree can serve eligible edits while R analysis continues. Package indexing now reports pending metadata jobs separately and can reuse validated metadata when files share imports. [Read code while you type](reading-code.html#read-code-while-you-type) · [Track package indexing](navigation.html#track-package-indexing)
+- **Embed the server in a notebook or webR worker.** A host can exchange JSON-RPC messages directly with `run_embedded()`, supply the execution session’s package search order, and request diagnostics for its open R buffers. [Embedded hosts and webR](embedded.html) · [Embedded API](../reference/run_embedded.html)
+
 ## Edit R inside a glue string
 
 ```r

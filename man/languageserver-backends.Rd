@@ -5,10 +5,13 @@
 \alias{diagnostics}
 \title{Diagnostics and formatting backends}
 \description{
-The server uses \strong{lintr} for diagnostics and \strong{styler} for formatting by default. You
-can also use the \strong{Jarl} and \strong{Air} executables, supply a custom R backend, or change
-the styler style in the server's R profile. The \link[=languageserver-settings]{settings reference} covers \code{diagnostics_backend}, \code{formatting_backend},
+The workspace server started by \code{\link[=run]{run()}} uses \strong{lintr} for diagnostics and \strong{styler}
+for formatting by default. You can also use the \strong{Jarl} and \strong{Air} executables,
+supply a custom R backend, or change the styler style in the server's R profile. The \link[=languageserver-settings]{settings reference} covers \code{diagnostics_backend}, \code{formatting_backend},
 and \code{backend_options}. \href{https://reditorsupport.github.io/languageserver/articles/diagnostics-formatting.html}{Choose a built-in backend}
+With \code{\link[=run_embedded]{run_embedded()}}, a host pulls syntax diagnostics, can check infix spacing with
+lintr, and can format a whole document with styler. See the
+\href{https://reditorsupport.github.io/languageserver/articles/embedded.html}{embedded host guide}.
 }
 \section{Change how styler formats a selection}{
 The default formatting style is \code{styler::tidyverse_style(indent_by = options$tabSize)}.

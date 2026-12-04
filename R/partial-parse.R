@@ -237,6 +237,46 @@ projection_statement_gap <- function(data, line, col) {
     any(data$parent == inner & data$token == "'{'")
 }
 
+standalone_accessor_line <- function(text) {
+    grepl("^[[:blank:]]*([[:alpha:]]|[.](?![[:digit:]]))[[:alnum:]_.]*(:::?|[$@])[[:blank:]]*$",
+        text, perl = TRUE)
+}
+
+# A lone unfinished accessor reads a receiver but introduces no binding. Keep
+# the R expressions on either side when the projection erased only that read.
+# In particular, a long function before the gap still owns its local writes.
+member_projection_reusable <- function(content, recovery, expr, incomplete_lines, tree_gap = NULL,
+    recovery_tree = tree_sitter_new) {
+    if (length(incomplete_lines) != 1L || !length(expr) ||
+            !identical(incomplete_lines, recovery$incomplete_lines)) return(FALSE)
+    line <- incomplete_lines[[1L]] + 1L
+    if (!standalone_accessor_line(content[[line]]) ||
+            nzchar(trimws(recovery$content[[line]])) ||
+            !identical(content[-line], recovery$content[-line]) ||
+            !projection_statement_gap(recovery$syntax, line, 1L)) return(FALSE)
+
+    refs <- attr(expr, "srcref")
+    if (length(refs) != length(expr)) return(FALSE)
+    enclosing <- which(vapply(refs, function(ref) ref[[7L]] <= line && line <= ref[[8L]], logical(1L)))
+    if (!length(enclosing)) return(TRUE)
+    if (length(enclosing) != 1L) return(FALSE)
+    i <- enclosing[[1L]]
+    item <- expr[[i]]
+    if (length(item) != 3L || !member_head(item, "<-") || !is.symbol(item[[2L]]) ||
+            !member_head(item[[3L]], "function") || length(item[[3L]]) < 3L ||
+            !member_head(item[[3L]][[3L]], "{")) return(FALSE)
+    # R alone proves the common final-body case. In the middle of a function
+    # the original, unprojected tree must also place the accessor directly in
+    # a statement list. A line that belongs to a surrounding call is unsafe.
+    if (line + 1L == refs[[i]][[8L]] && grepl("^[[:blank:]]*}[[:blank:]]*$", content[[line + 1L]])) {
+        return(TRUE)
+    }
+    if (identical(tree_gap, incomplete_lines)) return(TRUE)
+    tree <- recovery_tree(content)
+    on.exit(tree_sitter_release(list(tree)))
+    tree_sitter_gap(tree, line - 1L)
+}
+
 # Retain the completed top-level prefix, including comments and earlier
 # semicolon-separated statements on the broken line. The first detached
 # operator/delimiter belongs to the unfinished expression, as does an
@@ -290,10 +330,48 @@ partial_token_context <- function(data, incomplete_lines) {
     data
 }
 
-recover_partial_content <- function(content, srcfile, error, include_tokens = TRUE, member_hints = FALSE) {
+# R's failed original parse can still have fully reduced top-level statements.
+# Certify only an exact, line-separated prefix with the same root extents in
+# the successful projection. An orphaned child of an unreduced expression
+# must never become a top-level binding when recovery discards its parent.
+member_verified_restart <- function(content, projected, incomplete, original, recovered) {
+    if (!length(incomplete) || !length(original$id) || !length(recovered$id)) return(NULL)
+    line <- incomplete[[1L]] + 1L
+    expr <- c("expr", "expr_or_assign_or_help")
+    projected_roots <- which(recovered$parent == 0L & recovered$token %in% expr)
+    enclosing <- projected_roots[recovered$line1[projected_roots] < line & recovered$line2[projected_roots] >= line]
+    # The enclosing expression may have been repaired. Restart at its header,
+    # leaving its entire body to the usual bounded recovery.
+    if (length(enclosing)) line <- min(recovered$line1[enclosing])
+    if (line <= 1L) return(NULL)
+    before <- seq_len(line - 1L)
+    if (!identical(content[before], projected[before])) return(NULL)
+    significant <- !original$token %in% c("COMMENT", "LINE_DIRECTIVE", "';'")
+    roots <- which(original$parent == 0L & significant & original$line1 < line)
+    if (!length(roots) || any(!original$token[roots] %in% expr) || any(original$line2[roots] >= line)) {
+        return(NULL)
+    }
+    # Do not certify the start of a continued expression or a child of a
+    # missing parent that the original parser never reduced.
+    prefix_nodes <- original$line1 < line & significant
+    unresolved <- original$parent > 0L & !original$parent %in% original$id
+    if (any(prefix_nodes & unresolved)) return(NULL)
+    # A complete expression can share the damaged physical line after a
+    # semicolon. Leave split-line recovery to the existing bounded path.
+    if (any(original$token == "';'" & original$line1 == line)) return(NULL)
+    current <- projected_roots[recovered$line1[projected_roots] < line]
+    if (length(current) != length(roots) || any(recovered$line2[current] >= line)) return(NULL)
+    matched <- all(vapply(c("line1", "col1", "line2", "col2"), function(key) {
+        identical(original[[key]][roots], recovered[[key]][current])
+    }, logical(1L)))
+    if (matched) line
+}
+
+recover_partial_content <- function(content, srcfile, error, include_tokens = TRUE, member_hints = FALSE, row_offset = 0L, verify_member_prefix = FALSE) {
     data <- utils::getParseData(srcfile)
     prefix_only <- is.null(data)
     if (prefix_only) data <- parse_prefix_data(content, error)
+    original <- if (verify_member_prefix && !prefix_only) data
     if (length(data$id)) {
         # An error can leave positive parent IDs whose rows were never reduced.
         missing_parent <- data$parent > 0L & !(data$parent %in% data$id)
@@ -383,6 +461,16 @@ recover_partial_content <- function(content, srcfile, error, include_tokens = TR
     incomplete <- which(content != projected) - 1L
     if (!is.null(attr(expr, "srcfile"))) projected <- attr(expr, "srcfile")$lines
     tokens <- if (include_tokens) partial_semantic_data(data, content, token, terminals, gap_data)
+    # A repaired trailing operator can preserve its function in the token
+    # tree even when the structural projection discards the whole statement.
+    type_hints <- hint_comments <- damaged_type_blocks <- NULL
+    if (include_tokens && (roxygen_has_type_span(content) || roxygen_has_topic_tags(content))) {
+        type_hints <- member_roxygen_type_index(content, tokens, row_offset)
+        comments <- which(data$token == "COMMENT" & startsWith(data$text, "#'"))
+        comments <- comments[trimws(content[data$line1[comments]]) == trimws(data$text[comments])]
+        hint_comments <- data$line1[comments] + row_offset
+        damaged_type_blocks <- roxygen_damaged_type_blocks(data, comments, row_offset)
+    }
     syntax <- if (!is.null(gap_data)) gap_data else if (include_tokens) utils::getParseData(expr)
     inlay_lines <- incomplete
     if (length(inlay_lines) && (inherits(error, c("invalidRawLiteral", "unrecognizedEscape")) ||
@@ -392,9 +480,11 @@ recover_partial_content <- function(content, srcfile, error, include_tokens = TR
         through <- max(c(0L, data$line2[data$terminal])) - 1L
         inlay_lines <- inlay_lines[inlay_lines < through]
     }
-    list(content = projected, expr = expr, syntax = syntax,
+    restart <- if (!is.null(original)) member_verified_restart(content, projected, incomplete, original, syntax)
+    list(content = projected, expr = expr, syntax = syntax, member_restart = restart,
         token_data = partial_token_context(tokens, incomplete), incomplete_lines = incomplete,
-        inlay_fallback_lines = inlay_lines, member_packages = member_packages)
+        inlay_fallback_lines = inlay_lines, member_packages = member_packages, type_hints = type_hints, hint_comments = hint_comments,
+        damaged_type_blocks = damaged_type_blocks)
 }
 
 # Keep scoped classifications and suffix positions from the structural tree,

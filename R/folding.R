@@ -38,6 +38,8 @@ get_comment_folding_ranges <- function(xdoc, outline = NULL) {
     comm_folding_ranges
 }
 
+#' @inheritParams server-objects
+#' @noRd
 get_section_and_block_folding_ranges <- function(document, xdoc, outline = NULL) {
 
     sections <- get_document_sections_and_blocks(
@@ -59,6 +61,7 @@ get_section_and_block_folding_ranges <- function(document, xdoc, outline = NULL)
 #' Main util function to get folding range (sections and blocks).
 #' sections ranges are indicated by `section_mark_suffix`
 #' blocks ranges are codes between pairs like ("[" and "]"), ("(" and ")"), and ("{" and "}").
+#' @inheritParams server-objects
 #' @noRd
 get_document_sections_and_blocks <- function(document, xdoc, outline = NULL) {
     if (document$is_rmarkdown) {
@@ -113,11 +116,13 @@ get_rmd_document_sections_and_blocks <- function(content, xdoc, outline = NULL) 
 }
 
 #' Get all the folding ranges in the document
+#' @inheritParams server-objects
+#' @returns (`Response | NULL`) The folding-range response, or `NULL` while awaiting current parse data.
 #' @noRd
 document_folding_range_reply <- function(id, uri, workspace, document) {
     parse_data <- workspace$get_parse_data(uri)
-    if (is.null(parse_data) ||
-            (!is.null(parse_data$version) && parse_data$version != document$version)) {
+    if (is.null(parse_data) || (!is.null(parse_data$version) && parse_data$version != document$version &&
+                !outline_after_single_access(document, parse_data))) {
         return(NULL)
     }
 

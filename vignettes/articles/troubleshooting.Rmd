@@ -19,6 +19,8 @@ find.package("languageserver")
 
 If the package lookup fails, run `install.packages("languageserver")` in this R installation. A project that uses renv may give the editor a different library from a standalone R session. Restart the language server after installing and retry the local completion.
 
+If local names complete but results from an imported package are missing, check for **R package metadata** progress in a development build. A count such as **1 left** means the server is still preparing package information. Try the completion again when that work finishes. [Track package indexing](navigation.html#track-package-indexing)
+
 ## Go to Definition misses another file
 
 Open the folder that contains the project and try this pair of files. Save `helpers.R` with `twice <- function(x) x * 2`. In a sibling `main.R`, enter the following, then invoke **Go to Definition** on `twice`.

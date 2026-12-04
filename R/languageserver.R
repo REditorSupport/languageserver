@@ -5,13 +5,25 @@
 #' @details
 #' To try the editor features, open the installed walkthrough with
 #' `vignette("quick-start", package = "languageserver")`.
-#' Consult [run()] for startup and transport options. Use the help topics on
+#' Use [run()] for an editor that launches an R process, or [run_embedded()]
+#' for an editor host that exchanges messages in a dedicated R runtime.
+#' Use the help topics on
 #' [server settings][languageserver-settings],
 #' [diagnostics and formatting backends][languageserver-backends], and
 #' [editor features][languageserver-capabilities] to configure your editor.
 "_PACKAGE"
 
 DEFAULT_WORKSPACE <- "_default_"
+
+metadata_work_counts <- function(manager) {
+    if (is.function(manager$work_counts)) manager$work_counts() else c(queued = 0L, running = 0L)
+}
+
+member_worker_limit <- function(system_memory = ps::ps_system_memory) {
+    available <- tryCatch(system_memory()$avail, error = function(e) NULL)
+    if (is.numeric(available) && length(available) == 1L &&
+            is.finite(available) && available >= 4 * 1024^3) 3L else 2L
+}
 
 #' The language server
 #'
@@ -25,8 +37,12 @@ LanguageServer <- R6::R6Class("LanguageServer",
         workspace_document_queue = NULL,
         workspace_document_keys = NULL,
         workspace_progress = NULL,
+        metadata_progress = NULL,
+        metadata_progress_poll = -Inf,
         diagnostics_workspaces = NULL,
         parse_retries = NULL,
+        #' @inheritParams server-objects
+        #' @noRd
         queue_workspace_document = function(workspace, uri) {
             if (!is.null(workspace$index) && workspace$index$parse_failed(uri)) return(invisible(NULL))
             document <- workspace$documents$get(uri, NULL)
@@ -75,10 +91,41 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }
             invisible(NULL)
         },
-        send_workspace_progress = function(state, value) {
+        send_progress = function(state, value) {
             self$deliver(Notification$new("$/progress", list(token = state$token, value = value)))
             invisible(NULL)
         },
+        create_progress = function(state, prefix, title, on_error = NULL) {
+            state$token <- paste0(prefix, self$get_ticket())
+            state$active <- FALSE
+            self$deliver(self$request("window/workDoneProgress/create", list(token = state$token)),
+                callback = function(self, result, error = NULL) {
+                    if (!is.null(error)) {
+                        if (!is.null(on_error)) on_error()
+                        return(invisible(NULL))
+                    }
+                    state$active <- TRUE
+                    private$send_progress(state, list(kind = "begin", title = title,
+                            cancellable = FALSE, message = state$message))
+                    if (!is.null(state$end_message)) {
+                        private$send_progress(state, list(kind = "end", message = state$end_message))
+                    }
+                })
+            invisible(NULL)
+        },
+        finish_progress = function(state, message) {
+            state$end_message <- message
+            if (isTRUE(state$active)) private$send_progress(state, list(kind = "end", message = message))
+            invisible(NULL)
+        },
+        end_metadata_progress = function(message) {
+            state <- private$metadata_progress
+            private$metadata_progress <- NULL
+            if (!is.null(state$token)) private$finish_progress(state, message)
+            invisible(NULL)
+        },
+        #' @inheritParams server-objects
+        #' @noRd
         start_workspace_progress = function(workspace) {
             if (!isTRUE(self$ClientCapabilities$window$workDoneProgress)) return(invisible(NULL))
             if (is.null(private$workspace_progress)) private$workspace_progress <- collections::dict()
@@ -86,33 +133,21 @@ LanguageServer <- R6::R6Class("LanguageServer",
             state <- new.env(parent = emptyenv())
             state$workspace <- workspace
             state$index <- workspace$index
-            state$token <- paste0("r-workspace-index-", self$get_ticket())
-            state$active <- FALSE
-            state$ended <- FALSE
+            state$message <- "Discovering R files"
             state$last_report <- -Inf
             state$last_value <- NULL
             state$percentage <- 0L
-            state$end_message <- NULL
             private$workspace_progress$set(workspace$root, state)
-            self$deliver(self$request("window/workDoneProgress/create", list(token = state$token)),
-                callback = function(self, result, error = NULL) {
-                    if (!is.null(error)) {
-                        state$ended <- TRUE
-                        if (identical(private$workspace_progress$get(workspace$root, NULL), state)) {
-                            private$workspace_progress$remove(workspace$root)
-                        }
-                        return(invisible(NULL))
-                    }
-                    state$active <- TRUE
-                    private$send_workspace_progress(state, list(kind = "begin",
-                            title = paste0("Indexing R workspace: ", basename(workspace$root)),
-                            cancellable = FALSE, message = "Discovering R files"))
-                    if (state$ended) {
-                        private$send_workspace_progress(state, list(kind = "end", message = state$end_message))
+            private$create_progress(state, "r-workspace-index-",
+                paste0("Indexing R workspace: ", basename(workspace$root)), on_error = function() {
+                    if (identical(private$workspace_progress$get(workspace$root, NULL), state)) {
+                        private$workspace_progress$remove(workspace$root)
                     }
                 })
             invisible(NULL)
         },
+        #' @param source (`Workspace`) Workspace currently holding the document.
+        #' @param target (`Workspace`) Workspace that will take over the document.
         transfer_document = function(source, target, uri) {
             doc <- source$documents$get(uri)
             parsed <- doc$parse_data
@@ -121,7 +156,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             # Deferred resolution must be replaced in the new workspace even
             # when recovery retains the last successful package request.
             if (!parsed_current || isTRUE(parsed$parse_error)) doc$member_refresh <- TRUE
-            source$documents$remove(uri)
+            waiting <- s3_forget_hint_waiters(source, uri)
+            workspace_remove_document(self, source, uri)
             target$documents$set(uri, doc)
             if (!is.null(source$index) && isTRUE(source$index$enabled)) {
                 source$index$remove(uri)
@@ -137,8 +173,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 if (!isTRUE(parsed$parse_error) && !is.null(self$resolve_task_manager)) {
                     doc$requested_packages <- member_package_request(parsed)
                     self$resolve_task_manager$add_task(uri,
-                        resolve_task(self, uri, doc, normalize_package_request(parsed$packages),
-                            namespace_packages = parsed$member_data$packages))
+                        resolve_task(self, uri, doc, doc$requested_packages$packages,
+                            namespace_packages = doc$requested_packages$namespace_packages))
                     doc$member_refresh <- FALSE
                 }
                 if (isTRUE(parsed$parse_error) && !is.null(self$parse_task_manager)) {
@@ -155,6 +191,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 # still running, so a late failure cannot strand providers.
                 self$text_sync(uri, doc, run_diagnostics = isTRUE(doc$is_open), parse = TRUE)
             }
+            if (s3_pending_hint_request(self, uri, waiting, doc$version)) s3_queue_ready_document(self, target, uri)
         },
         finalize = function() {
             close(self$inputcon)
@@ -228,11 +265,12 @@ LanguageServer <- R6::R6Class("LanguageServer",
 
             # Share equivalent package requests; each cache miss still runs in
             # an isolated process so package hooks cannot leak between jobs.
-            self$resolve_task_manager <- SharedTaskManager$new("resolve")
+            self$resolve_task_manager <- SharedTaskManager$new("resolve", cache_ttl = 600, serialize_cache = TRUE)
             # Member models can be much slower than namespace/S3 metadata.
             # Keep their workers out of the latency-sensitive resolve queue.
             self$member_task_manager <- SharedTaskManager$new("members",
-                process_recent_first = TRUE, cpu_load = 0.25, max_running_tasks = 2)
+                process_recent_first = TRUE, cpu_load = 0.25, max_running_tasks = member_worker_limit(),
+                cache_ttl = 600, serialize_cache = TRUE)
 
             self$formatting_task_manager <- TaskManager$new(
                 "formatting", use_session = TRUE,
@@ -303,20 +341,39 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }
             self$process_workspace_documents()
             self$process_context_replies()
+            indexing <- FALSE
             for (workspace in self$workspaces$values()) {
-                if (isTRUE(workspace$index$prune_pending) && workspace$index$complete()) {
+                index <- workspace$index
+                if (!isTRUE(index$enabled) && !isTRUE(index$prune_pending)) next
+                if (!index$complete()) {
+                    indexing <- TRUE
+                } else if (isTRUE(index$prune_pending)) {
                     self$prune_index_documents(workspace)
                 }
             }
             self$process_index_requests()
             if (!is.null(self$index_task_manager)) self$index_task_manager$run_tasks()
             self$diagnostics_task_manager$run_tasks()
-            self$resolve_task_manager$run_tasks()
-            if (!is.null(self$member_task_manager)) self$member_task_manager$run_tasks()
+            if (inherits(self$resolve_task_manager, "SharedTaskManager") &&
+                    (indexing || (is.function(self$member_task_manager$has_work) && self$member_task_manager$has_work()))) {
+                # Reserve capacity for foreground queries when closed sources
+                # produce a burst of isolated namespace and member workers.
+                self$resolve_task_manager$run_tasks(background_limit = if (indexing) 2L else 4L)
+            } else {
+                self$resolve_task_manager$run_tasks()
+            }
+            if (!is.null(self$member_task_manager)) {
+                if (indexing && inherits(self$member_task_manager, "SharedTaskManager")) {
+                    self$member_task_manager$run_tasks(background_limit = 1L)
+                } else {
+                    self$member_task_manager$run_tasks()
+                }
+            }
             self$formatting_task_manager$run_tasks()
             self$refresh_workspace_diagnostics()
             poll_backend_configuration(self)
             self$report_workspace_progress()
+            self$report_metadata_progress()
             for (workspace in self$workspaces$values()) {
                 if (!isTRUE(workspace$poll_namespace_file(throttle = TRUE))) next
                 for (doc in workspace$documents$values()) {
@@ -370,10 +427,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 self$workspace_cache$clear()
             }
         },
+        #' @returns (`Workspace`) The closest enclosing workspace, or the default workspace.
         get_workspace = function(uri) {
-            # Find the best matching workspace for a given URI.
-            # If no match is found, or if URI is empty, return the default workspace.
-
             # Determine the default workspace to use as a fallback
             default_key <- if (length(self$rootUri) == 0) DEFAULT_WORKSPACE else self$rootUri
             fallback <- self$workspaces$get(default_key, self$workspaces$get(DEFAULT_WORKSPACE))
@@ -408,6 +463,9 @@ LanguageServer <- R6::R6Class("LanguageServer",
             self$workspace_cache$set(uri, best_match)
             best_match
         },
+        #' @inheritParams server-objects
+        #' @returns (`Document | NULL`) The cached or newly loaded document, or `NULL`
+        #'   if the file could not be loaded.
         load_index_document = function(workspace, uri, reload = FALSE) {
             existing <- workspace$documents$get(uri, NULL)
             if (!is.null(existing) && (!reload || isTRUE(existing$is_open))) return(invisible(existing))
@@ -415,7 +473,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             if (!file.exists(path) || dir.exists(path)) {
                 if (!is.null(workspace$index)) workspace$index$remove(uri)
                 if (!is.null(existing)) {
-                    workspace$documents$remove(uri)
+                    workspace_remove_document(self, workspace, uri)
                     workspace$diagnostics_globals_cache <- NULL
                     workspace$type_hierarchy_cache$clear()
                     workspace$update_loaded_packages()
@@ -428,7 +486,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 index <- workspace$index
                 if (!is.null(index) && isTRUE(index$enabled) && index$should_index(path)) {
                     if (!is.null(existing)) {
-                        workspace$documents$remove(uri)
+                        workspace_remove_document(self, workspace, uri)
                         workspace$diagnostics_globals_cache <- NULL
                         workspace$type_hierarchy_cache$clear()
                         workspace$update_loaded_packages()
@@ -445,6 +503,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             doc <- Document$new(
                 uri, language = "r", version = NULL, content = content)
             workspace$documents$set(uri, doc)
+            if (!is.null(existing)) s3_release_hint_document(self, workspace, uri, existing)
             if (!is.null(workspace$index)) workspace$index$queue_document(uri)
             if (!is.null(workspace$index$task_manager)) {
                 workspace$index$await_parse(uri, cacheable = TRUE)
@@ -453,6 +512,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             invisible(doc)
         },
 
+        #' @inheritParams server-objects
+        #' @noRd
         refresh_index_documents = function(workspace, entry_uri = NULL, refresh = TRUE) {
             index <- workspace$index
             if (is.null(index) || !isTRUE(index$enabled)) return(invisible(NULL))
@@ -497,6 +558,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             invisible(NULL)
         },
 
+        #' @inheritParams server-objects
+        #' @noRd
         prune_index_documents = function(workspace) {
             index <- workspace$index
             if (is.null(index) || !isTRUE(index$enabled)) return(invisible(NULL))
@@ -538,7 +601,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 if (!is.null(self$resolve_task_manager)) self$resolve_task_manager$cancel(uri)
                 if (!is.null(self$member_task_manager)) self$member_task_manager$cancel(uri)
                 diagnostics_callback(self, uri, NULL, list())
-                workspace$documents$remove(uri)
+                workspace_remove_document(self, workspace, uri)
                 if (index$document_pending(uri) || index$parse_failed(uri)) {
                     if (index$document_pending(uri) && !is.null(self$parse_task_manager)) {
                         self$parse_task_manager$cancel(uri)
@@ -557,6 +620,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             invisible(NULL)
         },
 
+        #' @inheritParams server-objects
+        #' @noRd
         prune_legacy_documents = function(workspace) {
             source_dir <- if (is_package(workspace$root)) {
                 index_normalize_path(file.path(workspace$root, "R"))
@@ -571,7 +636,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }, workspace$documents$keys())
             for (uri in remove) {
                 diagnostics_callback(self, uri, NULL, list())
-                workspace$documents$remove(uri)
+                workspace_remove_document(self, workspace, uri)
             }
             if (length(remove)) {
                 workspace$diagnostics_globals_cache <- NULL
@@ -581,6 +646,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             invisible(NULL)
         },
 
+        #' @inheritParams server-objects
+        #' @noRd
         load_workspace = function(workspace) {
             self$end_workspace_progress(workspace, "Indexing restarted")
             if (is.null(workspace$index) || !isTRUE(workspace$index$enabled)) {
@@ -640,12 +707,21 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 self$load_workspace(workspace)
             }
         },
+        #' @inheritParams server-objects
+        #' @noRd
         start_index_progress = function(workspace) private$start_workspace_progress(workspace),
 
-        queue_context_reply = function(uri, workspace, helpers = NULL) {
+        #' @inheritParams server-objects
+        #' @noRd
+        queue_context_reply = function(uri, workspace, helpers = NULL, topic_root = NULL, request_id = NULL, version = NULL) {
             if (is.null(self$context_replies)) self$context_replies <- collections::dict()
-            key <- paste0(if (length(helpers)) "helpers:" else "sources:", uri)
-            self$context_replies$set(key, list(uri = uri, workspace = workspace, helpers = helpers))
+            key <- if (is.null(topic_root)) {
+                paste0(if (length(helpers)) "helpers:" else "sources:", uri)
+            } else {
+                paste("topics", uri, topic_root, if (is.null(request_id)) "" else request_id_key(request_id), sep = "\n")
+            }
+            self$context_replies$set(key, list(uri = uri, workspace = workspace, helpers = helpers,
+                    topic_root = topic_root, request_id = request_id, version = version))
             invisible(NULL)
         },
 
@@ -660,7 +736,13 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     self$context_replies$remove(key)
                     next
                 }
-                waiting <- if (length(pending$helpers)) {
+                if (!is.null(pending$request_id) && !s3_pending_hint_request(self, uri, request_id_key(pending$request_id), pending$version)) {
+                    self$context_replies$remove(key)
+                    next
+                }
+                waiting <- if (!is.null(pending$topic_root)) {
+                    workspace$index$package_topics_pending(pending$topic_root)
+                } else if (length(pending$helpers)) {
                     isTRUE(workspace$index$enabled) && workspace$index$helpers_pending(pending$helpers)
                 } else {
                     source_context_waiting(workspace, document)
@@ -716,14 +798,18 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }
             invisible(NULL)
         },
+        #' @inheritParams server-objects
+        #' @noRd
         end_workspace_progress = function(workspace, message = "Indexing complete") {
             if (is.null(private$workspace_progress)) return(invisible(NULL))
             state <- private$workspace_progress$get(workspace$root, NULL)
-            if (is.null(state) || state$ended || !identical(state$workspace, workspace)) return(invisible(NULL))
+            if (is.null(state) || !identical(state$workspace, workspace)) return(invisible(NULL))
             private$workspace_progress$remove(workspace$root)
-            state$ended <- TRUE
-            state$end_message <- message
-            if (state$active) private$send_workspace_progress(state, list(kind = "end", message = message))
+            private$finish_progress(state, message)
+        },
+        end_all_progress = function() {
+            for (workspace in self$workspaces$values()) self$end_workspace_progress(workspace, "Server stopped")
+            private$end_metadata_progress("Server stopped")
             invisible(NULL)
         },
         refresh_workspace_diagnostics = function(now = proc.time()[[3L]]) {
@@ -756,7 +842,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
         report_workspace_progress = function(now = proc.time()[[3L]], interval = 0.25) {
             if (is.null(private$workspace_progress)) return(invisible(NULL))
             for (state in private$workspace_progress$values()) {
-                if (!state$active || state$ended || now - state$last_report < interval) next
+                if (!state$active || now - state$last_report < interval) next
                 workspace <- state$workspace
                 if (!identical(workspace$index, state$index)) {
                     self$end_workspace_progress(workspace, "Indexing restarted")
@@ -789,12 +875,42 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     value$message <- sprintf("Indexed %d of %d R files", status$completed, status$total)
                 }
                 if (!identical(value, state$last_value)) {
-                    private$send_workspace_progress(state, value)
+                    private$send_progress(state, value)
                     state$last_value <- value
                 }
             }
             invisible(NULL)
         },
+        report_metadata_progress = function(now = proc.time()[[3L]], interval = 0.25, delay = 1) {
+            if (!isTRUE(self$ClientCapabilities$window$workDoneProgress) ||
+                    now - private$metadata_progress_poll < interval) return(invisible(NULL))
+            private$metadata_progress_poll <- now
+            remaining <- sum(metadata_work_counts(self$resolve_task_manager),
+                metadata_work_counts(self$member_task_manager))
+            state <- private$metadata_progress
+            if (remaining == 0L) {
+                if (!is.null(state)) private$end_metadata_progress("Package metadata jobs finished")
+                return(invisible(NULL))
+            }
+            if (is.null(state)) {
+                state <- new.env(parent = emptyenv())
+                state$started <- now
+                private$metadata_progress <- state
+            }
+            # Avoid flashing progress for short edits. Jobs are shared across
+            # workspace folders and new jobs can arrive while files are parsed.
+            if (now - state$started < delay) return(invisible(NULL))
+            if (identical(state$remaining, remaining)) return(invisible(NULL))
+            state$remaining <- remaining
+            state$message <- sprintf("%d left", remaining)
+            if (is.null(state$token)) {
+                private$create_progress(state, "r-package-metadata-", "R package metadata")
+            } else if (state$active) {
+                private$send_progress(state, list(kind = "report", cancellable = FALSE, message = state$message))
+            }
+            invisible(NULL)
+        },
+        #' @inheritParams server-objects
         text_sync = function(uri, document, run_diagnostics = FALSE, parse = FALSE,
             delay = 0, parse_delay = delay,
             diagnostics_delay = delay) {
@@ -1062,7 +1178,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     # Source edges can change while closed callers are parsed.
                     # Recompute their closure after each settled batch; queuing
                     # an already-current document is a no-op.
-                    uris <- reference_request_documents(request$workspace, doc, point)
+                    uris <- reference_request_documents(request$workspace, doc, point, request$params$newName)
                     request$held_documents <- uris
                     request$prepared <- TRUE
                     self$index_requests$set(key, request)
@@ -1211,11 +1327,11 @@ LanguageServer$set("public", "register_handlers", function() {
 #' Protocol. The running server processes editor requests until the client
 #' shuts it down.
 #'
-#' @param debug With the default `FALSE`, use the configured logging settings.
+#' @param debug (`logical | character`) With the default `FALSE`, use the configured logging settings.
 #'   `TRUE` enables diagnostic logging to standard error. A character file path
 #'   enables diagnostic logging and appends messages to that file.
-#' @param host Host of the client's listening TCP socket when `port` is set.
-#' @param port With the default `NULL`, read messages from standard input and
+#' @param host (`character`) Host of the client's listening TCP socket when `port` is set.
+#' @param port (`numeric | NULL`) With the default `NULL`, read messages from standard input and
 #'   write replies to standard output. Supply a port number to connect to a
 #'   TCP listener that the client has already opened on `host`.
 #'
@@ -1231,7 +1347,8 @@ LanguageServer$set("public", "register_handlers", function() {
 #' For separate command and argument fields, use `R` as the executable and
 #' pass `--no-echo`, `-e`, and `languageserver::run()` as three arguments.
 #'
-#' @seealso [Server settings][languageserver-settings],
+#' @seealso [run_embedded()] for hosts that pass complete JSON-RPC messages,
+#'   [server settings][languageserver-settings],
 #'   [editor features][languageserver-capabilities], and
 #'   `vignette("quick-start", package = "languageserver")`.
 #' @examples

@@ -1,4 +1,5 @@
 #' Return parse data only when it describes the current document version
+#' @inheritParams server-objects
 #' @noRd
 current_parse_data <- function(uri, workspace, document) {
     parse_data <- workspace$get_parse_data(uri)
@@ -11,6 +12,7 @@ current_parse_data <- function(uri, workspace, document) {
 }
 
 #' Find calls to a workspace function without resolving every symbol
+#' @inheritParams server-objects
 #' @noRd
 function_call_locations <- function(workspace, symbol, context_uri = NULL,
     definition_key = paste0("global:", symbol)) {
@@ -120,6 +122,7 @@ vscode_command_location <- function(value) {
 }
 
 #' Resolve a function-reference code lens
+#' @inheritParams server-objects
 #' @noRd
 resolve_function_code_lens <- function(workspace, lens) {
     symbol <- lens$data$symbol
@@ -155,6 +158,7 @@ resolve_function_code_lens <- function(workspace, lens) {
 }
 
 #' The response to a textDocument/codeLens request
+#' @inheritParams server-objects
 #' @noRd
 code_lens_reply <- function(id, uri, workspace, document, client_capabilities = NULL) {
     parse_data <- current_parse_data(uri, workspace, document)
@@ -198,6 +202,7 @@ code_lens_reply <- function(id, uri, workspace, document, client_capabilities = 
 }
 
 #' The response to a codeLens/resolve request
+#' @inheritParams server-objects
 #' @noRd
 code_lens_resolve_reply <- function(id, workspace, lens) {
     Response$new(id, result = resolve_function_code_lens(workspace, lens))

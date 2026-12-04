@@ -18,6 +18,10 @@ previews in the completion list.
 \}
 }\if{html}{\out{</div>}}
 
+These tables describe the workspace server started by \code{\link[=run]{run()}}. For the diagnostics
+controls supported by \code{\link[=run_embedded]{run_embedded()}} and its host-supplied package context, see
+the \href{https://reditorsupport.github.io/languageserver/articles/embedded.html}{embedded host guide}.
+
 Clients use different configuration files. In VS Code's \code{settings.json}, the
 corresponding key is \code{"r.lsp.completion_label_details"}. To set the same value in R, put
 the following in an \code{.Rprofile} read by the \strong{server's R process}, then restart the
@@ -150,6 +154,13 @@ highlighting for that spelling.}
 \item{\code{project_helpers}}{\code{list()}.
 Map caller globs to workspace-relative helper filenames for Go to Definition. Requires an
 active workspace index.}
+\item{\code{roxygen_type_hints}}{\code{TRUE}.
+Use leading type markers in source roxygen comments to infer members and S3 dispatch.
+Changing this setting leaves ordinary inference from code available.}
+\item{\code{roxygen_advisory_type_hints}}{\code{FALSE}.
+When roxygen type hints are enabled, also use verified Markdown class links and
+recognized class descriptions to suggest members. S3 dispatch and annotation Rename
+require explicit markers. See the \href{https://reditorsupport.github.io/languageserver/articles/roxygen-type-hints.html}{roxygen type hints guide}.}
 }
 
 For slow metadata workers, development builds also accept the \code{R_LANGSVR_TIMEOUT_SCALE}

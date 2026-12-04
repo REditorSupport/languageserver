@@ -1,14 +1,12 @@
 #' The response to a textDocument/documentColor Request
 #'
+#' @inheritParams server-objects
 #' @noRd
 document_color_reply <- function(id, uri, workspace, document) {
     result <- NULL
 
-    parse_data <- workspace$get_parse_data(uri)
-    if (is.null(parse_data) ||
-            (!is.null(parse_data$version) && parse_data$version != document$version)) {
-        return(NULL)
-    }
+    parse_data <- read_range_parse_data(uri, workspace, document)
+    if (is.null(parse_data)) return(NULL)
 
     cached <- parse_data$colors_cache
     if (!is.null(cached) && identical(cached$content, document$content)) {
@@ -71,6 +69,7 @@ document_color_reply <- function(id, uri, workspace, document) {
 
 #' The response to a textDocument/colorPresentation Request
 #'
+#' @inheritParams server-objects
 #' @noRd
 color_presentation_reply <- function(id, uri, workspace, document, color) {
     if (color$alpha == 1) {

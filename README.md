@@ -24,12 +24,22 @@ For the default diagnostics and formatting tools, also install `lintr` and `styl
 
 Open an R file in VS Code, Neovim, Emacs, or another LSP client. The setup guide shows how to connect the editor and check the connection by jumping to a local function. [Set up your editor](https://reditorsupport.github.io/languageserver/articles/editors.html)
 
+### Embedded hosts and webR
+
+Development builds also export `run_embedded()`. A notebook or browser editor can run it in a dedicated R worker and exchange JSON-RPC messages directly. Navigation uses open buffers in the same workspace folder. Hosts can supply their session's package search order. [Embed the server](https://reditorsupport.github.io/languageserver/articles/embedded.html) · [R API](https://reditorsupport.github.io/languageserver/reference/run_embedded.html)
+
 ## Services Implemented
 
 - Complete package functions and members, read hover help, and see argument suggestions. [Write and understand R](https://reditorsupport.github.io/languageserver/articles/writing-r.html)
 - Follow a call into another file, find references, and rename a parameter. [Navigate and refactor a project](https://reditorsupport.github.io/languageserver/articles/navigation.html)
 - Edit and format executable R chunks in a mixed-language document. [R Markdown and Quarto](https://reditorsupport.github.io/languageserver/articles/literate.html)
 - Browse every editor provider, its availability in CRAN or development builds, and an example of using it. [Feature index](https://reditorsupport.github.io/languageserver/reference/languageserver-capabilities.html) · [Release history](https://reditorsupport.github.io/languageserver/news/index.html)
+
+Development builds use incremental tree-sitter parsing for responsive completion, selections, outlines, and folding while you type. The server uses its usual analysis when a syntax tree cannot answer reliably. [Read code while you type](https://reditorsupport.github.io/languageserver/articles/reading-code.html#read-code-while-you-type)
+
+### Documenting argument, return, and member types
+
+Development builds can use explicit roxygen type annotations for member completion, signature help, navigation, and S3 dispatch. A parameter or return value can name a source class, and `@inheritParams` can share parameter descriptions across functions. [Try roxygen type hints](https://reditorsupport.github.io/languageserver/articles/roxygen-type-hints.html)
 
 ### S3 method information
 

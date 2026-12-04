@@ -1,9 +1,9 @@
 #' Editor features and language server providers
 #'
-#' Choose an editor action below to see an R example. Actions are available in **CRAN
-#' 0.3.22** unless marked **Development**. The development build adds two navigation
-#' providers and extends existing features, including completion inside glue strings and
-#' navigation to data-frame columns. [Development
+#' Choose an editor action below to see an R example. The actions below apply to the
+#' workspace server started by [run()]. Actions are available in **CRAN 0.3.22**
+#' unless marked **Development**. The development build adds navigation providers and
+#' an [embedded server][run_embedded] for open documents. [Development
 #' examples](https://reditorsupport.github.io/languageserver/articles/development.html) and
 #' [Release history](https://reditorsupport.github.io/languageserver/news/index.html)
 #'
@@ -118,11 +118,36 @@
 #' Polars](https://reditorsupport.github.io/languageserver/articles/data-analysis.html),
 #' [classes and
 #' methods](https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html),
+#' [roxygen type hints (development)](https://reditorsupport.github.io/languageserver/articles/roxygen-type-hints.html),
 #' and [R Markdown and
 #' Quarto](https://reditorsupport.github.io/languageserver/articles/literate.html). The
 #' [development
 #' guide](https://reditorsupport.github.io/languageserver/articles/development.html)
 #' describes additions to the released providers.
+#'
+#' # Which features can an embedded host use?
+#'
+#' **Development.** A host such as a dedicated webR worker starts [run_embedded()]
+#' and exchanges JSON-RPC strings with its editor. The host reads the response to
+#' `initialize` to discover which capabilities this server advertises.
+#'
+#' - **Reading and writing.** Completion and item resolution, hover, Signature Help,
+#'   document symbols and highlights, folding, and full-document semantic tokens are
+#'   available. Embedded hosts use full token requests for semantic highlighting.
+#' - **Navigation and editing.** Go to Definition, Find References, and Rename use open
+#'   documents in the same workspace folder. A client can negotiate generated read-only
+#'   package definitions and Prepare Rename. A rename that could affect closed files needs
+#'   client support for confirming an annotated open-document edit.
+#' - **Diagnostics.** The client requests syntax diagnostics with `textDocument/diagnostic`.
+#'   When lintr is available and selected, the server also checks infix spacing.
+#'   Following a change to the effective diagnostics configuration, a client that supports
+#'   refresh can receive `workspace/diagnostic/refresh`.
+#' - **Formatting.** With styler installed, the host can request whole-document formatting.
+#'   For workspace indexing, call or type hierarchy, code actions, and additional
+#'   formatting modes, use the workspace server.
+#'
+#' [Embedded hosts and webR](https://reditorsupport.github.io/languageserver/articles/embedded.html)
+#' shows a complete exchange and how to share a separate R session's package search order.
 #'
 #' # How does the editor keep results up to date?
 #'
@@ -184,6 +209,6 @@
 #' and [Development
 #' capabilities](https://github.com/REditorSupport/languageserver/blob/master/R/capabilities.R)
 #'
-#' @seealso [languageserver-settings], [languageserver-backends]
+#' @seealso [run()], [run_embedded()], [languageserver-settings], [languageserver-backends]
 #' @name languageserver-capabilities
 NULL

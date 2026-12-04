@@ -6,6 +6,7 @@ hover_xpath <- paste(
     sep = "|")
 
 #' Format hover contents for a function argument
+#' @inheritParams workspace-view
 #' @noRd
 function_argument_hover_contents <- function(workspace, funct, package, parameter,
     uri = NULL) {
@@ -23,6 +24,8 @@ function_argument_hover_contents <- function(workspace, funct, package, paramete
     argument_hover_contents(doc, sig, parameter)
 }
 
+#' @param doc (`character | list | NULL`) Help text or parsed argument documentation, when available.
+#' @noRd
 argument_hover_contents <- function(doc, sig, parameter) {
     if (!is.list(doc)) return(NULL)
     doc_string <- doc$arguments[[parameter]]
@@ -43,6 +46,8 @@ argument_hover_contents <- function(doc, sig, parameter) {
 #'
 #' When hovering on a symbol, if it is a function, return its help text
 #' if it exists in the current [Workspace].
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
 #' @noRd
 hover_reply <- function(id, uri, workspace, document, point, embedded = FALSE) {
     context <- if (!embedded) glue_cursor_context(document, point, workspace)
@@ -208,13 +213,7 @@ hover_reply <- function(id, uri, workspace, document, point, embedded = FALSE) {
                 resolved <- TRUE
             } else if (token_name == "SYMBOL_PACKAGE") {
                 # package
-                if (length(find.package(token_text, quiet = TRUE))) {
-                    desc <- utils::packageDescription(token_text, fields = c("Title", "Description"))
-                    description <- gsub("\\s*\n\\s*", " ", desc$Description)
-                    contents <- sprintf("**%s**\n\n%s", desc$Title, description)
-                } else {
-                    contents <- sprintf("Package `%s` is not installed.", token_text)
-                }
+                contents <- package_hover_contents(token_text, workspace$package_context)
                 resolved <- TRUE
             } else if (token_name == "SLOT") {
                 # S4 slot

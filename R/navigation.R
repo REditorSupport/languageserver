@@ -87,6 +87,13 @@ navigation_exclude_masked <- function(syntax, records, masked) {
     navigation_parse_data(syntax, records)
 }
 
+# Binary lookup returns an index into the ordered terminal rows.
+syntax_token_index <- function(syntax, line, col) {
+    .Call("navigation_find_token_c", PACKAGE = "languageserver",
+        syntax$tokens$line1, syntax$tokens$col1, syntax$tokens$line2, syntax$tokens$col2,
+        syntax$tokens$is_string, as.integer(c(line, col)))
+}
+
 #' Find a token using the shared terminal interval index
 #'
 #' At a shared boundary, providers can prefer specific tokens that start
@@ -96,14 +103,12 @@ navigation_token <- function(parse_data, line, col, prefer_start = NULL) {
     syntax <- parse_data$syntax_data
     if (is.null(syntax)) return(NULL)
     rows <- syntax$terminals
-    selected <- .Call("navigation_find_token_c", PACKAGE = "languageserver",
-        syntax$tokens$line1, syntax$tokens$col1, syntax$tokens$line2, syntax$tokens$col2,
-        syntax$tokens$is_string, as.integer(c(line, col)))
+    selected <- syntax_token_index(syntax, line, col)
     if (!selected) return(0L)
     if (!is.null(prefer_start) && selected < length(rows)) {
         following <- rows[[selected + 1L]]
         if (syntax$line1[[following]] == line && syntax$col1[[following]] == col &&
-                syntax$token[[following]] %in% prefer_start) return(following)
+                (isTRUE(prefer_start) || syntax$token[[following]] %in% prefer_start)) return(following)
     }
     rows[[selected]]
 }
@@ -136,6 +141,7 @@ navigation_definitions <- function(parse_data, line, col, name,
 }
 
 #' Syntax ranges use code points and inclusive parser endpoints
+#' @inheritParams server-objects
 #' @noRd
 navigation_range <- function(document, syntax, row) {
     range(start = document$to_lsp_position(syntax$line1[[row]] - 1L, syntax$col1[[row]] - 1L),
@@ -143,6 +149,7 @@ navigation_range <- function(document, syntax, row) {
 }
 
 #' Format and memoize a local function's header without allocating its body
+#' @inheritParams server-objects
 #' @noRd
 navigation_signature <- function(document, parse_data, row, symbol) {
     index <- parse_data$navigation_data
@@ -159,6 +166,7 @@ navigation_signature <- function(document, parse_data, row, symbol) {
 }
 
 #' Documentation is immutable for the lifetime of an accepted parse
+#' @inheritParams server-objects
 #' @noRd
 navigation_documentation <- function(document, parse_data, line) {
     cache <- parse_data$navigation_data$cache
@@ -200,6 +208,8 @@ navigation_after_dollar <- function(syntax, row) {
 }
 
 #' Indexed local hover, retaining package and member fallbacks
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
 #' @noRd
 navigation_hover <- function(uri, workspace, document, parse_data, line, col) {
     syntax <- parse_data$syntax_data
@@ -256,12 +266,7 @@ navigation_hover <- function(uri, workspace, document, parse_data, line, col) {
         return(list(contents = contents, resolved = TRUE))
     }
     if (kind == "SYMBOL_PACKAGE") {
-        contents <- if (length(find.package(name, quiet = TRUE))) {
-            desc <- utils::packageDescription(name, fields = c("Title", "Description"))
-            sprintf("**%s**\n\n%s", desc$Title, gsub("\\s*\n\\s*", " ", desc$Description))
-        } else {
-            sprintf("Package `%s` is not installed.", name)
-        }
+        contents <- package_hover_contents(name, workspace$package_context)
         return(list(contents = contents, resolved = TRUE))
     }
     operators <- substr(kind, 1L, 1L) == "'" || startsWith(kind, "OP-")

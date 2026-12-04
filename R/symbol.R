@@ -52,7 +52,8 @@ get_document_symbol_kind <- function(type) {
     }
 }
 
-#' Main util function to get document symbols
+#' Find source sections to include in the document outline
+#' @inheritParams server-objects
 #' @noRd
 get_document_symbols <- function(document, xdoc, outline = NULL) {
     if (document$is_rmarkdown) {
@@ -65,6 +66,7 @@ get_document_symbols <- function(document, xdoc, outline = NULL) {
 }
 
 #' Make document symbols for the named functions within one definition
+#' @inheritParams server-objects
 #' @noRd
 nested_function_symbols <- function(document, syntax, rows) {
     names <- reference_symbol_names(syntax$text[rows])
@@ -140,11 +142,15 @@ document_symbol_tree <- function(symbols, normalize_children = TRUE) {
 }
 
 #' Get all the symbols in the document
+#' @inheritParams server-objects
+#' @param capabilities Client capabilities for document symbols, or `NULL` for a flat outline.
+#' @returns (`Response | NULL`) A flat or hierarchical outline, or `NULL` while awaiting current parse data.
 #' @noRd
 document_symbol_reply <- function(id, uri, workspace, document, capabilities) {
     parse_data <- workspace$get_parse_data(uri)
-    if (is.null(parse_data) ||
-            (!is.null(parse_data$version) && parse_data$version != document$version)) {
+    if (is.null(parse_data) || (!is.null(parse_data$version) && parse_data$version != document$version &&
+                (!outline_after_single_access(document, parse_data) ||
+                        !class_s7_exports_current(parse_data$class_data$declarations)))) {
         return(NULL)
     }
 
@@ -301,12 +307,15 @@ document_symbol_reply <- function(id, uri, workspace, document, capabilities) {
     parse_data$document_symbols_cache[[cache_key]] <- list(
         content = document$content,
         succession = succession,
+        section_ends = vapply(sections, function(section) as.integer(section$end_line - 1L), integer(1L)),
         result = result
     )
     Response$new(id, result = result)
 }
 
 #' Get all the symbols in the workspace matching a query
+#' @param workspaces List of workspaces to search for matching definitions.
+#' @returns (`Response`) Matching symbols and their source locations across the supplied workspaces.
 #' @noRd
 workspace_symbol_reply <- function(id, workspaces, query) {
     defns <- list()

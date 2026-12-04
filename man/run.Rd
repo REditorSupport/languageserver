@@ -7,13 +7,13 @@
 run(debug = FALSE, host = "localhost", port = NULL)
 }
 \arguments{
-\item{debug}{With the default \code{FALSE}, use the configured logging settings.
+\item{debug}{(\code{logical | character}) With the default \code{FALSE}, use the configured logging settings.
 \code{TRUE} enables diagnostic logging to standard error. A character file path
 enables diagnostic logging and appends messages to that file.}
 
-\item{host}{Host of the client's listening TCP socket when \code{port} is set.}
+\item{host}{(\code{character}) Host of the client's listening TCP socket when \code{port} is set.}
 
-\item{port}{With the default \code{NULL}, read messages from standard input and
+\item{port}{(\code{numeric | NULL}) With the default \code{NULL}, read messages from standard input and
 write replies to standard output. Supply a port number to connect to a
 TCP listener that the client has already opened on \code{host}.}
 }
@@ -43,7 +43,8 @@ languageserver::run(port = 8888)
 }
 }
 \seealso{
-\link[=languageserver-settings]{Server settings},
+\code{\link[=run_embedded]{run_embedded()}} for hosts that pass complete JSON-RPC messages,
+\link[=languageserver-settings]{server settings},
 \link[=languageserver-capabilities]{editor features}, and
 \code{vignette("quick-start", package = "languageserver")}.
 }

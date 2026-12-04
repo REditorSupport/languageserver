@@ -50,6 +50,9 @@ glue_highlight_lines <- function(fragments, lines) {
 # Map each native fragment to its exact call spelling. Whole-document calls
 # already passed the parser's grammar checks; the first/last children of the
 # callee give its package/name without reconstructing its argument list.
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @noRd
 glue_highlight_native <- function(workspace, document, parsed, config, lines) {
     fragments <- glue_highlight_lines(parsed$glue_templates, lines)
     if (!length(fragments)) return(NULL)
@@ -135,6 +138,9 @@ glue_registered_template_calls <- function(syntax, config, lines) {
     Filter(Negate(is.null), calls)
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @noRd
 glue_highlight_fragments <- function(workspace, document, parsed, config = glue_highlight_config(), lines = NULL) {
     if (!config$enabled) return(NULL)
     native <- glue_highlight_native(workspace, document, parsed, config, lines)

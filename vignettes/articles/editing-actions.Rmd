@@ -40,6 +40,8 @@ total <- function(values) {
 
 The new nested function takes `values`. Its result is assigned to `scaled` at the call site, so the subsequent `sum(scaled)` still works. The server can return one local binding used after the selection. When the editor supports snippet workspace edits, type `adjust_values` over the suggested `extracted_function` name to change the declaration and call together. Otherwise use **Rename Symbol** after extraction. The same linked-name behavior is available when extracting a variable.
 
+**Development.** Extract and Inline use the syntax already indexed for the current R code. A selection can include an ordinary `=` assignment. For example, inside `function(x) { ... }`, select the complete block `{ value = x + 1; print(value) }` and choose **Extract selection to function**. The new function takes `x` and keeps the assignment in its body.
+
 ## Inline a local variable
 
 ```r

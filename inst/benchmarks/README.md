@@ -90,6 +90,7 @@ corpus, point both runs at the same baseline source directory.
 
 ```sh
 Rscript --vanilla inst/benchmarks/parse-corpus.R /path/to/baseline/R 5
+Rscript --vanilla inst/benchmarks/roxygen-type-hints.R 5
 Rscript --vanilla inst/benchmarks/code-actions.R actions.csv 1000 3
 Rscript --vanilla inst/benchmarks/scoped-inference.R inference.csv 1000 1000 7
 Rscript --vanilla inst/benchmarks/literate-edits.R literate.csv 100 10 5
@@ -99,6 +100,82 @@ Rscript --vanilla inst/benchmarks/semantic-shapes.R 2000 3
 Set `R_LIBS` to the intended installation before each run. For end-to-end
 transport and for additional cold and warm workloads, see the benchmark
 instructions below.
+
+The roxygen benchmark times a deep annotated expression, annotation attachment
+in increasingly wide function bodies, and single-label completion on S4
+classes with 100 inherited slots and computed prototypes.
+
+To compare the leading type markers, run
+`Rscript --vanilla inst/benchmarks/roxygen-type-formats.R /path/to/unpacked/packages 5`.
+It times candidate scans on the ranked package sources, indexes representative
+files, and checks first and repeated completion for each spelling with advisory hints enabled.
+
+### R6 field documentation
+
+Run `Rscript --vanilla inst/benchmarks/roxygen-class-fields.R 7` against each
+installation. It builds R6 classes with 32, 128 and 256 fields. After parsing
+the syntax tree, it times the roxygen index separately. It checks the field
+names, types and source ranges for every typed field and the documented names
+of inherited overrides. The following elapsed medians use R 4.6.1 on macOS
+arm64, with seven timing batches per workload.
+
+| Fields | Documentation | Before class tags (ms) | With class tags (ms) |
+| ---: | --- | ---: | ---: |
+| 32 | Typed | 0.40 | 0.55 |
+| 128 | Typed | 2.05 | 0.75 |
+| 256 | Typed | 5.11 | 1.09 |
+| 256 | No roxygen comments | 0.014 | 0.017 |
+| 256 | Prose on a parentless class | 0.019 | 0.031 |
+| 256 | Prose on an inherited class | 0.019 | 0.59 |
+
+The earlier version scanned files containing type spans and returned no field
+types. The new index groups consecutive single-line field tags within a
+verified R6 section. It retains prose on subclasses so a locally documented
+override can suppress a type inherited from another file.
+
+### Inherited parameter hints
+
+The completion workload selects among four unknown arguments and completes
+`picked$step()$` on the resulting R6 instance. The direct case documents all
+four types on the consumer. All variants keep the same donor declarations.
+The one-donor case inherits all four from one topic.
+The four-branch case inherits each argument through a separate six-hop path
+to the same donor. Each variant must return `clone`, `label`, and `step` with
+the same completion kinds, details, documentation and inserted text.
+
+The first request uses a freshly parsed document in an initialized process.
+The next cursor completes the same expression on the following line, with
+documentation caches warm. The repeat column averages 20 requests at that
+second cursor. Times exclude parsing, workspace setup and editor transport.
+These are macOS arm64, R 4.6.1 elapsed medians from three serial runs per
+revision, with five samples per run.
+
+| Installed version and completion workload | First (ms) | Next cursor (ms) | Repeat (ms) |
+| --- | ---: | ---: | ---: |
+| `9e0c2ea`, direct | 1.49 | 1.34 | 0.57 |
+| With inheritance support, direct | 1.55 | 1.39 | 0.56 |
+| With inheritance support, one donor | 1.90 | 1.50 | 0.50 |
+| With inheritance support, four branches | 2.76 | 1.49 | 0.50 |
+
+The package workload resolves four prose-only donors and a typed fallback from
+shallow-indexed files. The four prose descriptions consume their parameters.
+The lookup must return only the fifth parameter's type and the fallback donor's
+URI. With four prose topics in the package, first/repeat lookup took
+0.892/0.099 ms. With 512 topics it took 0.873/0.094 ms. Building the shallow
+summaries for those 512 prose-only functions across 32 files took 102 ms on
+`9e0c2ea` and 115 ms with inheritance support. The script reports inherited
+workloads as unavailable on older installations and still measures the direct
+completion and shallow indexing on `9e0c2ea`.
+
+The package completion rows compare one R6 parameter documented directly with
+the same parameter inherited from a named `NULL` topic. The class, shared topic
+and consumer live in separate files so both variants resolve the class across
+files. Both must return the same members and completion details. The first
+request uses a fresh consumer document after the class, donor, and 4 or 512
+additional prose topics have been indexed. In a five-sample run on R 4.6.1
+(macOS arm64) with 512 prose topics, first completion took 1.88 ms for the
+direct hint and 2.51 ms for the shared topic. Repeated completion took 0.51 ms
+for both.
 
 ## Completion label details
 
@@ -293,6 +370,22 @@ The expanded ggplot2 member snapshot retained 2.50 MB serialized in the
 follow-up versus 2.42 MB on the base in a worker that also loaded data.table,
 dplyr and shiny. The additional dispatch metadata is still present after
 the lookup optimizations.
+
+## Class worker
+
+Measure class member and inheritance indexing with the same source checkout
+and saved output reference for both installations. The script checks the
+complete class maps, declarations, semantic tokens, definitions and reference
+positions. It includes shifted declarations, a changed member and a nested
+class that takes the XML fallback.
+
+```sh
+R_LIBS=/path/to/parent Rscript --vanilla inst/benchmarks/class-worker.R /path/to/source parent.csv class-facts.rds
+R_LIBS=/path/to/branch Rscript --vanilla inst/benchmarks/class-worker.R /path/to/source branch.csv class-facts.rds
+```
+
+`total_ms` measures the full worker parse, `class_ms` measures final class map
+assembly, and `xml` counts source XML encodings during the parse.
 
 ## Member metadata workers
 
@@ -613,6 +706,30 @@ distinct text. With `--wait-parse`, `elapsed_ms`, `full_ms`, and `outline_ms`
 measure time since the edit to the viewport, full tokens, and document symbols
 respectively, requested in that order.
 
+To measure namespace completion and the document outline after the same edit,
+open a real source file and type `stats::` through `stats::median` at EOF.
+Use the same source path with both installed revisions.
+
+```sh
+python3 inst/benchmarks/typing.py /path/to/library --namespace-edits R/completion.R --fresh-rounds --rounds 3 --pause .02
+```
+
+`elapsed_ms` measures the edit through the decoded completion reply.
+`outline_ms` measures the same edit through the subsequent outline reply.
+The probe checks completion labels and compares every outline, including
+symbol locations, with the accepted outline for that round.
+
+## Foreground syntax parsing
+
+Run `Rscript inst/benchmarks/tree-sitter-foreground.R` with `R_LIBS` pointing
+at the revision to measure. It times the first and repeated cursor requests
+on ordinary, dense, incomplete, deeply nested, and large sources. The server
+checks a 25 ms deadline during foreground parsing and input reads. Measured
+request time also includes input preparation and parser cleanup. Sources
+over 1 MiB or 65,536 source lines and expired parses use the ordinary provider
+fallback. A later edit can enable the fast path again.
+Background R analysis can still use a full syntax tree.
+
 ## Workspace startup
 
 `workspace-loading.py` generates 3,000 R files with 1,000 lines each and sends
@@ -687,3 +804,41 @@ returned completion items, reference locations or rename edits along with
 latency. On the 1,000-call dense reference and rename fixture, master at
 `d1d1e53` returns one location for the first query. With interpolation support
 the same query returns 45, including the declaration.
+
+### Package metadata under limited worker concurrency
+
+Run the same package fixture on Windows, macOS or Linux with an installed build.
+Use an empty fixture directory and a fresh cache directory outside the fixture.
+Run the command twice per revision to measure a cold launch and a warm launch.
+Point both revisions at the same fixture directory; use a separate cache for each.
+
+```sh
+python inst/benchmarks/workspace-loading.py /path/to/R/library --metadata-resources \
+  --root /path/to/fixture --cache-dir /path/to/cache-for-this-revision \
+  --cores 4 --heap-mib 768
+```
+
+The default 48 package sources exercise eight overlapping attachment orders
+using the server's existing package dependencies. The client opens a source,
+checks its outline and all 48 workspace symbols, and sends lightweight requests
+until source indexing and metadata processing are idle. The JSON result gives
+median and p95 response times during source indexing and during the remaining
+work, along with observed worker concurrency and memory peaks. The sampler uses
+the existing R dependency `ps` to measure the main server and descendant RSS
+(working sets on Windows) every 200 ms. Shared pages can appear in more than one
+process, and peaks between samples can be missed.
+
+`--cores` bounds each scheduler using its production CPU fraction and existing
+maximum. `--heap-mib` sets `R_MAX_VSIZE` for each R process. The report records
+the effective ceilings. These controls model a constrained launch; OS CPU
+affinity and total machine RAM depend on the host.
+
+At server startup, a third member worker requires at least 4 GiB of available
+system memory. Below that threshold, or when the OS cannot report available
+memory, the pool allows up to two. The CPU fraction can lower either ceiling.
+In six alternating warm runs of the 48-file fixture on macOS, allowing three
+member workers instead of two reduced median time to idle from 9.31 to 7.68 s
+and raised median peak process-family RSS from 2.65 to 3.14 GiB. The 4 GiB
+startup threshold provides a scheduling margin above the observed peaks.
+Actual memory use can exceed that threshold as packages and other processes
+allocate memory.

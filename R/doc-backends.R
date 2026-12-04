@@ -1,11 +1,14 @@
 #' Diagnostics and formatting backends
 #'
-#' The server uses **lintr** for diagnostics and **styler** for formatting by default. You
-#' can also use the **Jarl** and **Air** executables, supply a custom R backend, or change
-#' the styler style in the server's R profile. The [settings
+#' The workspace server started by [run()] uses **lintr** for diagnostics and **styler**
+#' for formatting by default. You can also use the **Jarl** and **Air** executables,
+#' supply a custom R backend, or change the styler style in the server's R profile. The [settings
 #' reference][languageserver-settings] covers `diagnostics_backend`, `formatting_backend`,
 #' and `backend_options`. [Choose a built-in
 #' backend](https://reditorsupport.github.io/languageserver/articles/diagnostics-formatting.html)
+#' With [run_embedded()], a host pulls syntax diagnostics, can check infix spacing with
+#' lintr, and can format a whole document with styler. See the
+#' [embedded host guide](https://reditorsupport.github.io/languageserver/articles/embedded.html).
 #'
 #' # Change how styler formats a selection
 #'

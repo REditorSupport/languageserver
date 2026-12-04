@@ -6,13 +6,13 @@ The home page at `https://reditorsupport.github.io/languageserver/` starts with 
 
 | Material | Source |
 | --- | --- |
-| Server launch and transport | The roxygen block on `run()` in `R/languageserver.R` |
+| Server launch and host integration | The roxygen blocks on `run()` in `R/languageserver.R` and `run_embedded()` in `R/embedded.R` |
 | Settings, backends, and editor capabilities | `R/doc-settings.R`, `R/doc-backends.R`, and `R/doc-capabilities.R`. These topics appear in installed R help, CRAN and R-universe manuals, and the pkgdown reference. |
 | Installed walkthrough | `vignettes/quick-start.Rmd`, available with `vignette("quick-start", package = "languageserver")` |
 | Web guides | `vignettes/articles/*.Rmd` |
 | Homepage, navigation, and release notes | `pkgdown/index.md`, `_pkgdown.yml`, and `NEWS.md` |
 
-Use ordinary fenced R code for editor examples so building the docs preserves what readers should type. For new providers, document the protocol method and link it to a worked example. For new settings, document the typed R default and what changing it does. Regenerate the Rd files with `roxygen2::roxygenise(roclets = "rd")` and commit the source and generated help together.
+Use ordinary fenced R code for editor examples so building the docs preserves what readers should type. For new providers, document the protocol method, which server supports it, and a worked example. For new settings, document the typed R default and what changing it does. Regenerate the Rd files with `roxygen2::roxygenise(roclets = "rd")` and commit the source and generated help together.
 
 ## Build and check
 

@@ -3,6 +3,7 @@
 #' Detects type definitions at the cursor position and returns information about them.
 #' Supports S3, S4, RefClass, and R6Class definitions.
 #'
+#' @inheritParams server-objects
 #' @noRd
 prepare_type_hierarchy_reply <- function(id, uri, workspace, document, point) {
     if (!check_r_region(document, point)) {
@@ -50,6 +51,7 @@ prepare_type_hierarchy_reply <- function(id, uri, workspace, document, point) {
 #'
 #' Returns the parent types/classes that a given type inherits from.
 #'
+#' @inheritParams server-objects
 #' @noRd
 type_hierarchy_supertypes_reply <- function(id, workspace, item) {
     logger$info("type_hierarchy_supertypes_reply: ", item$name)
@@ -86,6 +88,7 @@ type_hierarchy_supertypes_reply <- function(id, workspace, item) {
 #'
 #' Returns the child types/classes that inherit from a given type.
 #'
+#' @inheritParams server-objects
 #' @noRd
 type_hierarchy_subtypes_reply <- function(id, workspace, item) {
     logger$info("type_hierarchy_subtypes_reply: ", item$name)
@@ -123,6 +126,7 @@ type_hierarchy_subtypes_reply <- function(id, workspace, item) {
 
 #' Detect if a symbol is a type/class definition
 #'
+#' @inheritParams server-objects
 #' @noRd
 detect_type_definition <- function(uri, workspace, document, point, token_text) {
     parsed <- current_parse_data(uri, workspace, document)
@@ -192,6 +196,7 @@ detect_type_definition <- function(uri, workspace, document, point, token_text) 
 #'
 #' Matches patterns like: ClassName <- R6::R6Class(...)
 #'
+#' @inheritParams server-objects
 #' @noRd
 detect_r6class <- function(scopes, token_text, document, uri) {
     # Look for R6Class pattern - simpler approach
@@ -225,6 +230,8 @@ detect_r6class <- function(scopes, token_text, document, uri) {
 
 # Resolve the matched classname/Class argument, including its original pipe-LHS
 # location. String literals in other arguments must not become class names.
+#' @inheritParams server-objects
+#' @noRd
 detect_class_literal <- function(scopes, token_text, document, uri, fun, type) {
     for (call in class_xml_calls(scopes, fun, token_text)) {
         node <- class_xml_name(call)
@@ -240,6 +247,7 @@ detect_class_literal <- function(scopes, token_text, document, uri, fun, type) {
 #'
 #' Matches patterns like: setClass("ClassName", ...)
 #'
+#' @inheritParams server-objects
 #' @noRd
 detect_s4class <- function(scopes, token_text, document, uri) {
     detect_class_literal(scopes, token_text, document, uri, "setClass", "S4")
@@ -249,6 +257,7 @@ detect_s4class <- function(scopes, token_text, document, uri) {
 #'
 #' Matches patterns like: setRefClass("ClassName", ...)
 #'
+#' @inheritParams server-objects
 #' @noRd
 detect_refclass <- function(scopes, token_text, document, uri) {
     detect_class_literal(scopes, token_text, document, uri, "setRefClass", "RefClass")
@@ -259,6 +268,7 @@ detect_refclass <- function(scopes, token_text, document, uri) {
 #' Matches patterns like: method.ClassName <- function(...) or
 #' setMethod("generic", "ClassName", ...) for S4 methods
 #'
+#' @inheritParams server-objects
 #' @noRd
 detect_s3class <- function(scopes, token_text, document, uri) {
     # Pattern: method.ClassName <- function(...)
@@ -307,6 +317,8 @@ class_parent_lookup <- function(child) {
 # An ordinary assignment to the generator name can shadow its declaration.
 # Check the lexical definition in each file visible to the child, including
 # shallow source summaries for files that have not been opened.
+#' @inheritParams server-objects
+#' @noRd
 class_hierarchy_parent_bindings <- function(workspace, uri, lookup, name) {
     sources <- class_workspace_sources(workspace, reference_source_scope(workspace, uri))
     candidates <- list()
@@ -330,6 +342,8 @@ class_hierarchy_parent_bindings <- function(workspace, uri, lookup, name) {
 
 # A generator's binding and its declared class name can differ. The location
 # in the hierarchy item disambiguates different generators named e.g. "Node".
+#' @inheritParams server-objects
+#' @noRd
 class_hierarchy_relatives <- function(workspace, item, parents) {
     if (!item$classType %in% c("R6", "S7", "S4", "RefClass") || is.null(workspace$documents)) return(NULL)
     # Range-less S4/RefClass items use the existing name-based class index.
@@ -390,6 +404,7 @@ class_hierarchy_relatives <- function(workspace, item, parents) {
 
 #' Find supertypes (parent types) of a given type
 #'
+#' @inheritParams server-objects
 #' @noRd
 find_type_supertypes <- function(workspace, type_def) {
     catalog <- class_hierarchy_relatives(workspace, type_def, parents = TRUE)
@@ -452,6 +467,7 @@ find_type_supertypes <- function(workspace, type_def) {
 
 #' Find R6 supertypes (inherit parameter)
 #'
+#' @inheritParams server-objects
 #' @noRd
 find_r6_supertypes <- function(doc, xdoc, class_name, uri) {
     supertypes <- list()
@@ -517,6 +533,7 @@ find_r6_supertypes <- function(doc, xdoc, class_name, uri) {
 
 #' Find S4 supertypes (contains parameter in setClass)
 #'
+#' @inheritParams server-objects
 #' @noRd
 find_s4_supertypes <- function(doc, xdoc, class_name, uri) {
     supertypes <- list()
@@ -559,6 +576,7 @@ find_s4_supertypes <- function(doc, xdoc, class_name, uri) {
 
 #' Find RefClass supertypes (contains parameter in setRefClass)
 #'
+#' @inheritParams server-objects
 #' @noRd
 find_refclass_supertypes <- function(doc, xdoc, class_name, uri) {
     supertypes <- list()
@@ -600,6 +618,7 @@ find_refclass_supertypes <- function(doc, xdoc, class_name, uri) {
 
 #' Find S3 supertypes (class inheritance)
 #'
+#' @inheritParams server-objects
 #' @noRd
 find_s3_supertypes <- function(doc, xdoc, class_name, uri) {
     supertypes <- list()
@@ -616,6 +635,7 @@ find_s3_supertypes <- function(doc, xdoc, class_name, uri) {
 
 #' Find subtypes (child types) that inherit from a given type
 #'
+#' @inheritParams server-objects
 #' @noRd
 find_type_subtypes <- function(workspace, type_def, context_uri = type_def$uri) {
     catalog <- class_hierarchy_relatives(workspace, type_def, parents = FALSE)
@@ -691,6 +711,7 @@ find_type_subtypes <- function(workspace, type_def, context_uri = type_def$uri) 
 
 #' Find R6 subtypes
 #'
+#' @inheritParams server-objects
 #' @noRd
 find_r6_subtypes <- function(doc, xdoc, parent_name, uri) {
     subtypes <- list()
@@ -762,6 +783,7 @@ find_r6_subtypes <- function(doc, xdoc, parent_name, uri) {
 
 #' Find S4 subtypes
 #'
+#' @inheritParams server-objects
 #' @noRd
 find_s4_subtypes <- function(doc, xdoc, parent_name, uri) {
     subtypes <- list()
@@ -809,6 +831,7 @@ find_s4_subtypes <- function(doc, xdoc, parent_name, uri) {
 
 #' Find RefClass subtypes
 #'
+#' @inheritParams server-objects
 #' @noRd
 find_refclass_subtypes <- function(doc, xdoc, parent_name, uri) {
     subtypes <- list()
@@ -854,6 +877,8 @@ find_refclass_subtypes <- function(doc, xdoc, parent_name, uri) {
     subtypes
 }
 
+#' @inheritParams server-objects
+#' @noRd
 find_s3_subtypes_child <- function(doc, xdoc, parent_name, uri) {
     subtypes <- list()
 
@@ -863,8 +888,11 @@ find_s3_subtypes_child <- function(doc, xdoc, parent_name, uri) {
     subtypes
 }
 
-#' Helper function to get element range in LSP format
+#' Convert a parsed XML element's source range to LSP positions
 #'
+#' @inheritParams server-objects
+#' @returns (`range | NULL`) The range of the element, excluding string delimiters for a literal,
+#'   or `NULL` when the element has no usable source coordinates.
 #' @noRd
 get_element_range <- function(document, element) {
     if (!length(element)) {
@@ -896,10 +924,11 @@ get_element_range <- function(document, element) {
 #'
 #' Extracts public and private fields and methods for R6, S4, and RefClass definitions.
 #'
-#' @param document The document object
-#' @param xdoc The parsed XML document
-#' @param def The class definition with name, range, and classType
-#' @return A list of document symbols representing class members
+#' @inheritParams server-objects
+#' @param xdoc XML parse tree for `document`.
+#' @param def Class definition whose `name` and `type` identify the class and its class system.
+#' @returns (`list | NULL`) Document symbols for the class members, or `NULL` if the class type
+#'   is missing or unsupported.
 #' @noRd
 extract_class_members <- function(document, xdoc, def) {
     class_type <- def$type
@@ -920,6 +949,7 @@ extract_class_members <- function(document, xdoc, def) {
 
 #' Extract R6 class members (public and private)
 #'
+#' @inheritParams server-objects
 #' @noRd
 extract_r6_members <- function(document, xdoc, def) {
     members <- list()
@@ -971,6 +1001,7 @@ extract_r6_members <- function(document, xdoc, def) {
 
 #' Extract members from an R6 list (public or private)
 #'
+#' @inheritParams server-objects
 #' @noRd
 extract_r6_list_members <- function(document, list_node, access_modifier) {
     members <- list()
@@ -996,6 +1027,7 @@ extract_r6_list_members <- function(document, list_node, access_modifier) {
 
 #' Extract S4 class members (slots and methods)
 #'
+#' @inheritParams server-objects
 #' @noRd
 extract_s4_members <- function(document, xdoc, def) {
     members <- list()
@@ -1082,6 +1114,7 @@ extract_s4_members <- function(document, xdoc, def) {
 
 #' Extract RefClass members (fields and methods)
 #'
+#' @inheritParams server-objects
 #' @noRd
 extract_refclass_members <- function(document, xdoc, def) {
     members <- list()

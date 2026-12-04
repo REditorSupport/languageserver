@@ -67,22 +67,26 @@ R --no-echo -e "languageserver::run()"
 
 Open an R file in that editor and repeat the connection check. [Server launch options](../reference/run.html)
 
+For a host that embeds R, such as a notebook editor running a dedicated webR worker, development builds also accept complete JSON-RPC messages through `run_embedded()`. [Embedded hosts and webR](embedded.html)
+
 ## Linux source installation
 
 If R builds the package and its dependencies from source, first install the compiler and system headers for your distribution. Run the matching command with administrator privileges, then run `install.packages("languageserver")` in R.
 
-::: code-group
+### Debian / Ubuntu
 
-```sh [Debian / Ubuntu]
+```sh
 apt install --no-install-recommends build-essential libcurl4-openssl-dev libssl-dev libxml2-dev libuv1-dev r-base
 ```
 
-```sh [Fedora]
+### Fedora
+
+```sh
 dnf install --setopt=install_weak_deps=False @development-tools libcurl-devel openssl-devel libxml2-devel libuv-devel R
 ```
 
-```sh [Alpine]
+### Alpine
+
+```sh
 apk add --no-cache curl-dev g++ gcc libxml2-dev linux-headers make R R-dev
 ```
-
-:::

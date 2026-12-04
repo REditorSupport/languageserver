@@ -4,10 +4,10 @@
 \alias{languageserver-capabilities}
 \title{Editor features and language server providers}
 \description{
-Choose an editor action below to see an R example. Actions are available in \strong{CRAN
-0.3.22} unless marked \strong{Development}. The development build adds two navigation
-providers and extends existing features, including completion inside glue strings and
-navigation to data-frame columns. \href{https://reditorsupport.github.io/languageserver/articles/development.html}{Development examples} and
+Choose an editor action below to see an R example. The actions below apply to the
+workspace server started by \code{\link[=run]{run()}}. Actions are available in \strong{CRAN 0.3.22}
+unless marked \strong{Development}. The development build adds navigation providers and
+an \link[=run_embedded]{embedded server} for open documents. \href{https://reditorsupport.github.io/languageserver/articles/development.html}{Development examples} and
 \href{https://reditorsupport.github.io/languageserver/news/index.html}{Release history}
 }
 \section{Which editor features can I use?}{
@@ -98,10 +98,36 @@ The server sends \code{textDocument/publishDiagnostics} to the editor.
 
 For features built on these providers, see the guides to \href{https://reditorsupport.github.io/languageserver/articles/data-analysis.html}{data frames and Polars},
 \href{https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html}{classes and methods},
+\href{https://reditorsupport.github.io/languageserver/articles/roxygen-type-hints.html}{roxygen type hints (development)},
 and \href{https://reditorsupport.github.io/languageserver/articles/literate.html}{R Markdown and Quarto}. The
 \href{https://reditorsupport.github.io/languageserver/articles/development.html}{development guide}
 describes additions to the released providers.
 }
+}
+
+\section{Which features can an embedded host use?}{
+\strong{Development.} A host such as a dedicated webR worker starts \code{\link[=run_embedded]{run_embedded()}}
+and exchanges JSON-RPC strings with its editor. The host reads the response to
+\code{initialize} to discover which capabilities this server advertises.
+\itemize{
+\item \strong{Reading and writing.} Completion and item resolution, hover, Signature Help,
+document symbols and highlights, folding, and full-document semantic tokens are
+available. Embedded hosts use full token requests for semantic highlighting.
+\item \strong{Navigation and editing.} Go to Definition, Find References, and Rename use open
+documents in the same workspace folder. A client can negotiate generated read-only
+package definitions and Prepare Rename. A rename that could affect closed files needs
+client support for confirming an annotated open-document edit.
+\item \strong{Diagnostics.} The client requests syntax diagnostics with \code{textDocument/diagnostic}.
+When lintr is available and selected, the server also checks infix spacing.
+Following a change to the effective diagnostics configuration, a client that supports
+refresh can receive \code{workspace/diagnostic/refresh}.
+\item \strong{Formatting.} With styler installed, the host can request whole-document formatting.
+For workspace indexing, call or type hierarchy, code actions, and additional
+formatting modes, use the workspace server.
+}
+
+\href{https://reditorsupport.github.io/languageserver/articles/embedded.html}{Embedded hosts and webR}
+shows a complete exchange and how to share a separate R session's package search order.
 }
 
 \section{How does the editor keep results up to date?}{
@@ -160,5 +186,5 @@ and \href{https://github.com/REditorSupport/languageserver/blob/master/R/capabil
 }
 
 \seealso{
-\link{languageserver-settings}, \link{languageserver-backends}
+\code{\link[=run]{run()}}, \code{\link[=run_embedded]{run_embedded()}}, \link{languageserver-settings}, \link{languageserver-backends}
 }

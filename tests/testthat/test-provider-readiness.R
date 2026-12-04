@@ -100,6 +100,34 @@ readiness_task_manager <- function() {
     manager
 }
 
+test_that("the first completion waits for a wrapper's qualified parameter type", {
+    receiver <- "wrap(opaque())$"
+    fixture <- readiness_fixture(c("#' @param x (`hintfixture::Parcel`) A parcel.",
+            "wrap <- function(x) x", paste0(receiver, "probe")))
+    server <- fixture$server
+    document <- fixture$document
+    document$requested_packages <- member_package_request(document$parse_data)
+    expect_identical(document$requested_packages$namespace_packages, "hintfixture")
+    server$resolve_task_manager <- readiness_task_manager()
+    server$member_task_manager <- readiness_task_manager()
+    server$member_task_manager$add_task(fixture$uri, list())
+    text_document_completion(server, 1L, readiness_params(fixture, 2L, nchar(receiver)))
+    queue <- server$pending_replies$get(fixture$uri)$`textDocument/completion`
+    expect_length(server$replies, 0L)
+    expect_identical(queue$size(), 1L)
+
+    index <- member_generic_index("")
+    index$package <- "hintfixture"
+    parcel <- R6::R6Class("Parcel", public = list(status = "ready"))
+    index$roots$Parcel <- member_r6_runtime_shape(parcel, index)
+    resolve_callback(server, fixture$uri, document$version, list(packages = character(),
+            requested = document$requested_packages, members = list(hintfixture = member_index_freeze(index))))
+    expect_identical(queue$size(), 0L)
+    expect_length(server$replies, 1L)
+    expect_identical(server$replies[[1L]]$id, 1L)
+    expect_true("status" %in% vapply(server$replies[[1L]]$result$items, `[[`, "", "label"))
+})
+
 test_that("open source documents repair startup S3 metadata without member preparation", {
     previous <- stats::setNames(lapply(c("s3_dispatch", "member_completion"), lsp_settings$get),
         c("s3_dispatch", "member_completion"))
@@ -937,4 +965,23 @@ test_that("failed parse workers settle queued requests and allow a later parse",
     expect_null(document$parse_failure)
     text_document_signature_help(server, 5L, readiness_params(fixture, 0L, 19L))
     expect_match(tail(server$replies, 1L)[[1L]]$result$signatures[[1L]]$label, "findInterval", fixed = TRUE)
+})
+
+test_that("disabled mixed annotations neither prepare nor wait for partial alternatives", {
+    old <- lsp_settings$get("roxygen_advisory_type_hints")
+    withr::defer(lsp_settings$set("roxygen_advisory_type_hints", old))
+    code <- c("#' @param x (`leftpkg::Left`) or [`rightpkg::Right`] Input.",
+        "wrap <- function(x) x", "wrap(opaque())$field", "keep <- ordinary::value")
+    f <- readiness_fixture(code)
+    data <- f$document$parse_data
+    f$server$member_task_manager <- readiness_task_manager()
+    f$server$member_task_manager$add_task(f$uri, list())
+    point <- list(row = 2L, col = nchar("wrap(opaque())$"))
+    for (enabled in c(FALSE, TRUE, FALSE)) {
+        lsp_settings$set("roxygen_advisory_type_hints", enabled)
+        f$document$requested_packages <- member_package_request(data)
+        expect_setequal(f$document$requested_packages$namespace_packages,
+            c("ordinary", if (enabled) c("leftpkg", "rightpkg")))
+        expect_identical(member_metadata_waiting(f$server, f$uri, f$document, point), enabled)
+    }
 })

@@ -1,5 +1,8 @@
 # Locate an explicit column in a constructor without evaluating a mask or
 # replaying its data pipeline. Unknown inputs have no definition target.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 data_column_definition <- function(workspace, document, site, proof = FALSE) {
     parsed <- document$parse_data
     syntax <- parsed$syntax_data
@@ -34,6 +37,9 @@ data_column_constructor <- function(syntax, row, owns, call = syntax_call_argume
     call
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 data_column_call_owner <- function(workspace, document, row, call, package) {
     if (!is.null(call$package)) return(call$package == package)
     parsed <- document$parse_data

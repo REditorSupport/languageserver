@@ -187,6 +187,7 @@ inlay_hint_apply_change <- function(indexed, change, content) {
 }
 
 #' Extract parameter-name inlay hints for calls in a requested range
+#' @inheritParams server-objects
 #' @noRd
 inlay_hint_reply <- function(id, uri, workspace, document, request_range) {
     parse_data <- current_parse_data(uri, workspace, document)
@@ -333,6 +334,8 @@ inlay_hint_reply <- function(id, uri, workspace, document, request_range) {
 }
 
 #' Resolve hints only for calls with an argument visible in the viewport
+#' @inheritParams server-objects workspace
+#' @inheritParams optional-server-objects document
 #' @noRd
 indexed_inlay_hint_reply <- function(id, uri, workspace, indexed, request_range,
     previous_formals = NULL, use_previous_formals = FALSE, regions = NULL,
@@ -488,6 +491,8 @@ indexed_inlay_hint_reply <- function(id, uri, workspace, indexed, request_range,
 
 # Most uses of := in data.table expressions need only ordinary formals.
 # The full lexical lookup still verifies masking and ordering at each S7 call.
+#' @inheritParams server-objects
+#' @noRd
 inlay_s7_bind_possible <- function(workspace, document) {
     data <- document$parse_data$member_data
     view <- member_workspace_view(workspace, document)
@@ -515,6 +520,8 @@ inlay_s7_bind_possible <- function(workspace, document) {
 # receiver inference for every ordinary call in a viewport.
 # TRUE requests the member signature, FALSE uses ordinary hints, and NA
 # reuses verified parameter names while deferring contextual tooltip lookup.
+#' @inheritParams server-objects
+#' @noRd
 inlay_symbol_candidates <- function(workspace, document) {
     parsed <- document$parse_data
     data <- parsed$member_data
@@ -634,6 +641,8 @@ inlay_symbol_candidates <- function(workspace, document) {
 
 # Recover the specific callee using the same opening parenthesis as signature
 # help. An unresolved member must never borrow a same-named global's formals.
+#' @inheritParams server-objects
+#' @noRd
 inlay_call_context <- function(workspace, document, opening, member, symbols, generic) {
     point <- document$from_lsp_position(opening)
     point$col <- point$col + 1L
@@ -651,6 +660,7 @@ inlay_call_context <- function(workspace, document, opening, member, symbols, ge
 }
 
 #' Resolve explanatory text for an inlay hint
+#' @inheritParams server-objects
 #' @noRd
 inlay_hint_resolve_reply <- function(id, workspace, hint) {
     function_name <- hint$data$functionName

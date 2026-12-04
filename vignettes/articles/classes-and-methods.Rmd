@@ -38,6 +38,8 @@ For reference classes, use the class name in `setRefClass("Sample", contains = "
 
 ## Work with S4 slots and S7 properties
 
+**Development.** Roxygen comments can describe the type stored in an R6 field, an S4 slot declared as `ANY`, or a computed S7 property. For a worked example, see [Describe fields, slots, and properties](roxygen-type-hints.html#describe-fields-slots-and-properties).
+
 With the S4 declarations above, add `sample <- methods::new("Sample", value = 2)`. Request completion after `sample@` for the inherited slot `value`. Hover on `value` in `sample@value`. The server can follow the supplied constructor argument and shows `2` in this example.
 
 With S7 installed, try a class that declares a property.

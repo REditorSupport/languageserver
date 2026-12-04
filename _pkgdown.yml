@@ -37,10 +37,12 @@ articles:
   - articles/reading-code
   - articles/navigation
   - articles/classes-and-methods
+  - articles/roxygen-type-hints
   - articles/data-analysis
   - articles/diagnostics-formatting
   - articles/editing-actions
   - articles/literate
+  - articles/embedded
   - articles/development
   - articles/troubleshooting
 reference:
@@ -52,4 +54,5 @@ reference:
 - title: Run the server
   contents:
   - run
+  - run_embedded
   - languageserver-package

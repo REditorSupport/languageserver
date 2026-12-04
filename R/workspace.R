@@ -35,7 +35,22 @@ workspace_startup_packages <- local({
     }
 })
 
+# Resolve package descriptions through the same session catalogue for ordinary
+# tokens and projected expressions, including glue interpolations.
+package_hover_contents <- function(spelling, context) {
+    name <- reference_symbol_names(spelling)
+    if (!is.null(context) && name %in% context$unavailable) {
+        return(sprintf("Package `%s` is installed in this session. Its namespace metadata is unavailable.", name))
+    }
+    if ((!is.null(context) && !name %in% context$installed) || !length(find.package(name, quiet = TRUE))) {
+        return(sprintf("Package `%s` is not installed.", name))
+    }
+    desc <- utils::packageDescription(name, fields = c("Title", "Description"))
+    sprintf("**%s**\n\n%s", desc$Title, gsub("\\s*\n\\s*", " ", desc$Description))
+}
+
 #' Return semantic document scope with compatibility for lightweight fixtures
+#' @inheritParams workspace-view
 #' @noRd
 workspace_document_uris <- function(workspace, uri = NULL) {
     if (is.function(workspace$document_uris_for_context)) {
@@ -45,7 +60,17 @@ workspace_document_uris <- function(workspace, uri = NULL) {
     }
 }
 
+# Release dependencies from either side when a source is removed or replaced.
+#' @inheritParams server-objects
+#' @noRd
+workspace_remove_document <- function(self, workspace, uri) {
+    doc <- workspace$documents$remove(uri)
+    s3_release_hint_document(self, workspace, uri, doc)
+    doc
+}
+
 #' Return documents that can reference a definition
+#' @inheritParams server-objects
 #' @noRd
 workspace_reference_document_uris <- function(workspace, definition_uri,
     context_uri = definition_uri, definition_key = NULL) {
@@ -60,6 +85,8 @@ workspace_reference_document_uris <- function(workspace, definition_uri,
 
 # The URI spelling of a live buffer wins over a retained document and its
 # disk summary, including while the new text is waiting for a parse.
+#' @inheritParams workspace-view
+#' @noRd
 workspace_s4_open_uris <- function(workspace, uri, visible) {
     if (is.null(workspace$documents)) return(character())
     visible <- as.character(unlist(visible, use.names = FALSE))
@@ -68,6 +95,8 @@ workspace_s4_open_uris <- function(workspace, uri, visible) {
     stats::setNames(open, vapply(open, index_canonical_uri, character(1L)))
 }
 
+#' @inheritParams workspace-view
+#' @noRd
 workspace_s4_source_data <- function(workspace, uri, source) {
     doc <- if (!is.null(workspace$documents)) workspace$documents$get(source, NULL)
     index <- workspace$index
@@ -82,6 +111,7 @@ workspace_s4_source_data <- function(workspace, uri, source) {
 }
 
 #' Find source declarations of an S4 generic in the document's workspace scope
+#' @inheritParams workspace-view
 #' @noRd
 workspace_s4_definitions <- function(workspace, uri, name, methods_only = FALSE) {
     index <- if (isTRUE(workspace$index$enabled) && is.function(workspace$index$s4_declaration_uris)) workspace$index
@@ -439,6 +469,7 @@ Workspace <- R6::R6Class("Workspace",
     public = list(
         root = NULL,
         workspace_for_uri = NULL,
+        open_documents_only = FALSE,
         namespaces = NULL,
         global_env = NULL,
         documents = NULL,
@@ -451,6 +482,7 @@ Workspace <- R6::R6Class("Workspace",
         namespace_file_mt = NULL,
 
         startup_packages = NULL,
+        package_context = NULL,
         startup_member_packages = NULL,
         loaded_packages = NULL,
         help_cache = NULL,
@@ -462,20 +494,26 @@ Workspace <- R6::R6Class("Workspace",
         analysis_caches = NULL,
         s3_metadata = NULL,
         s3_revision = 0L,
+        s3_hint_workers = NULL,
 
-        initialize = function(root) {
+        initialize = function(root, open_documents_only = FALSE, package_context = NULL) {
+            self$package_context <- package_context
+            self$open_documents_only <- open_documents_only
             self$root <- root
             self$documents <- collections::dict()
-            self$index <- WorkspaceIndex$new(root)
+            self$index <- if (!open_documents_only) WorkspaceIndex$new(root)
             self$imported_objects <- collections::dict()
             self$imported_packages <- character(0)
             self$global_env <- GlobalEnv$new(self$documents)
             self$namespaces <- collections::dict()
-            self$startup_packages <- workspace_startup_packages()
+            # Internally packages are kept in attach order; resolution searches
+            # in reverse. The host supplies the order returned by search().
+            self$startup_packages <- if (!is.null(package_context)) rev(package_context$attached)
+                else if (open_documents_only) startup_packages else workspace_startup_packages()
             self$startup_member_packages <- character()
             self$loaded_packages <- self$startup_packages
-            for (pkgname in self$loaded_packages) {
-                self$namespaces$set(pkgname, PackageNamespace$new(pkgname))
+            if (is.null(package_context)) {
+                for (pkgname in self$loaded_packages) self$namespaces$set(pkgname, PackageNamespace$new(pkgname))
             }
             self$help_cache <- ByteLruCache$new(2 * 1024^2, 128L)
             parse_cache_mb <- lsp_settings$get("parse_cache_max_mb")
@@ -498,12 +536,12 @@ Workspace <- R6::R6Class("Workspace",
             private$import_globals_cache <- collections::dict()
             self$type_hierarchy_cache <- collections::dict()
             self$member_metadata <- MemberMetadataCache$new(32 * 1024^2, max_entries = 16L)
-            if (isTRUE(lsp_settings$get("member_completion"))) {
+            if (!open_documents_only && isTRUE(lsp_settings$get("member_completion"))) {
                 self$load_startup_members()
             }
             self$s3_metadata <- S3MetadataCache$new()
             private$s3_package_cache <- ByteLruCache$new(1024^2, max_entries = 64L)
-            if (isTRUE(lsp_settings$get("s3_dispatch"))) {
+            if (!open_documents_only && isTRUE(lsp_settings$get("s3_dispatch"))) {
                 catalogs <- workspace_startup_s3()
                 for (package in names(catalogs)) self$s3_metadata$set(package, catalogs[[package]])
             }
@@ -677,6 +715,9 @@ Workspace <- R6::R6Class("Workspace",
                     }
                     private$scope_namespaces$get(uri)
                 }
+            } else if (!is.null(self$package_context) && (!pkgname %in% self$package_context$installed ||
+                    pkgname %in% self$package_context$unavailable)) {
+                NULL
             } else if (self$namespaces$has(pkgname)) {
                 self$namespaces$get(pkgname)
             } else if (length(find.package(pkgname, quiet = TRUE))) {
@@ -722,6 +763,9 @@ Workspace <- R6::R6Class("Workspace",
             if (is.null(pkgname)) {
                 pkgname <- self$guess_namespace(topic, uri = uri)
             }
+            if (!is.null(self$package_context) &&
+                    (is.null(pkgname) || !(pkgname %in% c(WORKSPACE, self$package_context$installed)) ||
+                        pkgname %in% self$package_context$unavailable)) return(NULL)
             # note: the parantheses are neccessary
             hfile <- tryCatch({
                 if (is.null(pkgname)) {
@@ -755,6 +799,10 @@ Workspace <- R6::R6Class("Workspace",
 
                     if (is.null(result)) {
                         result <- get_help(hfile, "text")
+                        # Rd2txt and older help-cache entries can contain terminal
+                        # overstrikes (e.g. "_\bA"). Editors render and copy plain
+                        # characters. Preserve real underscores and indentation.
+                        if (!is.null(result)) result <- gsub(".\b", "", result, perl = TRUE)
                     }
 
                     if (!is.null(result)) {
@@ -907,8 +955,23 @@ Workspace <- R6::R6Class("Workspace",
             invisible(NULL)
         },
 
+        # An embedded workspace has no closed-file index. Drop aggregate
+        # namespaces immediately because their symbol maps retain parse data.
+        remove_open_document = function(uri) {
+            self$documents$remove(uri)
+            self$global_env <- GlobalEnv$new(self$documents)
+            private$refresh_scope_cache(self$documents$keys())
+            self$diagnostics_globals_cache <- NULL
+            self$type_hierarchy_cache$clear()
+            self$update_loaded_packages()
+        },
+
         update_loaded_packages = function() {
             self$invalidate_s3_context()
+            if (!is.null(self$package_context)) {
+                self$loaded_packages <- self$startup_packages
+                return(invisible(NULL))
+            }
             loaded_packages <- union(self$startup_packages, self$imported_packages)
             for (doc in self$documents$values()) {
                 loaded_packages <- union(loaded_packages, doc$loaded_packages)

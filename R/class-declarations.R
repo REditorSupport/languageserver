@@ -7,13 +7,13 @@ class_helper_packages <- c(R6Class = "R6", setClass = "methods", setRefClass = "
     deprecated_class = "S7", new_generic = "S7", deprecated_generic = "S7", method = "S7",
     setGeneric = "methods", setGroupGeneric = "methods", setMethod = "methods", setReplaceMethod = "methods")
 
-syntax_call_arguments <- function(syntax, row) {
+syntax_call_arguments <- function(syntax, row, computed_name = NULL) {
     children <- syntax_children(syntax, row)
     children <- children[syntax$token[children] != "COMMENT"]
     if (length(children) < 3L || syntax$token[children[[2L]]] != "'('") return(NULL)
     head <- syntax_children(syntax, children[[1L]])
-    if (!length(head) || !utils::tail(syntax$token[head], 1L) %in% "SYMBOL_FUNCTION_CALL" ||
-            !(length(head) == 1L || (length(head) == 3L && syntax$token[head[[2L]]] %in% c("NS_GET", "NS_GET_INT")))) {
+    if (is.null(computed_name) && (!length(head) || !utils::tail(syntax$token[head], 1L) %in% "SYMBOL_FUNCTION_CALL" ||
+            !(length(head) == 1L || (length(head) == 3L && syntax$token[head[[2L]]] %in% c("NS_GET", "NS_GET_INT"))))) {
         return(NULL)
     }
     part <- children[-seq_len(2L)]
@@ -40,8 +40,8 @@ syntax_call_arguments <- function(syntax, row) {
     } else {
         value <- tag <- integer()
     }
-    list(name = class_token_text(utils::tail(syntax$text[head], 1L)),
-        package = if (length(head) == 3L) class_token_text(syntax$text[head[[1L]]]),
+    list(name = if (is.null(computed_name)) class_token_text(utils::tail(syntax$text[head], 1L)) else computed_name,
+        package = if (is.null(computed_name) && length(head) == 3L) class_token_text(syntax$text[head[[1L]]]),
         values = value, tags = tag)
 }
 
@@ -246,9 +246,10 @@ class_binding_value <- function(syntax, navigation, token) {
 }
 
 class_source_declarations <- function(syntax, content, uri, incomplete_lines = integer(),
-    namespace_imports = member_namespace_imports(uri), attachment_exclusions = NULL, navigation = NULL) {
+    namespace_imports = member_namespace_imports(uri), attachment_exclusions = NULL, navigation = NULL, class_index = NULL) {
     calls <- which(syntax$token == "SYMBOL_FUNCTION_CALL")
     call_names <- reference_symbol_names(syntax$text[calls])
+    if (!is.null(class_index)) class_index$candidates <- calls[syntax$text[calls] %in% class_index_helpers]
     has_bridge <- "S4_contains" %in% call_names
     helpers <- which(call_names %in% names(class_call_helpers))
     binds <- if (":=" %in% syntax$text) which(syntax$token == "LEFT_ASSIGN" & syntax$text == ":=")
@@ -481,6 +482,10 @@ class_source_declarations <- function(syntax, content, uri, incomplete_lines = i
             name_row = name_row, literal_row = literal,
             binding = binding > 0L, named_bind = named_bind, children = members, member_rows = member_rows, member_values = member_values,
             parents = parents, parent_lookup = parent_lookup)
+        if (!is.null(class_index) && syntax$text[[symbol]] %in% class_index_helpers) {
+            class_index[[as.character(symbol)]] <- class_index_record(
+                document, syntax, row, helper, call, args, declarations[[length(declarations)]])
+        }
         if (length(replacements)) {
             declarations[[length(declarations)]]$property_replacements <- replacements
             declarations[[length(declarations)]]$property_parent <- class_literal_row(syntax, args$parent, "SYMBOL")
@@ -524,6 +529,8 @@ class_source_declarations <- function(syntax, content, uri, incomplete_lines = i
     declarations
 }
 
+#' @param document (`environment | NULL`) Parse-result environment filled by `parse_document()`, or `NULL` when building only the index summary.
+#' @noRd
 class_binding_definitions <- function(definitions, classes, document = NULL) {
     masked <- attr(classes, "masked", exact = TRUE)
     for (name in intersect(names(definitions), names(masked))) {
@@ -558,6 +565,8 @@ class_binding_definitions <- function(definitions, classes, document = NULL) {
     definitions
 }
 
+#' @inheritParams server-objects
+#' @noRd
 class_workspace_sources <- function(workspace, uris = NULL) {
     documents <- workspace$documents
     indexed <- isTRUE(workspace$index$enabled)
@@ -591,6 +600,8 @@ class_source_records <- function(data) {
     if (is.null(data$class_data)) data$class_declarations else data$class_data$declarations
 }
 
+#' @inheritParams server-objects
+#' @noRd
 class_workspace_declarations <- function(workspace, uris = NULL) {
     unlist(lapply(class_workspace_sources(workspace, uris), class_source_records), recursive = FALSE)
 }

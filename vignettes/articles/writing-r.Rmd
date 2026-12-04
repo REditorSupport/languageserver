@@ -79,7 +79,17 @@ Add `describe <- function(input) present(input)` and request Signature Help insi
 
 ## Completion in development builds
 
+With **MASS** installed, open this script and request completion immediately after `Cars93$`. Look for the dataset's `MPG.city` and `MPG.highway` columns. The development server follows the package attachment inside `suppressPackageStartupMessages()` before the script runs.
+
+```r
+suppressPackageStartupMessages(library(MASS))
+Cars93$MPG.city
+```
+
+The server also recognizes `library()` and `require()` in the evaluated expression of supported base wrappers such as `try()` and `tryCatch()`. A user-defined wrapper or a call in an error handler can leave the attachment order unknown.
+
 - **Source paths.** Save `helpers.R` beside your current script. Type `source("hel` and request completion inside the quotes. Choose `helpers.R` to insert the file name. The server also offers directories for nested paths and recognizes the file argument of `sys.source()`.
+- **Documented types.** A leading type marker on a source parameter or return value can supply the fields of a class or the signature of an S3 method while you edit. [Use roxygen types in the editor](roxygen-type-hints.html)
 - **Incomplete code.** While you finish a call, the server can keep using complete expressions elsewhere in the buffer. In an R Markdown or Quarto document it recovers each R cell independently.
 - **Methods added after construction.** After `tools <- list()` and `tools$score <- function(values) sum(values)`, try `tools$sc` and inspect the signature inside `tools$score(`. The development server follows the new declaration, including a member written with a literal `[[` name. It also recognizes more extracted or quoted method calls and S7 1.0 declarations.
 - **Glue strings.** Inside the braces of a supported glue template, request completion, Hover, or Signature Help on the embedded R expression. [Development build and glue example](development.html#edit-r-inside-a-glue-string)

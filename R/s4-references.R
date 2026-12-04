@@ -1,5 +1,7 @@
 # Registration literals belong to the source generic, while same-spelled
 # strings, lexical functions and methods on an object have other identities.
+#' @inheritParams server-objects
+#' @noRd
 s4_reference_sources <- function(workspace, name) {
     index <- workspace$index
     indexed <- if (isTRUE(index$enabled) && is.function(index$s4_declaration_uris)) index$s4_declaration_uris(name)
@@ -13,6 +15,8 @@ s4_reference_sources <- function(workspace, name) {
     list(uris = as.character(unique(unlist(c(loaded, indexed), use.names = FALSE))), indexed = length(indexed) > 0L)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s4_reference_registrations <- function(workspace, uri, name, candidates = s4_reference_sources(workspace, name)) {
     if (is.null(candidates)) return(list())
     sources <- candidates$uris
@@ -45,6 +49,8 @@ s4_reference_anchor <- function(declarations, scope) {
     if (length(owners) == 1L) owners
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s4_reference_owner <- function(workspace, declarations, scope) {
     anchor <- s4_reference_anchor(declarations, scope)
     generic_files <- unique(vapply(Filter(function(x) x$type == "S4Generic", declarations), `[[`, "", "uri"))
@@ -60,6 +66,8 @@ s4_reference_owner <- function(workspace, declarations, scope) {
     if (length(linked)) linked else anchor
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s4_reference_files <- function(workspace, target) {
     if (is.null(target$anchor)) return(character())
     files <- reference_source_scope(workspace, target$anchor, callers = TRUE)
@@ -93,6 +101,8 @@ s4_reference_direct <- function(declarations, scope) {
     lapply(Filter(function(x) x$uri %in% scope, declarations), function(x) location(x$uri, x$range))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s4_reference_unmasked <- function(workspace, doc, row, name, direct) {
     point <- member_navigation_point(doc$parse_data$syntax_data, row)
     is.null(s4_masking_definition(workspace, doc, point, row, name, direct))
@@ -106,6 +116,8 @@ s4_reference_site <- function(parsed, point) {
     if (!is.null(name)) list(name = name, row = row)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s4_reference_target <- function(workspace, document, point, include_binding = FALSE,
     site = s4_reference_site(document$parse_data, point), candidates = s4_reference_sources(workspace, site$name)) {
     if (is.null(site) || is.null(candidates)) return(NULL)
@@ -137,6 +149,8 @@ s4_reference_target <- function(workspace, document, point, include_binding = FA
     list(name = name, declarations = declarations, anchor = s4_reference_owner(workspace, declarations, scope))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s4_reference_promotes_binding <- function(workspace, target) {
     for (registration in target$declarations) {
         doc <- workspace$documents$get(registration$uri, NULL)
@@ -152,6 +166,8 @@ s4_reference_promotes_binding <- function(workspace, target) {
     FALSE
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s4_reference_locations <- function(workspace, target, include_declaration) {
     if (is.null(target$anchor)) return(list())
     result <- list()
@@ -201,6 +217,8 @@ s4_reference_locations <- function(workspace, target, include_declaration) {
 # A later ordinary assignment can shadow a generic in the same script.
 # The lexical index calls both global:name; preserve the earlier S4 calls
 # when renaming the later binding.
+#' @inheritParams server-objects
+#' @noRd
 s4_reference_lexical_indices <- function(workspace, doc, selected, name, target = NULL,
     candidates = s4_reference_sources(workspace, name)) {
     if (!length(selected)) return(selected)

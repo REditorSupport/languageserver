@@ -5,6 +5,7 @@ FileChangeType <- list(
 )
 
 #' Refresh a shallow summary without overwriting an open editor buffer
+#' @inheritParams server-objects
 #' @noRd
 refresh_index_summary <- function(workspace, index, uri) {
     document_uri <- Filter(function(candidate) {
@@ -30,6 +31,7 @@ refresh_index_summary <- function(workspace, index, uri) {
 }
 
 #' Rebuild index policy while retaining open editor buffers
+#' @inheritParams server-objects
 #' @noRd
 reset_workspace_index <- function(self, workspace) {
     open <- Filter(function(doc) isTRUE(doc$is_open), workspace$documents$values())
@@ -81,7 +83,7 @@ workspace_did_change_configuration <- function(self, params) {
     settings <- params$settings
 
     # flatten vscode r-lsp settings
-    vscode_settings <- settings$r$lsp
+    vscode_settings <- settings[["r"]][["lsp"]]
     settings <- if (is.null(vscode_settings)) settings else vscode_settings
 
     logger$info("settings ", settings)
@@ -95,6 +97,7 @@ workspace_did_change_configuration <- function(self, params) {
     previous_backends <- backend_settings_identity()
     previous_s3 <- isTRUE(lsp_settings$get("s3_dispatch"))
     previous_members <- isTRUE(lsp_settings$get("member_completion"))
+    previous_hints <- roxygen_hint_mode()
     previous_highlighting <- glue_highlight_config()
     lsp_settings$update_from_workspace(settings)
     if (!identical(previous_highlighting, glue_highlight_config()) &&
@@ -109,11 +112,24 @@ workspace_did_change_configuration <- function(self, params) {
         }
     }
 
-    if ((previous_s3 != isTRUE(lsp_settings$get("s3_dispatch")) ||
-                previous_members != isTRUE(lsp_settings$get("member_completion"))) &&
-            !is.null(self$resolve_task_manager)) {
+    providers_changed <- previous_s3 != isTRUE(lsp_settings$get("s3_dispatch")) ||
+        previous_members != isTRUE(lsp_settings$get("member_completion"))
+    current_hints <- roxygen_hint_mode()
+    hints_changed <- previous_hints != current_hints
+    advisory_changed <- hints_changed && previous_hints != "off" && current_hints != "off"
+    if ((providers_changed || hints_changed) && !is.null(self$resolve_task_manager)) {
         for (workspace in self$workspaces$values()) {
+            if (!is.null(workspace$s3_hint_workers)) {
+                disabled <- !roxygen_type_hints_enabled() ||
+                    (!isTRUE(lsp_settings$get("s3_dispatch")) && !isTRUE(lsp_settings$get("member_completion")))
+                for (owner in workspace$s3_hint_workers$keys()) {
+                    s3_wake_hint_dependents(self, workspace, owner, forget = disabled, recheck = TRUE)
+                }
+            }
             for (document in workspace$documents$values()) {
+                data <- document$parse_data$member_data
+                if (!providers_changed && !isTRUE(data$has_type_hints)) next
+                if (!providers_changed && advisory_changed && is.null(data$s3_hint_packages)) next
                 # Remember changed preparation modes while an in-flight or
                 # failed parse prevents immediate resolution replacement.
                 document$member_refresh <- TRUE
@@ -154,9 +170,11 @@ workspace_did_change_configuration <- function(self, params) {
     }
 }
 
+#' @inheritParams server-objects
+#' @noRd
 refresh_namespace_document <- function(self, doc, diagnostics = FALSE) {
     if (!is.null(doc$parse_data) && !identical(doc$parse_data$member_data$namespace_imports,
-            member_namespace_imports(doc$uri))) {
+            member_namespace_imports(doc$uri, isTRUE(doc$parse_data$member_data$use_hint_imports)))) {
         self$text_sync(doc$uri, doc, parse = TRUE, run_diagnostics = diagnostics)
     } else if (diagnostics) {
         schedule_diagnostics(self, doc$uri, doc, delay = 0)
@@ -223,7 +241,7 @@ workspace_did_change_watched_files <- function(self, params) {
                 package_root <- index$package_root_for_uri(uri)
                 if (index$loads_package_sources(package_root) || workspace$documents$has(uri)) {
                     if (workspace$documents$has(uri)) {
-                        workspace$documents$remove(uri)
+                        workspace_remove_document(self, workspace, uri)
                     }
                     if (is.function(self$load_index_document)) {
                         self$load_index_document(workspace, uri)
@@ -233,7 +251,7 @@ workspace_did_change_watched_files <- function(self, params) {
                 logger$info("remove", path)
                 index$remove(uri)
                 if (workspace$documents$has(uri)) {
-                    workspace$documents$remove(uri)
+                    workspace_remove_document(self, workspace, uri)
                     workspace$diagnostics_globals_cache <- NULL
                     workspace$type_hierarchy_cache$clear()
                 }
@@ -256,11 +274,13 @@ workspace_did_change_watched_files <- function(self, params) {
         if (type == FileChangeType$Created || type == FileChangeType$Changed) {
             logger$info("load", path)
             doc <- Document$new(uri, language = "r", version = NULL, content = read_text_lines(path))
+            existing <- workspace$documents$get(uri, NULL)
             workspace$documents$set(uri, doc)
+            if (!is.null(existing)) s3_release_hint_document(self, workspace, uri, existing)
             self$text_sync(uri, document = doc, parse = TRUE)
         } else if (type == FileChangeType$Deleted) {
             logger$info("remove", path)
-            workspace$documents$remove(uri)
+            workspace_remove_document(self, workspace, uri)
             workspace$diagnostics_globals_cache <- NULL
             workspace$type_hierarchy_cache$clear()
         }

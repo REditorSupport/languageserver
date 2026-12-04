@@ -14,6 +14,10 @@
 #' }
 #' ```
 #'
+#' These tables describe the workspace server started by [run()]. For the diagnostics
+#' controls supported by [run_embedded()] and its host-supplied package context, see
+#' the [embedded host guide](https://reditorsupport.github.io/languageserver/articles/embedded.html).
+#'
 #' Clients use different configuration files. In VS Code's `settings.json`, the
 #' corresponding key is `"r.lsp.completion_label_details"`. To set the same value in R, put
 #' the following in an `.Rprofile` read by the **server's R process**, then restart the
@@ -152,6 +156,14 @@
 #' \item{\code{project_helpers}}{\code{list()}.
 #' Map caller globs to workspace-relative helper filenames for Go to Definition. Requires an
 #' active workspace index.}
+#' \item{\code{roxygen_type_hints}}{\code{TRUE}.
+#' Use leading type markers in source roxygen comments to infer members and S3 dispatch.
+#' Changing this setting leaves ordinary inference from code available.}
+#' \item{\code{roxygen_advisory_type_hints}}{\code{FALSE}.
+#' When roxygen type hints are enabled, also use verified Markdown class links and
+#' recognized class descriptions to suggest members. S3 dispatch and annotation Rename
+#' require explicit markers. See the [roxygen type hints
+#' guide](https://reditorsupport.github.io/languageserver/articles/roxygen-type-hints.html).}
 #' }
 #'
 #' For slow metadata workers, development builds also accept the `R_LANGSVR_TIMEOUT_SCALE`

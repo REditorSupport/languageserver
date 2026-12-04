@@ -143,11 +143,16 @@ class_xml_calls <- function(xdoc, fun, name = NULL, parent = FALSE) {
 
 #' Serialized class outlines and inheritance facts, without retained XML
 #' @noRd
-class_parse_data <- function(uri, content, xml_data, syntax, definitions) {
+class_parse_data <- function(uri, content, xml_data, syntax, definitions, records = NULL) {
     empty_map <- function() new.env(hash = TRUE, parent = emptyenv())
     result <- list(members = empty_map(), supertypes = empty_map(), subtypes = empty_map(), bytes = 0)
-    if (!any(syntax$token == "SYMBOL_FUNCTION_CALL" &
-                syntax$text %in% c("R6Class", "setClass", "setRefClass", "setMethod"))) return(result)
+    if (!is.null(records)) {
+        if (!length(records$candidates)) return(result)
+        indexed <- class_index_from_records(records, definitions, result)
+        if (!is.null(indexed)) return(class_index_size(indexed))
+    } else if (!any(syntax$token == "SYMBOL_FUNCTION_CALL" & syntax$text %in% class_index_helpers)) {
+        return(result)
+    }
     xdoc <- xml2::read_xml(xml_data)
     index <- class_xml_index(xdoc)
     attr(xdoc, "class_index") <- index
@@ -170,12 +175,18 @@ class_parse_data <- function(uri, content, xml_data, syntax, definitions) {
             result$subtypes[[class_index_key(type, name)]] <- subs[[type]](document, xdoc, name, uri)
         }
     }
+    class_index_size(result)
+}
+
+class_index_size <- function(result) {
     result$bytes <- sum(vapply(result[c("members", "supertypes", "subtypes")], function(map) {
         as.numeric(utils::object.size(as.list(map)))
     }, numeric(1L)))
     result
 }
 
+#' @inheritParams server-objects
+#' @noRd
 class_member_symbols <- function(document, parse_data, def) {
     index <- parse_data$class_data
     if (!is.null(index) && !is.null(def$name)) {

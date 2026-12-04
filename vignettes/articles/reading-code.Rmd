@@ -37,6 +37,19 @@ Enable semantic highlighting in an editor and theme that support it. In `scores.
 
 **Development.** Known class-member declarations and embedded R in supported glue strings receive semantic tokens. For example, in `glue::glue("Total: {sum(values)}")` a theme can color `sum` as a function while displaying `Total: ` as string text. [Glue highlighting settings](../reference/languageserver-settings.html#development-settings)
 
+## Read code while you type
+
+**Development.** Open this example and replace `station` on the last line with `tem`. Request completion immediately after the `m`. The editor can offer `temperature` from the existing list declaration while R analyzes the edit.
+
+```r
+reading <- list(station = "North", temperature = 18)
+reading$station
+```
+
+The server includes a tree-sitter parser that follows changes to the open buffer. When only a member name changes on a line like this one, the outline, folding ranges, semantic highlighting, and unchanged color swatches or file links can stay available. Small edits to a decimal number or an ordinary comment can also update highlighting immediately. Try **Expand Selection** inside a newly edited expression to select the text at its current position.
+
+If you also change the list declaration, completion waits for R to determine its new members. Large buffers and edits that change the surrounding syntax can similarly need background analysis. [Completion in development builds](writing-r.html#completion-in-development-builds)
+
 ## Fold code and expand a selection
 
 Use the fold control beside the `scale_scores` declaration to collapse its multiline body. Section headings and contiguous comments can also provide folds. In an R Markdown or Quarto document, folds can cover headings and fenced chunks. [R Markdown and Quarto](literate.html)
