@@ -84,6 +84,20 @@ test_that("embedded capabilities cover installed packages and optional formattin
     expect_identical(e$ask("unsupported", d)$error$code, -32601L)
 })
 
+test_that("embedded completion follows the receiver of a spaced namespace operator", {
+    e <- embedded_client()
+    u <- "untitled:spaced-namespace"
+    e$open(u, "median_local <- 1\nstats :: med")
+    complete <- function() {
+        vapply(e$ask("completion", u, 1L, 12L)$result$items, "[[", character(1), "label")
+    }
+    expect_true("median" %in% complete())
+    expect_false("median_local" %in% complete())
+    e$change(u, 2L, list(list(text = "median_local <- 1\nutils :: med")))
+    expect_false("median" %in% complete())
+    expect_false("median_local" %in% complete())
+})
+
 test_that("embedded requests only return package locations the client can open", {
     uri <- "untitled:pkg"
     plain <- embedded_client()
