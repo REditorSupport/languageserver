@@ -1,3 +1,9 @@
+# The native JSON encoder can handle 128 nested lists. Reserve room for the
+# response, range and positions, and share a construction budget across cursors.
+selection_range_limit <- function(points) {
+    max(2L, min(96L, 512L %/% max(1L, length(points))))
+}
+
 selection_tree_ranges <- function(spans, offset = 0L) {
     parent <- NULL
     for (i in rev(seq_len(ncol(spans)))) {
@@ -12,6 +18,9 @@ selection_tree_ranges <- function(spans, offset = 0L) {
 # ranges cross the process boundary. A declined parse awaits the semantic
 # snapshot already scheduled for the same version.
 selection_worker <- function(content, points, byte_limit = 4L * 1024L^2L, budget_ms = 500L) {
+    if (length(points) > 32L || length(content) > 250000L ||
+            sum(nchar(content, type = "bytes"), length(content) - 1) > byte_limit) return(NULL)
+    limit <- selection_range_limit(points)
     tree <- .Call("ls_tree_new_bounded", paste(content, collapse = "\n"), as.integer(byte_limit),
         budget_ms, PACKAGE = "languageserver")
     if (is.null(tree)) return(NULL)
@@ -19,10 +28,9 @@ selection_worker <- function(content, points, byte_limit = 4L * 1024L^2L, budget
     results <- lapply(points, function(point) {
         if (point$row < 0L || point$row >= length(content)) return(NULL)
         where <- tree_byte_point(point, content[[point$row + 1L]])
-        .Call("ls_tree_selection", tree, where, PACKAGE = "languageserver")
+        .Call("ls_tree_selection_bounded", tree, where, limit, PACKAGE = "languageserver")
     })
-    if (isTRUE(.Call("ls_tree_declined", tree, PACKAGE = "languageserver")) ||
-            any(vapply(results, function(x) !is.null(x) && ncol(x) > 128L, logical(1L)))) return(NULL)
+    if (isTRUE(.Call("ls_tree_declined", tree, PACKAGE = "languageserver"))) return(NULL)
     results
 }
 
@@ -81,6 +89,7 @@ queue_large_selection <- function(self, id, params, workspace, document, points)
 selection_range_reply <- function(id, uri, workspace, document, points, defer_large = FALSE) {
     result <- NULL
 
+    limit <- selection_range_limit(points)
     parse_data <- workspace$get_parse_data(uri)
     cursor_range <- function(point) {
         pos <- document$to_lsp_position(point$row, point$col)
@@ -97,7 +106,7 @@ selection_range_reply <- function(id, uri, workspace, document, points, defer_la
                 return(cursor_range(point))
             }
             where <- tree_byte_point(list(row = session$row, col = point$col), document$line0(point$row))
-            spans <- .Call("ls_tree_selection", session$tree, where, PACKAGE = "languageserver")
+            spans <- .Call("ls_tree_selection_bounded", session$tree, where, limit, PACKAGE = "languageserver")
             if (is.null(spans)) {
                 if (defer_large && isTRUE(.Call("ls_tree_declined", session$tree, PACKAGE = "languageserver"))) {
                     declined <<- TRUE
@@ -121,15 +130,16 @@ selection_range_reply <- function(id, uri, workspace, document, points, defer_la
                 if (next_row && syntax$line1[[next_row]] == point$row + 1L &&
                         syntax$col1[[next_row]] == point$col + 1L) row <- next_row
             }
-            ancestors <- collections::stack()
+            ancestors <- integer(limit)
+            n <- 0L
             while (row) {
-                ancestors$push(row)
+                if (n < limit) n <- n + 1L
+                ancestors[[n]] <- row
                 row <- syntax$parent_row[[row]]
             }
             result <- NULL
-            while (ancestors$size()) {
-                row <- ancestors$pop()
-                result <- list(range = navigation_range(document, syntax, row), parent = result)
+            for (i in rev(seq_len(n))) {
+                result <- list(range = navigation_range(document, syntax, ancestors[[i]]), parent = result)
             }
             result
         })
@@ -151,6 +161,9 @@ selection_range_reply <- function(id, uri, workspace, document, points, defer_la
             }
             nodes <- xml_find_all_(token, "ancestor-or-self::*[@line1]")
             if (!length(nodes)) return(cursor_range(point))
+            if (length(nodes) > limit) {
+                nodes <- nodes[c(1L, seq.int(length(nodes) - limit + 2L, length(nodes)))]
+            }
             ranges <- lapply(nodes, function(token) {
                 range(
                     start = document$to_lsp_position(

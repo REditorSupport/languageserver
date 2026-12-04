@@ -49,6 +49,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"ls_tree_structure", (DL_FUNC) &ls_tree_structure, 1},
 
     {"ls_tree_read_expression", (DL_FUNC) &ls_tree_read_expression, 2},
+    {"ls_tree_selection_bounded", (DL_FUNC) &ls_tree_selection_bounded, 3},
     {"ls_tree_selection", (DL_FUNC) &ls_tree_selection, 2},
     {"ls_tree_gap", (DL_FUNC) &ls_tree_gap, 2},
     {"ls_tree_plain_token", (DL_FUNC) &ls_tree_plain_token, 2},
