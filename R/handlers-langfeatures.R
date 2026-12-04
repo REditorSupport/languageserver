@@ -788,7 +788,14 @@ text_document_selection_range <- function(self, id, params) {
     document <- workspace$documents$get(uri, NULL)
     if (is.null(document)) return(self$deliver(Response$new(id = id, result = NULL)))
     points <- lapply(params$positions, document$from_lsp_position)
-    self$deliver(selection_range_reply(id, uri, workspace, document, points))
+    can_defer <- !document$is_rmarkdown && is.function(self$parse_task_manager$promote) && !is.null(self$pending_replies) &&
+        !is.null(self$pending_replies$get(uri, NULL)[["textDocument/selectionRange"]])
+    reply <- selection_range_reply(id, uri, workspace, document, points, defer_large = can_defer)
+    if (is.null(reply)) {
+        if (reply_parse_failure(self, id, document)) return(invisible(NULL))
+        return(queue_large_selection(self, id, params, workspace, document, points))
+    }
+    self$deliver(reply)
 }
 
 #' `textDocument/prepareCallHierarchy` request handler
