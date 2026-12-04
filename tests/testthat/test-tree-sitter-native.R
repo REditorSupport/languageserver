@@ -1,3 +1,21 @@
+test_that("foreground deadlines and byte limits decline syntax queries safely", {
+    bounded <- function(text, bytes, ms) .Call("ls_tree_new_bounded", text, bytes, ms, PACKAGE = "languageserver")
+    query <- function(tree) .Call("ls_tree_cursor", tree, c(0L, 8L), PACKAGE = "languageserver")
+    expect_null(bounded("base::sum", 8L, 25L))
+    expired <- bounded("base::sum", 100L, 0L)
+    expect_null(query(expired))
+    expect_null(query(expired))
+    tree <- bounded("base::sum", 9L, 1000L)
+    expect_identical(query(tree)$prefix, "su")
+    expect_false(.Call("ls_tree_edit", tree, c(0L, 9L), c(0L, 9L), "x", PACKAGE = "languageserver"))
+    expect_identical(query(tree)$prefix, "su")
+
+    # A chunk boundary inside a multibyte character must preserve byte columns.
+    text <- paste0("#", strrep(" ", 16382L), "\u00e9\nbase::sum")
+    split <- bounded(text, 32768L, 1000L)
+    expect_identical(.Call("ls_tree_cursor", split, c(1L, 8L), PACKAGE = "languageserver")$prefix, "su")
+})
+
 test_that("native syntax queries distinguish receivers, source text and statement owners", {
     tree <- function(x) .Call("ls_tree_new", x, PACKAGE = "languageserver")
     cursor <- function(x, row, byte) {
