@@ -179,6 +179,10 @@ run_embedded <- function(package_context = NULL) {
         )
         if (is.null(operation)) return(ResponseErrorMessage$new(id, "MethodNotFound", method))
         if (is.null(doc)) return(Response$new(id))
+        if (identical(method, "textDocument/definition") && !identical(doc$version, doc$parse_data$version)) {
+            early <- pending_local_definition(id, ws, doc, doc$from_lsp_position(params$position))
+            if (!is.null(early)) return(early)
+        }
         # Document structure belongs to the requested buffer. Interpolation
         # highlighting can also depend on imports and bindings in open peers.
         structural <- method %in% c("textDocument/documentSymbol", "textDocument/foldingRange",
