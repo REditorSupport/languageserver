@@ -139,6 +139,8 @@ test_that("embedded transport rejects malformed requests and coalesces edits", {
     e$change(u, 3L, list(list(text = "final <- 0")))
     expect_identical(count, 0L)
     expect_identical(e$ask("documentSymbol", u)$result[[1L]]$name, "final")
+    expect_identical(count, 0L)
+    e$ask("hover", u, 0L, 2L)
     expect_identical(count, 1L)
     e$ask("documentSymbol", u)
     expect_identical(count, 1L)
