@@ -4,6 +4,7 @@
 #include <Rinternals.h>
 
 SEXP ls_tree_new(SEXP text);
+SEXP ls_tree_new_bounded(SEXP text, SEXP bytes, SEXP milliseconds);
 SEXP ls_tree_release(SEXP tree);
 SEXP ls_tree_edit(SEXP tree, SEXP start, SEXP end, SEXP replacement);
 SEXP ls_tree_cursor(SEXP tree, SEXP point);
