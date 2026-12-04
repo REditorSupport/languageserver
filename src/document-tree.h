@@ -14,6 +14,7 @@ SEXP ls_tree_structure(SEXP tree);
 
 SEXP ls_tree_read_expression(SEXP tree, SEXP row);
 SEXP ls_tree_selection(SEXP tree, SEXP point);
+SEXP ls_tree_selection_bounded(SEXP tree, SEXP point, SEXP max_ranges);
 SEXP ls_tree_gap(SEXP tree, SEXP row);
 SEXP ls_tree_plain_token(SEXP tree, SEXP position);
 SEXP ls_tree_read_name(SEXP tree, SEXP row);

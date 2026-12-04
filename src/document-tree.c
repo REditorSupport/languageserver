@@ -466,10 +466,16 @@ static bool selection_token(const DocumentTree *doc, TSTreeCursor *cursor, TSNod
                             uint32_t byte, TSPoint point, TSRange *span, bool *semicolon) {
     ts_tree_cursor_reset(cursor, root);
     *semicolon = false;
-    for (;;) {
+    for (unsigned depth = 0; ; depth++) {
         TSNode node = ts_tree_cursor_current_node(cursor);
         if (ts_node_start_byte(node) > byte || ts_node_end_byte(node) <= byte) return false;
         const char *type = ts_node_type(node);
+        /* Beyond this depth return the current enclosing range. Repeated
+         * descent through a very deep tree must not monopolize a worker. */
+        if (depth == 512) {
+            *span = node_span(node);
+            return true;
+        }
         if (selection_literal(type) || (!ts_node_child_count(node) && !ts_node_is_error(node) && strcmp(type, "program"))) {
             *span = node_span(node);
             if (!strcmp(type, "]]")) {
@@ -860,7 +866,14 @@ finished:
     return values;
 }
 
-SEXP ls_tree_selection(SEXP ptr, SEXP position) {
+/* Keep the closest ranges and the outermost enclosing expression. The last
+ * slot is updated as the cursor ascends. */
+static void add_selection(TSRange *ranges, size_t *n, size_t limit, TSRange span) {
+    if (*n < limit) ranges[(*n)++] = span;
+    else ranges[limit - 1] = span;
+}
+
+static SEXP select_ranges(SEXP ptr, SEXP position, size_t limit) {
     DocumentTree *doc = get_document(ptr);
     TSPoint point;
     uint32_t at;
@@ -878,17 +891,18 @@ SEXP ls_tree_selection(SEXP ptr, SEXP position) {
 
     /* One range per ancestor, with room for R's leaf wrapper and forcond
      * (the parenthesized header) at each enclosing for statement. */
-    size_t depth = ts_tree_cursor_current_depth(&cursor);
-    TSRange *ranges = (TSRange *)R_alloc(2 * depth + 3, sizeof(*ranges));
+    size_t capacity = 2 * (size_t)ts_tree_cursor_current_depth(&cursor) + 3;
+    if (capacity > limit) capacity = limit;
+    TSRange *ranges = (TSRange *)R_alloc(capacity, sizeof(*ranges));
     size_t n = 0;
-    ranges[n++] = token;
+    add_selection(ranges, &n, capacity, token);
     bool parent = semicolon;
     if (!semicolon) {
         TSNode leaf = ts_tree_cursor_current_node(&cursor);
         const char *field = ts_tree_cursor_current_field_name(&cursor);
         parent = ts_tree_cursor_goto_parent(&cursor);
         if (parent && selection_expr_wrapper(leaf, ts_tree_cursor_current_node(&cursor), field))
-            ranges[n++] = token;
+            add_selection(ranges, &n, capacity, token);
     }
     while (parent) {
         TSNode node = ts_tree_cursor_current_node(&cursor);
@@ -899,12 +913,13 @@ SEXP ls_tree_selection(SEXP ptr, SEXP position) {
             TSNode close = ts_node_child_by_field_name(node, "close", 5);
             if (!ts_node_is_null(open) && !ts_node_is_null(close) &&
                     ts_node_start_byte(open) <= token.start_byte && token.end_byte <= ts_node_end_byte(close)) {
-                ranges[n++] = (TSRange){ts_node_start_point(open), ts_node_end_point(close),
-                    ts_node_start_byte(open), ts_node_end_byte(close)};
+                add_selection(ranges, &n, capacity, (TSRange){ts_node_start_point(open), ts_node_end_point(close),
+                    ts_node_start_byte(open), ts_node_end_byte(close)});
             }
         }
         if (strcmp(type, "arguments") && strcmp(type, "argument") &&
-                strcmp(type, "parameters") && strcmp(type, "parameter")) ranges[n++] = node_span(node);
+                strcmp(type, "parameters") && strcmp(type, "parameter"))
+            add_selection(ranges, &n, capacity, node_span(node));
         parent = ts_tree_cursor_goto_parent(&cursor);
     }
     ts_tree_cursor_delete(&cursor);
@@ -919,4 +934,15 @@ SEXP ls_tree_selection(SEXP ptr, SEXP position) {
     }
     UNPROTECT(1);
     return out;
+}
+
+
+SEXP ls_tree_selection(SEXP ptr, SEXP position) {
+    return select_ranges(ptr, position, 96);
+}
+
+SEXP ls_tree_selection_bounded(SEXP ptr, SEXP position, SEXP max_ranges) {
+    int limit = Rf_asInteger(max_ranges);
+    if (limit < 2 || limit > 96) Rf_error("invalid selection range limit");
+    return select_ranges(ptr, position, (size_t)limit);
 }

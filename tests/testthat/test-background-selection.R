@@ -49,3 +49,43 @@ test_that("large selections use compact current ranges and reject late worker re
 test_that("background selections yield to the semantic worker on a source byte limit", {
     expect_null(selection_worker("alpha + beta", list(list(row = 0L, col = 1L)), byte_limit = 3L))
 })
+
+test_that("deep multi-cursor expansion stays inside the native JSON and traversal budgets", {
+    nesting <- 125L
+    last <- paste0(strrep("f(", nesting), "1", strrep(")", nesting))
+    row <- tree_sitter_foreground_max_lines
+    points <- rep(list(list(row = row, col = 2L * nesting)), 32L)
+    spans <- selection_worker(c(rep("", row), last), points)
+    expect_length(spans, 32L)
+    expect_true(all(vapply(spans, ncol, integer(1L)) == selection_range_limit(points)))
+    expect_identical(spans[[1L]][, 1L], c(row, 2L * nesting, row, 2L * nesting + 1L))
+    expect_identical(spans[[1L]][, ncol(spans[[1L]])], c(row, 0L, row, nchar(last)))
+    ranges <- lapply(spans, selection_tree_ranges)
+    payload <- list(jsonrpc = "2.0", id = 1L, result = ranges)
+    expect_type(.Call("response_json_c", payload, 1024L * 1024L, PACKAGE = "languageserver"), "character")
+
+    # When R analysis wins the race, the same edit must not produce a much
+    # deeper parent chain that pushes serialization onto the request loop.
+    uri <- "file:///nested-selection.R"
+    doc <- Document$new(uri, version = 1L, content = last)
+    doc$did_open()
+    # Construct the normal physical syntax index directly. R's parser can
+    # impose a version-specific nesting limit lower than Tree-sitter's.
+    n <- 130L
+    syntax <- list(line1 = rep(1L, n), line2 = rep(1L, n),
+        col1 = seq_len(n), col2 = nchar(last) - seq_len(n) + 1L, parent_row = 0:(n - 1L))
+    local_mocked_bindings(navigation_token = function(...) n)
+    ws <- list(get_parse_data = function(uri) list(version = 1L, syntax_data = syntax))
+    points <- rep(list(list(row = 0L, col = 2L * nesting)), 32L)
+    reply <- selection_range_reply(1L, uri, ws, doc, points)
+    expect_length(reply$result, length(points))
+    expect_type(.Call("response_json_c", list(jsonrpc = "2.0", id = 1L, result = reply$result),
+        1024L * 1024L, PACKAGE = "languageserver"), "character")
+
+    # More than 512 nested grammar nodes still yield an enclosing, bounded
+    # selection and release the native cursor.
+    deep <- paste0(strrep("f(", 360L), "x", strrep(")", 360L))
+    q <- selection_worker(deep, list(list(row = 0L, col = 720L)))
+    expect_true(ncol(q[[1L]]) <= selection_range_limit(1L))
+    expect_true(q[[1L]][2L, 1L] <= 720L && q[[1L]][4L, 1L] >= 721L)
+})
