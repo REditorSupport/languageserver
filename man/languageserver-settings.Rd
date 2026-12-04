@@ -114,8 +114,9 @@ To supply an R function as the formatting style or a custom backend, see \link[=
 \section{Workspace indexing}{
 \describe{
 \item{\code{index_mode}}{\code{"auto"}.
-\code{auto} selects \code{full} in a package and \code{lazy} in a script folder. \code{full} discovers files
-across the workspace. \code{lazy} starts with open files and their static source dependencies.
+\code{auto} discovers package sources and indexes ordinary declarations before loading their
+full semantic analysis on demand. In script folders it selects \code{lazy}. Explicit \code{full}
+also loads package documents eagerly. \code{lazy} starts with open files and their static source dependencies.
 \code{off} disables workspace indexing and uses the legacy package-loading behavior.}
 \item{\code{project_helpers}}{\code{list()}.
 Map caller globs to workspace-relative helper filenames for Go to Definition. Requires an

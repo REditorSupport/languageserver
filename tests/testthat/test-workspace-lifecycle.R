@@ -207,7 +207,7 @@ test_that("temporary diagnostics filtering resolves aliases after files disappea
 })
 
 test_that("a failed package parse retries after task cleanup and restores readiness", {
-    lifecycle_settings(index_persistent_cache = FALSE, diagnostics = TRUE)
+    lifecycle_settings(index_mode = "full", index_persistent_cache = FALSE, diagnostics = TRUE)
     root <- withr::local_tempdir()
     dir.create(file.path(root, "R"))
     writeLines("Package: retryfixture", file.path(root, "DESCRIPTION"))
@@ -326,7 +326,7 @@ test_that("repeated parse failures settle without replacing an unsaved buffer", 
 })
 
 test_that("failed closed package parses recover after a file change", {
-    lifecycle_settings(index_persistent_cache = FALSE, diagnostics = TRUE)
+    lifecycle_settings(index_mode = "full", index_persistent_cache = FALSE, diagnostics = TRUE)
     root <- withr::local_tempdir()
     dir.create(file.path(root, "R"))
     writeLines("Package: failedfixture", file.path(root, "DESCRIPTION"))

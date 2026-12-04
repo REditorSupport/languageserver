@@ -115,8 +115,9 @@
 #'
 #' \describe{
 #' \item{\code{index_mode}}{\code{"auto"}.
-#' `auto` selects `full` in a package and `lazy` in a script folder. `full` discovers files
-#' across the workspace. `lazy` starts with open files and their static source dependencies.
+#' `auto` discovers package sources and indexes ordinary declarations before loading their
+#' full semantic analysis on demand. In script folders it selects `lazy`. Explicit `full`
+#' also loads package documents eagerly. `lazy` starts with open files and their static source dependencies.
 #' `off` disables workspace indexing and uses the legacy package-loading behavior.}
 #' \item{\code{project_helpers}}{\code{list()}.
 #' Map caller globs to workspace-relative helper filenames for Go to Definition. Requires an
