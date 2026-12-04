@@ -783,3 +783,41 @@ returned completion items, reference locations or rename edits along with
 latency. On the 1,000-call dense reference and rename fixture, master at
 `d1d1e53` returns one location for the first query. With interpolation support
 the same query returns 45, including the declaration.
+
+### Package metadata under limited worker concurrency
+
+Run the same package fixture on Windows, macOS or Linux with an installed build.
+Use an empty fixture directory and a fresh cache directory outside the fixture.
+Run the command twice per revision to measure a cold launch and a warm launch.
+Point both revisions at the same fixture directory; use a separate cache for each.
+
+```sh
+python inst/benchmarks/workspace-loading.py /path/to/R/library --metadata-resources \
+  --root /path/to/fixture --cache-dir /path/to/cache-for-this-revision \
+  --cores 4 --heap-mib 768
+```
+
+The default 48 package sources exercise eight overlapping attachment orders
+using the server's existing package dependencies. The client opens a source,
+checks its outline and all 48 workspace symbols, and sends lightweight requests
+until source indexing and metadata processing are idle. The JSON result gives
+median and p95 response times during source indexing and during the remaining
+work, along with observed worker concurrency and memory peaks. The sampler uses
+the existing R dependency `ps` to measure the main server and descendant RSS
+(working sets on Windows) every 200 ms. Shared pages can appear in more than one
+process, and peaks between samples can be missed.
+
+`--cores` bounds each scheduler using its production CPU fraction and existing
+maximum. `--heap-mib` sets `R_MAX_VSIZE` for each R process. The report records
+the effective ceilings. These controls model a constrained launch; OS CPU
+affinity and total machine RAM depend on the host.
+
+At server startup, a third member worker requires at least 4 GiB of available
+system memory. Below that threshold, or when the OS cannot report available
+memory, the pool allows up to two. The CPU fraction can lower either ceiling.
+In six alternating warm runs of the 48-file fixture on macOS, allowing three
+member workers instead of two reduced median time to idle from 9.31 to 7.68 s
+and raised median peak process-family RSS from 2.65 to 3.14 GiB. The 4 GiB
+startup threshold provides a scheduling margin above the observed peaks.
+Actual memory use can exceed that threshold as packages and other processes
+allocate memory.

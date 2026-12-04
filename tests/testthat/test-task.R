@@ -517,3 +517,17 @@ test_that("a background limit reserves slots for promoted work until indexing se
     manager$run_tasks()
     expect_length(started, 3L)
 })
+
+test_that("member worker capacity requires available memory and CPU headroom", {
+    threshold <- 4 * 1024^3
+    cap <- function(bytes) member_worker_limit(function() list(total = 32 * 1024^3, avail = bytes))
+    expect_identical(cap(threshold - 1), 2L)
+    expect_identical(cap(threshold), 3L)
+    for (missing in list(NULL, NA_real_, Inf)) expect_identical(cap(missing), 2L)
+    expect_identical(member_worker_limit(function() stop("unavailable")), 2L)
+
+    testthat::local_mocked_bindings(detectCores = function(...) 4L, .package = "parallel")
+    manager <- TaskManager$new("members", cpu_load = 0.25, max_running_tasks = cap(threshold))
+    withr::defer(manager$stop())
+    expect_equal(manager$.__enclos_env__$private$max_running_tasks, 1L)
+})

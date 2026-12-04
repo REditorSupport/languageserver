@@ -12,6 +12,12 @@ metadata_work_counts <- function(manager) {
     if (is.function(manager$work_counts)) manager$work_counts() else c(queued = 0L, running = 0L)
 }
 
+member_worker_limit <- function(system_memory = ps::ps_system_memory) {
+    available <- tryCatch(system_memory()$avail, error = function(e) NULL)
+    if (is.numeric(available) && length(available) == 1L &&
+            is.finite(available) && available >= 4 * 1024^3) 3L else 2L
+}
+
 #' The language server
 #'
 #' Describe the language server and how it interacts with clients.
@@ -250,7 +256,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             # Member models can be much slower than namespace/S3 metadata.
             # Keep their workers out of the latency-sensitive resolve queue.
             self$member_task_manager <- SharedTaskManager$new("members",
-                process_recent_first = TRUE, cpu_load = 0.25, max_running_tasks = 3,
+                process_recent_first = TRUE, cpu_load = 0.25, max_running_tasks = member_worker_limit(),
                 cache_ttl = 600, serialize_cache = TRUE)
 
             self$formatting_task_manager <- TaskManager$new(
