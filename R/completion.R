@@ -228,8 +228,8 @@ installed_package_names <- local({
 })
 
 #' @noRd
-package_completion <- function(token) {
-    installed_packages <- installed_package_names()
+package_completion <- function(token, installed_packages = NULL) {
+    if (is.null(installed_packages)) installed_packages <- installed_package_names()
     token_packages <- installed_packages[match_with(installed_packages, token)]
     completions <- lapply(token_packages, function(package) {
         list(label = package,
@@ -639,7 +639,7 @@ workspace_completion <- function(workspace, token,
         } else {
             workspace$loaded_packages_for_context(uri)
         }
-        packages <- c(WORKSPACE, loaded_packages)
+        packages <- c(WORKSPACE, if (is.null(workspace$package_context)) loaded_packages else rev(loaded_packages))
     } else {
         packages <- c(package)
     }
@@ -1473,7 +1473,8 @@ completion_reply <- function(id, uri, workspace, document, point, capabilities, 
     }
     if (nzchar(full_token)) {
         if (is.null(package)) {
-            completions <- c(completions, constant_completion(token), package_completion(token))
+            completions <- c(completions, constant_completion(token),
+                package_completion(token, workspace$package_context$installed))
         }
         workspace_completions <- workspace_completion(
             workspace, token, package, token_result$accessor == "::",
@@ -1652,7 +1653,8 @@ completion_item_resolve_reply <- function(id, workspace, params, capabilities) {
                 value = paste(unique(c(params$documentation$value, help)), collapse = "\n\n"))
             resolved <- TRUE
         } else if (params$data$type == "package") {
-            if (length(find.package(params$label, quiet = TRUE))) {
+            if ((is.null(workspace$package_context) || params$label %in% workspace$package_context$installed) &&
+                    length(find.package(params$label, quiet = TRUE))) {
                 desc <- utils::packageDescription(params$label, fields = c("Title", "Description"))
                 description <- gsub("\\s*\n\\s*", " ", desc$Description)
                 params$documentation <- list(

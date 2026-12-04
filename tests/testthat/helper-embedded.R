@@ -1,5 +1,5 @@
-embedded_client <- function(folders = NULL, diagnostic_refresh = FALSE, client = list()) {
-    receive <- run_embedded()
+embedded_client <- function(folders = NULL, diagnostic_refresh = FALSE, package_context = NULL, client = list()) {
+    receive <- run_embedded(package_context)
     send <- function(method, params = list(), id = NULL) {
         packet <- list(jsonrpc = "2.0", method = method, params = params)
         if (!is.null(id)) packet$id <- id

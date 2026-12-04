@@ -181,10 +181,25 @@ annotated rename support receive a request error. A workspace containing only
 untitled buffers and no workspace folders can rename across its open scratch
 documents. Inside `source()` and `sys.source()`, relative path completion uses
 the editor's open documents. String-literal definitions never search the host
-filesystem. Completion and hover can use packages installed in the embedded R
-library. On request, diagnostics report
-syntax errors and, when lintr is installed, infix-spacing issues without reading
-project lint configuration. The embedded server honors the `diagnostics`
+filesystem.
+
+Completion and hover can use packages installed in the embedded R library.
+When an editor binds a document to a separate execution session, it can mount
+that session’s package binaries and pass a `package_context` callback to
+`run_embedded()`. Its `installed` and `attached` vectors define package
+visibility and search order for that client while preserving unsaved buffers
+across attachment changes. Include every attached package in search order and
+list any packages the analysis runtime cannot inspect in `unavailable`.
+For example, if dplyr precedes stats but dplyr's metadata is unavailable,
+language features for `filter()` may resolve to `stats::filter`.
+
+Changing `revision` invalidates the server's package caches. R retains loaded
+namespaces and DLLs. When the host replaces or removes a package already loaded
+in the analysis runtime, it must start a fresh runtime (a new worker in webR),
+create a new dispatcher, and replay initialization and open documents.
+
+On request, diagnostics report syntax errors and, when lintr is installed,
+infix-spacing issues without reading project lint configuration. The embedded server honors the `diagnostics`
 switch and selects this spacing rule only for `diagnostics_backend = "lintr"`;
 other selections receive syntax diagnostics. In R Markdown and Quarto, each R
 chunk gets its own diagnostics. Full-document formatting uses styler when
