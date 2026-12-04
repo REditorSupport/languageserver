@@ -51,6 +51,11 @@ SEXP ls_tree_release(SEXP ptr) {
     return R_NilValue;
 }
 
+SEXP ls_tree_declined(SEXP ptr) {
+    DocumentTree *doc = get_document(ptr);
+    return Rf_ScalarLogical(doc && !doc->dirty && !doc->tree);
+}
+
 static const char *utf8_text(SEXP value) {
     if (TYPEOF(value) != STRSXP || XLENGTH(value) != 1) return NULL;
     SEXP string = STRING_ELT(value, 0);

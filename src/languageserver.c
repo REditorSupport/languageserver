@@ -42,6 +42,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"ls_tree_new", (DL_FUNC) &ls_tree_new, 1},
     {"ls_tree_new_bounded", (DL_FUNC) &ls_tree_new_bounded, 3},
     {"ls_tree_release", (DL_FUNC) &ls_tree_release, 1},
+    {"ls_tree_declined", (DL_FUNC) &ls_tree_declined, 1},
     {"ls_tree_edit", (DL_FUNC) &ls_tree_edit, 4},
     {"ls_tree_cursor", (DL_FUNC) &ls_tree_cursor, 2},
     {"ls_tree_body_statement", (DL_FUNC) &ls_tree_body_statement, 2},
