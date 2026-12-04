@@ -30,6 +30,12 @@
   is called inside `suppressPackageStartupMessages()`, `try()`, `tryCatch()`,
   or another supported base R wrapper, including on the first completion request.
 
+- Add `run_embedded()` to serve open R documents over JSON-RPC messages
+  in a dedicated webR worker or another R host without subprocesses.
+  Notebook cells resolve symbols in their owning workspace folder, generated
+  package definitions open read-only, and R Markdown and Quarto diagnostics
+  identify errors in individual R chunks.
+
 - Fix a native symbol collision that broke `collections` stack operations
   when languageserver was loaded first in webR (#902).
 

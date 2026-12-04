@@ -446,6 +446,7 @@ Workspace <- R6::R6Class("Workspace",
     public = list(
         root = NULL,
         workspace_for_uri = NULL,
+        open_documents_only = FALSE,
         namespaces = NULL,
         global_env = NULL,
         documents = NULL,
@@ -471,15 +472,16 @@ Workspace <- R6::R6Class("Workspace",
         s3_revision = 0L,
         s3_hint_workers = NULL,
 
-        initialize = function(root) {
+        initialize = function(root, open_documents_only = FALSE) {
+            self$open_documents_only <- open_documents_only
             self$root <- root
             self$documents <- collections::dict()
-            self$index <- WorkspaceIndex$new(root)
+            self$index <- if (!open_documents_only) WorkspaceIndex$new(root)
             self$imported_objects <- collections::dict()
             self$imported_packages <- character(0)
             self$global_env <- GlobalEnv$new(self$documents)
             self$namespaces <- collections::dict()
-            self$startup_packages <- workspace_startup_packages()
+            self$startup_packages <- if (open_documents_only) startup_packages else workspace_startup_packages()
             self$startup_member_packages <- character()
             self$loaded_packages <- self$startup_packages
             for (pkgname in self$loaded_packages) {
@@ -506,12 +508,12 @@ Workspace <- R6::R6Class("Workspace",
             private$import_globals_cache <- collections::dict()
             self$type_hierarchy_cache <- collections::dict()
             self$member_metadata <- MemberMetadataCache$new(32 * 1024^2, max_entries = 16L)
-            if (isTRUE(lsp_settings$get("member_completion"))) {
+            if (!open_documents_only && isTRUE(lsp_settings$get("member_completion"))) {
                 self$load_startup_members()
             }
             self$s3_metadata <- S3MetadataCache$new()
             private$s3_package_cache <- ByteLruCache$new(1024^2, max_entries = 64L)
-            if (isTRUE(lsp_settings$get("s3_dispatch"))) {
+            if (!open_documents_only && isTRUE(lsp_settings$get("s3_dispatch"))) {
                 catalogs <- workspace_startup_s3()
                 for (package in names(catalogs)) self$s3_metadata$set(package, catalogs[[package]])
             }
@@ -913,6 +915,17 @@ Workspace <- R6::R6Class("Workspace",
         set_s3_package_imports = function(uri, packages) {
             private$s3_package_cache$set(uri, packages)
             invisible(NULL)
+        },
+
+        # An embedded workspace has no closed-file index. Drop aggregate
+        # namespaces immediately because their symbol maps retain parse data.
+        remove_open_document = function(uri) {
+            self$documents$remove(uri)
+            self$global_env <- GlobalEnv$new(self$documents)
+            private$refresh_scope_cache(self$documents$keys())
+            self$diagnostics_globals_cache <- NULL
+            self$type_hierarchy_cache$clear()
+            self$update_loaded_packages()
         },
 
         update_loaded_packages = function() {

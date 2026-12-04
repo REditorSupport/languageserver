@@ -1398,9 +1398,21 @@ basic_name_completion_reply <- function(id, workspace, document, point, capabili
     Response$new(id, result = list(isIncomplete = TRUE, items = unname(items)))
 }
 
+# Qualified candidates depend on the receiver even when R source has spaces
+# around the namespace operator. Both dispatchers use the live cursor tree.
+completion_namespace_access <- function(document, point) {
+    if (!isTRUE(document$is_open) ||
+            !grepl("::[[:blank:]]*[[:alnum:]_.]*$", substr(document$line0(point$row), 1L, point$col))) return(NULL)
+    # Hosts can overlay the R providers onto an earlier binary without trees.
+    if (!exists("document_tree_access", mode = "function")) return(NULL)
+    access <- document_tree_access(document, point)
+    if (isTRUE(access$operator %in% c("::", ":::")) && !identical(access$receiver, WORKSPACE)) access
+}
+
 #' The response to a textDocument/completion request
 #' @noRd
-completion_reply <- function(id, uri, workspace, document, point, capabilities, embedded = FALSE, namespace = NULL) {
+completion_reply <- function(id, uri, workspace, document, point, capabilities, embedded = FALSE,
+    namespace = if (!embedded) completion_namespace_access(document, point)) {
     context <- if (!embedded && is.null(namespace)) glue_cursor_context(document, point, workspace)
     if (!is.null(context)) return(glue_completion_reply(id, uri, workspace, context, capabilities))
     if (is.null(namespace) && !check_scope(uri, document, point) &&

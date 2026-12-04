@@ -268,21 +268,13 @@ text_document_completion  <- function(self, id, params) {
         }
     }
     current <- identical(document$version, document$parse_data$version)
-    namespace <- NULL
-    if (isTRUE(document$is_open) &&
-            grepl("::[[:blank:]]*[[:alnum:]_.]*$", substr(document$line0(point$row), 1L, point$col))) {
-        access <- document_tree_access(document, point)
-        if (isTRUE(access$operator %in% c("::", ":::")) && !identical(access$receiver, WORKSPACE)) {
-            namespace <- access
-            # Qualified candidates belong to this package regardless of changes
-            # to the document's lexical bindings. Reuse an available namespace
-            # while the semantic worker is still analyzing this version.
-            if (!current && !is.null(workspace$namespaces) && workspace$namespaces$has(access$receiver)) {
-                reply <- completion_reply(id, uri, workspace, document, point,
-                    self$ClientCapabilities$textDocument$completion, namespace = namespace)
-                return(self$deliver(reply))
-            }
-        }
+    namespace <- completion_namespace_access(document, point)
+    # Qualified candidates belong to this package regardless of changes to the
+    # document's lexical bindings. Reuse a warm namespace during a pending parse.
+    if (!current && !is.null(namespace) && !is.null(workspace$namespaces) && workspace$namespaces$has(namespace$receiver)) {
+        reply <- completion_reply(id, uri, workspace, document, point,
+            self$ClientCapabilities$textDocument$completion, namespace = namespace)
+        return(self$deliver(reply))
     }
     if ((isTRUE(lsp_settings$get("member_completion")) || isTRUE(lsp_settings$get("s3_dispatch"))) &&
             !current &&

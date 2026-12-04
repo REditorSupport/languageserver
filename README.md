@@ -157,6 +157,41 @@ The following editors are supported by installing the corresponding extensions:
 
 - [Nova](https://nova.app): [R-Nova](https://github.com/jonclayden/R-Nova)
 
+### Embedded hosts and webR
+
+A host with an R interpreter can pass complete LSP messages directly to a
+server. Use a dedicated worker, create one server per client, and feed it
+messages in arrival order.
+
+```r
+dispatch <- languageserver::run_embedded()
+replies <- dispatch('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}')
+```
+
+Each returned string is a JSON-RPC reply to forward to the client. Send editor
+text with `didOpen`, incremental edits with `didChange`, and `didClose` when a
+buffer closes. The server parses the latest text before servicing requests.
+Notebook cells share their owning workspace folder with its open R scripts.
+Adding or removing a folder reassigns its open buffers, including unsaved edits.
+Navigation and references cover open documents. Generated package source opens
+read-only and has its own scope. A function-body local can be renamed within its lexical
+scope. Renaming a project-level binding or an externally usable formal needs
+explicit client confirmation that closed files will be skipped. Clients without
+annotated rename support receive a request error. A workspace containing only
+untitled buffers and no workspace folders can rename across its open scratch
+documents. Inside `source()` and `sys.source()`, relative path completion uses
+the editor's open documents. String-literal definitions never search the host
+filesystem. Completion and hover can use packages installed in the embedded R
+library. On request, diagnostics report
+syntax errors and, when lintr is installed, infix-spacing issues without reading
+project lint configuration. The embedded server honors the `diagnostics`
+switch and selects this spacing rule only for `diagnostics_backend = "lintr"`;
+other selections receive syntax diagnostics. In R Markdown and Quarto, each R
+chunk gets its own diagnostics. Full-document formatting uses styler when
+installed and skips chunks it cannot format. Native formatter selection, external linters, project
+indexing and other native workspace settings are not synchronized by this
+entry point. See `?run_embedded` for the message and lifecycle contract.
+
 ## Services Implemented
 
 The server maintains a tree-sitter syntax tree on demand for an open R file
