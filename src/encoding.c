@@ -182,6 +182,12 @@ static SEXP convert(SEXP line, SEXP columns, enum Conversion op, SEXP cache) {
         UNPROTECT(1);
         return result;
     }
+    /* substr() counts the original native encoding. In a non-UTF-8
+     * locale its characters may expand to escape sequences on translation. */
+    if (op == POINTS_TO_BYTES && Rf_getCharCE(string) == CE_NATIVE) {
+        UNPROTECT(1);
+        return R_NilValue;
+    }
     const unsigned char *text = (const unsigned char *)Rf_translateCharUTF8(string);
     size_t bytes = text == (const unsigned char *)CHAR(string) ? (size_t)LENGTH(string) : strlen((const char *)text);
     if (bytes > INT_MAX) Rf_error("UTF-8 line is too long");

@@ -5,6 +5,7 @@ tree_byte_point <- function(point, line, cache = NULL) {
     byte <- if (is.na(col) || is.na(line)) NA_integer_ else {
         .Call("ls_position_columns", line, col, 2L, cache, PACKAGE = "languageserver")
     }
+    if (is.null(byte)) byte <- nchar(enc2utf8(substr(line, 1L, col)), type = "bytes")
     as.integer(c(point$row, byte))
 }
 
