@@ -555,7 +555,8 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
         glob_patterns = list(),
         glob_regex = list(),
         catalog = NULL,
-        catalog_revision = NULL,
+        exact_postings = NULL,
+        reference_blocks = NULL,
         context_generations = NULL,
         reference_generations = NULL,
         generations = NULL,
@@ -637,6 +638,11 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                 after <- if (identical(current$package_root, root)) names(current$definitions) else character()
                 private$update_definition_names(before, after, private$package_definition_counts$get(root))
             }
+        },
+        invalidate_package_files = function() {
+            self$package_revision <- self$package_revision + 1L
+            private$package_memberships$clear()
+            private$reference_blocks <- NULL
         },
         invalidate_scopes = function(contexts, references) {
             for (uri in contexts) {
@@ -748,8 +754,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                 if ((proc.time()[[3L]] - started) * 1000 >= budget) break
             }
             if (length(changed)) {
-                self$package_revision <- self$package_revision + 1L
-                private$package_memberships$clear()
+                private$invalidate_package_files()
                 self$revision <- self$revision + 1
                 if (is.function(self$on_update)) self$on_update(changed)
             }
@@ -821,8 +826,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                 self$files$set(request$uri,
                     summary[c("uri", "path", "size", "mtime", "package_root")])
                 if (!identical(previous_file$package_root, summary$package_root)) {
-                    self$package_revision <- self$package_revision + 1L
-                    private$package_memberships$clear()
+                    private$invalidate_package_files()
                 }
                 changed <- c(changed, request$uri)
             }
@@ -1116,8 +1120,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                         mtime = as.numeric(info$mtime[[1L]]),
                         package_root = index_package_root(path, self$root)))
                 if (!is.null(self$files$get(uri)$package_root)) {
-                    self$package_revision <- self$package_revision + 1L
-                    private$package_memberships$clear()
+                    private$invalidate_package_files()
                 }
             }
             invisible(NULL)
@@ -1177,6 +1180,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                 empty$package_root <- NULL
                 self$set_summary(empty)
                 self$summaries$remove(uri)
+                private$exact_postings <- private$catalog <- NULL
                 if (self$source_edges$has(uri)) self$source_edges$remove(uri)
                 private$mark_dirty(uri)
             }
@@ -1387,8 +1391,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                     self$pending <- character()
                     self$truncated <- FALSE
                 }
-                self$package_revision <- self$package_revision + 1L
-                private$package_memberships$clear()
+                private$invalidate_package_files()
                 self$revision <- self$revision + 1
                 return(invisible(NULL))
             }
@@ -1525,8 +1528,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                     function(file) file[c("uri", "package_root")])
             }
             if (!identical(package_files(old_files), package_files(self$files$values()))) {
-                self$package_revision <- self$package_revision + 1L
-                private$package_memberships$clear()
+                private$invalidate_package_files()
             }
             self$revision <- self$revision + 1
             invisible(NULL)
@@ -1602,10 +1604,29 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                     union(self$candidate_reverse_edges$get(target, character()), uri))
             }
             if (!identical(previous$package_root, summary$package_root)) {
-                self$package_revision <- self$package_revision + 1L
-                private$package_memberships$clear()
+                private$invalidate_package_files()
             }
             self$summaries$set(uri, summary)
+            if (!is.null(private$catalog) && (is.null(previous) || !identical(previous$definitions, summary$definitions) ||
+                        !identical(previous$class_declarations, summary$class_declarations))) private$catalog <- NULL
+            if (!is.null(private$exact_postings)) {
+                if (is.null(previous)) {
+                    private$exact_postings <- NULL
+                } else if (!identical(names(previous$definitions), names(summary$definitions)) ||
+                        !identical(previous$class_declarations, summary$class_declarations) ||
+                        (length(summary$class_declarations) && !identical(previous$definitions, summary$definitions))) {
+                    invalidate_file_postings(private$exact_postings, uri)
+                }
+            }
+            if (!is.null(private$reference_blocks) && !is.null(summary$package_root)) {
+                entry <- private$reference_blocks$get(summary$package_root, NULL)
+                if (!is.null(entry) && (!identical(previous$reference_names, summary$reference_names) ||
+                            !identical(isTRUE(previous$catalog_declarations), isTRUE(summary$catalog_declarations)) ||
+                            (length(previous$sources) + length(previous$source_candidates) > 0L) !=
+                                (length(summary$sources) + length(summary$source_candidates) > 0L))) {
+                    invalidate_file_postings(entry, uri)
+                }
+            }
             private$update_definition_names(names(previous$definitions), names(summary$definitions))
             private$update_package_definitions(previous, summary)
             roxygen_update_uri_membership(private$topic_sources, uri, names(previous$roxygen_topics), names(summary$roxygen_topics))
@@ -1660,8 +1681,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             previous_file <- self$files$get(uri, NULL)
             self$files$set(uri, summary[c("uri", "path", "size", "mtime", "package_root")])
             if (!identical(previous_file$package_root, summary$package_root)) {
-                self$package_revision <- self$package_revision + 1L
-                private$package_memberships$clear()
+                private$invalidate_package_files()
             }
             summary
         },
@@ -1873,14 +1893,14 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                 empty$package_root <- NULL
                 self$set_summary(empty)
                 self$summaries$remove(uri)
+                private$exact_postings <- private$catalog <- NULL
             }
             if (self$source_edges$has(uri)) self$source_edges$remove(uri)
             if (self$files$has(uri)) {
                 package_file <- !is.null(self$files$get(uri)$package_root)
                 self$files$remove(uri)
                 if (package_file) {
-                    self$package_revision <- self$package_revision + 1L
-                    private$package_memberships$clear()
+                    private$invalidate_package_files()
                 }
             }
             private$mark_dirty(uri)
@@ -1980,6 +2000,24 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
 
         s4_declaration_uris = function(name) private$s4_sources$get(name, character()),
 
+        # Build posting blocks on first use. Replacing an individual file's
+        # certificate dirties only its block. New package membership assigns
+        # fresh file ordinals in the same order used by the provider.
+        lexical_candidates = function(root, keys, owner) {
+            if (private$failed_parses$size()) {
+                failed <- private$failed_parses$keys()
+                if (any(vapply(failed, function(uri) identical(self$files$get(uri, NULL)$package_root, root),
+                            logical(1L)))) return(NULL)
+            }
+            if (is.null(private$reference_blocks)) private$reference_blocks <- collections::dict()
+            entry <- private$reference_blocks$get(root, NULL)
+            if (is.null(entry)) {
+                entry <- file_postings(self$package_source_uris(root))
+                private$reference_blocks$set(root, entry)
+            }
+            posting_files(entry, self$summaries, keys, owner)
+        },
+
         package_has_r6 = function(uri) {
             if (!private$r6_packages$size()) return(FALSE)
             root <- self$package_root_for_uri(uri)
@@ -2018,9 +2056,29 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
         },
 
         definitions_for_query = function(pattern, exact = FALSE) {
-            if (is.null(private$catalog) || !identical(private$catalog_revision, self$revision)) {
+            if (isTRUE(exact) && is.character(pattern) && length(pattern) == 1L && !is.na(pattern)) {
+                if (is.null(private$exact_postings)) private$exact_postings <- file_postings(self$summaries$keys())
+                uris <- posting_files(private$exact_postings, self$summaries, pattern, symbols = TRUE)
+                if (!length(uris)) return(list())
+                # For dense output, the existing flat catalog traverses
+                # matching rows without repeatedly reentering each file.
+                if (length(uris) <= 64L) {
+                    matches <- lapply(uris, function(uri) {
+                        summary <- self$summaries$get(uri)
+                        defs <- posting_definitions(private$exact_postings, summary)
+                        lapply(which(names(defs) == pattern), function(i) c(uri = summary$uri, defs[[i]]))
+                    })
+                    return(unlist(matches, recursive = FALSE, use.names = FALSE))
+                }
+            }
+            if (is.null(private$catalog)) {
                 summaries <- lapply(self$summaries$values(), function(summary) {
-                    list(uri = summary$uri, definitions = class_search_definitions(summary$definitions, summary$class_declarations))
+                    defs <- if (is.null(private$exact_postings)) {
+                        class_search_definitions(summary$definitions, summary$class_declarations)
+                    } else {
+                        posting_definitions(private$exact_postings, summary)
+                    }
+                    list(uri = summary$uri, definitions = defs)
                 })
                 sizes <- vapply(summaries, function(summary) length(names(summary$definitions)), integer(1L))
                 private$catalog <- list(
@@ -2032,7 +2090,6 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                         is_ascii_vector(names(summary$definitions))
                     }, logical(1L)), sizes)
                 )
-                private$catalog_revision <- self$revision
             }
             catalog <- private$catalog
             # A mixed Unicode document takes the regex fallback even for its

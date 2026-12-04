@@ -23,7 +23,9 @@ parser.add_argument('--package', action='store_true')
 parser.add_argument('--keep-fixture', action='store_true')
 parser.add_argument('--metadata-resources', action='store_true',
                     help='Measure source indexing, metadata workers, peak memory and probe latency')
-parser.add_argument('--cache-dir', type=Path, help='Dedicated cache for this revision in metadata resource runs')
+parser.add_argument('--reference-postings', action='store_true',
+                    help='Measure first and repeated exact References on a sparse package workspace')
+parser.add_argument('--cache-dir', type=Path, help='Dedicated cache for this revision in metadata or reference replays')
 parser.add_argument('--cores', type=int, default=4, help='Model this many logical CPUs in the worker pools')
 parser.add_argument('--heap-mib', type=int, default=768, help='R vector heap limit per process in MiB')
 parser.add_argument('--available-mib', type=int, help='Model this much available RAM for background metadata admission')
@@ -43,13 +45,20 @@ if args.metadata_resources:
     # The helper lives inside the R package source tree.
     sys.dont_write_bytecode = True
     import workspace_resources as resources
+if args.reference_postings:
+    if args.cached or args.metadata_resources or args.files < 2 or args.requests < 2:
+        parser.error('--reference-postings needs an independent fixture, two files and two requests or more')
+    sys.dont_write_bytecode = True
+    import workspace_references
 
 root = args.root.resolve() if args.root else Path(tempfile.mkdtemp(prefix='workspace-loading-'))
 root.mkdir(parents=True, exist_ok=True)
-source_dir = root / 'R' if args.package or args.metadata_resources else root
+source_dir = root / 'R' if args.package or args.metadata_resources or args.reference_postings else root
 source_dir.mkdir(exist_ok=True)
 if args.metadata_resources:
     resources.prepare_fixture(root, args.files, args.lines)
+elif args.reference_postings:
+    reference_fixture = workspace_references.prepare(root, args.files)
 else:
     if args.package:
         (root / 'DESCRIPTION').write_text('Package: loadingfixture\nVersion: 0.0.1\n')
@@ -96,12 +105,19 @@ if args.metadata_resources:
     state = tempfile.TemporaryDirectory(prefix='metadata-resources-')
     env.update(resources.server_env(args, Path(state.name)))
     program = 'source(Sys.getenv("LANGSVR_BENCH_OBSERVER"))'
+elif args.reference_postings:
+    state = tempfile.TemporaryDirectory(prefix='workspace-references-')
+    cache = args.cache_dir.resolve() if args.cache_dir else Path(state.name) / 'cache'
+    if cache == root or root in cache.parents:
+        parser.error('use a cache directory outside the source fixture')
+    env.update(R_USER_CACHE_DIR=str(cache), XDG_CACHE_HOME=str(cache), R_LANGSVR_PACKAGE_CACHE_DIR=str(cache / 'metadata'))
+    program = 'options(languageserver.diagnostics=FALSE, languageserver.index_mode="auto"); languageserver::run()'
 condition = threading.Condition()
 responses = {}
 reader_errors = []
 reader_finished = False
 next_id = 0
-stderr_path = (Path(state.name) if args.metadata_resources else root) / 'stderr.log'
+stderr_path = (Path(state.name) if args.metadata_resources or args.reference_postings else root) / 'stderr.log'
 stderr = stderr_path.open('wb')
 started = time.time()
 process = subprocess.Popen(['Rscript', '--vanilla', '-e', program], env=env, cwd=root,
@@ -171,6 +187,9 @@ try:
     if args.metadata_resources:
         result = resources.measure(send, receive, args, root, Path(state.name), started)
         print(json.dumps(result), flush=True)
+    elif args.reference_postings:
+        result = workspace_references.measure(send, receive, reference_fixture, args.requests)
+        print(json.dumps(dict(files=args.files, **result)), flush=True)
     else:
         timings = []
         for i in range(args.requests):
@@ -202,7 +221,7 @@ finally:
             sampler.kill()
             sampler.wait()
     stderr.close()
-    if args.metadata_resources:
+    if args.metadata_resources or args.reference_postings:
         state.cleanup()
     if args.root is None and not args.keep_fixture:
         shutil.rmtree(root)
