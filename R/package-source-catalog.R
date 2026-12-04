@@ -83,10 +83,10 @@ package_request_uses_context <- function(request, document, capabilities) {
         if (!is.null(parsed) && identical(document$version, parsed$version)) {
             return(!is.null(semantic_interpolation_config(parsed)))
         }
-        # A pending syntax-only edit can already supply viewport tokens. The
-        # interpolation index only recognizes these spellings in R source.
-        names <- unique(c(names(glue_template_packages), config$callees))
-        return(any(vapply(names, function(name) any(grepl(name, document$content, fixed = TRUE)), logical(1L))))
+        # The initial request already tried the current syntax provider.
+        # Wait for the requested file's interpolation facts before deciding
+        # whether a peer is needed. Polling must not rescan the full buffer.
+        return(NA)
     }
     if (identical(method, "textDocument/documentLink")) {
         parsed <- document$parse_data
@@ -97,6 +97,25 @@ package_request_uses_context <- function(request, document, capabilities) {
         return(any(grepl("source", document$content, fixed = TRUE)))
     }
     TRUE
+}
+
+#' @inheritParams server-objects
+#' @noRd
+pending_package_reply <- function(request, workspace, document) {
+    if (is.null(document) || identical(document$version, document$parse_data$version)) return(NULL)
+    method <- request$method
+    params <- request$params
+    if (identical(method, "textDocument/definition")) {
+        return(pending_local_definition(request$id, workspace, document, document$from_lsp_position(params$position)))
+    }
+    if (!startsWith(method, "textDocument/semanticTokens/") ||
+            !is.null(semantic_interpolation_config(document$parse_data))) return(NULL)
+    switch(method,
+        "textDocument/semanticTokens/range" = semantic_tokens_range_reply(request$id, document$uri,
+            workspace, document, params$range),
+        "textDocument/semanticTokens/full" = semantic_tokens_full_reply(request$id, document$uri, workspace, document),
+        "textDocument/semanticTokens/full/delta" = semantic_tokens_delta_reply(request$id, document$uri,
+            workspace, document, params$previousResultId))
 }
 
 #' @inheritParams server-objects

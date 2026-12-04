@@ -381,6 +381,32 @@ test_that("disabling the index retains open editors and follows package source c
     expect_false(workspace$type_hierarchy_cache$has("old"))
 })
 
+test_that("a package viewport can answer before its parse and workspace inventory", {
+    policy_settings(diagnostics = FALSE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: viewportfixture", file.path(root, "DESCRIPTION"))
+    caller <- file.path(root, "R", "caller.R")
+    peer <- file.path(root, "R", "peer.R")
+    writeLines(c("# glue::glue() appears only in this comment", "f <- function(x) {", "    x + 1L", "}"), caller)
+    writeLines("peer <- function() 42L", peer)
+    w <- policy_workspace(root)
+    server <- PolicyServer$new(w)
+    server$register_handlers()
+    server$load_workspace(w)
+    doc <- policy_open(server, caller)
+    area <- range(position(2L, 0L), position(3L, 0L))
+    request <- Request$new(1L, "textDocument/semanticTokens/range", list(textDocument = list(uri = doc$uri), range = area))
+    server$handle_request(request)
+    expect_null(doc$parse_data)
+    expect_equal(server$replies[[1L]]$result$data,
+        c(2L, 4L, 1L, 7L, 0L, 0L, 2L, 1L, 21L, 0L, 0L, 2L, 2L, 19L, 0L))
+    policy_drain(server)
+    expect_identical(server$replies[[1L]]$result$data, semantic_data_for_range(doc$parse_data$semantic_data, area)$encoded)
+    expect_identical(w$index$package_documents, "catalog")
+    expect_false(w$documents$has(path_to_uri(peer)))
+})
+
 test_that("automatic package inventory serves symbols and promotes an exact closed definition", {
     policy_settings(diagnostics = FALSE)
     root <- withr::local_tempdir()
