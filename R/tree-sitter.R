@@ -1,7 +1,11 @@
 # tree-sitter points use zero-based rows and UTF-8 byte columns. The document
 # has already converted editor UTF-16 columns to code points.
-tree_byte_point <- function(point, line) {
-    as.integer(c(point$row, nchar(enc2utf8(substr(line, 1L, point$col)), type = "bytes")))
+tree_byte_point <- function(point, line, cache = NULL) {
+    col <- as.integer(point$col)
+    byte <- if (is.na(col) || is.na(line)) NA_integer_ else {
+        .Call("ls_position_columns", line, col, 2L, cache, PACKAGE = "languageserver")
+    }
+    as.integer(c(point$row, byte))
 }
 
 tree_sitter_new <- function(lines) {
@@ -70,7 +74,7 @@ document_tree_session <- function(document, row) {
 document_tree_access <- function(document, point) {
     session <- document_tree_session(document, point$row)
     if (is.null(session)) return(NULL)
-    where <- tree_byte_point(list(row = session$row, col = point$col), document$line0(point$row))
+    where <- tree_byte_point(list(row = session$row, col = point$col), document$line0(point$row), document$position_cache)
     .Call("ls_tree_cursor", session$tree, where, PACKAGE = "languageserver")
 }
 
@@ -155,7 +159,7 @@ tree_plain_token_edit <- function(document, parsed, row) {
             !identical(substr(previous, start + 1L, s$col2[[token]]), old)) return(FALSE)
     session <- document_tree_session(document, row)
     if (is.null(session)) return(FALSE)
-    point <- tree_byte_point(list(row = session$row, col = start), previous)
+    point <- tree_byte_point(list(row = session$row, col = start), previous, document$position_cache)
     text <- .Call("ls_tree_plain_token", session$tree, point, PACKAGE = "languageserver")
     if (is.null(text) || !identical(current, paste0(substr(previous, 1L, start), text,
                 substring(previous, s$col2[[token]] + 1L)))) return(FALSE)

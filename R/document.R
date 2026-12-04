@@ -8,6 +8,7 @@ Document <- R6::R6Class(
         nline = 0,
         content = NULL,
         tree_cache = NULL,
+        position_cache = NULL,
         # An open version can reuse its accepted structure (TRUE), have fresh
         # per-provider facts, or remember a declined foreground scan (FALSE).
         structural_snapshot = NULL,
@@ -65,12 +66,15 @@ Document <- R6::R6Class(
 
         did_open = function() {
             self$is_open <- TRUE
+            if (is.null(self$position_cache)) self$position_cache <- .Call("ls_position_cache", PACKAGE = "languageserver")
         },
 
         did_close = function() {
             self$is_open <- FALSE
             if (identical(self$tree_cache$owner, self)) tree_sitter_release(self$tree_cache$trees)
             self$tree_cache <- NULL
+            if (!is.null(self$position_cache)) .Call("ls_position_cache_clear", self$position_cache, PACKAGE = "languageserver")
+            self$position_cache <- NULL
             self$structural_snapshot <- NULL
             self$single_edit_line <- NULL
             self$pending_semantic_result <- NULL
@@ -196,8 +200,8 @@ Document <- R6::R6Class(
                     character()
                 }
                 tree_edit <- if (!is.null(self$tree_cache)) list(
-                    start = tree_byte_point(start, start_line),
-                    end = tree_byte_point(end, end_line),
+                    start = tree_byte_point(start, start_line, self$position_cache),
+                    end = tree_byte_point(end, end_line, self$position_cache),
                     text = paste(replacement, collapse = "\n"))
                 self$set_content(version, c(before, changed, after), change, tree_edit)
             }
@@ -350,7 +354,7 @@ Document <- R6::R6Class(
             text <- self$line0(position$line)
             list(
                 row = position$line,
-                col = code_point_from_unit(text, position$character)
+                col = code_point_from_unit(text, position$character, self$position_cache)
             )
         },
 
@@ -359,7 +363,7 @@ Document <- R6::R6Class(
             text <- self$line0(row)
             position(
                 line = row,
-                character = code_point_to_unit(text, col)
+                character = code_point_to_unit(text, col, self$position_cache)
             )
         }
     )
