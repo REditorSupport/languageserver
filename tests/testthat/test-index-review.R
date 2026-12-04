@@ -80,12 +80,8 @@ test_that("diagnostics refresh after discovery and bypass cached incomplete glob
     index$discovering <- FALSE
     index$on_update(character())
     server$refresh_workspace_diagnostics(now = Inf)
-    expect_length(server$diagnostic_tasks, 0L)
-    server$process_workspace_documents()
     helper_uri <- path_to_uri(helper)
-    workspace$update_parse_data(helper_uri, parse_document(helper_uri, "helper <- function(x = 1) x"))
-    server$refresh_index_documents(workspace)
-    server$refresh_workspace_diagnostics(now = Inf)
+    expect_false(workspace$documents$has(helper_uri))
     expect_length(server$diagnostic_tasks, 1L)
     corrected <- index_review_run_diagnostics(server$diagnostic_tasks[[1L]])
     expect_length(corrected, 0L)
@@ -175,7 +171,7 @@ test_that("repeated missing-source lookups preserve in-flight index generations"
 })
 
 test_that("top-level refactors wait for queued package documents and their full parses", {
-    index_review_settings(index_persistent_cache = FALSE)
+    index_review_settings(index_mode = "full", index_persistent_cache = FALSE)
     root <- withr::local_tempdir()
     dir.create(file.path(root, "R"))
     writeLines("Package: refactorfixture", file.path(root, "DESCRIPTION"))
