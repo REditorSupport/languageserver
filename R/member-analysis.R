@@ -131,7 +131,8 @@ member_package_context_required <- function(document, workspace) {
     data <- document$parse_data$member_data
     if (!isTRUE(workspace$index$enabled)) return(FALSE)
     isTRUE(data$package_classes) || (!is.null(data$document_package) &&
-            (isTRUE(data$has_type_hints) || workspace$index$package_has_type_hints(document$uri)))
+            (isTRUE(data$has_type_hints) || workspace$index$package_has_type_hints(document$uri) ||
+                    (is.function(workspace$index$package_has_r6) && workspace$index$package_has_r6(document$uri))))
 }
 
 #' @inheritParams server-objects document

@@ -143,3 +143,61 @@ package_definition_candidate <- function(index, document, position) {
     uri <- found[[1L]]$uri
     if (isTRUE(index$summaries$get(uri, NULL)$catalog_declarations)) uri
 }
+
+# Read the concrete receiver of a top-level generator or instance access.
+# Checking the containing parsed statement excludes strings, nested scopes,
+# computed receivers, assignments and earlier bindings that shadow the class.
+#' @inheritParams server-objects
+#' @noRd
+package_r6_member_candidate <- function(index, document, position) {
+    parsed <- document$parse_data
+    if (is.null(parsed) || !identical(parsed$version, document$version) || document$is_rmarkdown ||
+            is.null(position)) return(NULL)
+    point <- document$from_lsp_position(position)
+    if (point$row < 0L || point$row >= document$nline) return(NULL)
+    line <- document$line0(point$row)
+    if (nchar(line, type = "bytes") > 4096L || !grepl("$", line, fixed = TRUE)) return(NULL)
+    cursor <- member_cursor(document, point)
+    if (!identical(cursor$accessor, "$") || cursor$operator_row != point$row) return(NULL)
+
+    data <- parsed$member_data
+    if (length(data$sources) || length(data$imports) || isTRUE(data$has_type_hints) ||
+            (length(data$effects) && member_before(data$effects[[1L]]$end, c(point$row, 0L)))) return(NULL)
+    if (isTRUE(parsed$parse_error)) {
+        if (!identical(as.integer(parsed$partial_incomplete_lines), as.integer(point$row)) ||
+                !document_tree_gap(document, point$row, TRUE)) return(NULL)
+        access <- document_tree_access(document, point)
+        name <- access$receiver
+    } else {
+        syntax <- parsed$syntax_data
+        row <- navigation_token(parsed, point$row + 1L, cursor$operator, prefer_start = "'$'")
+        if (!row || syntax$token[[row]] != "'$'") return(NULL)
+        root <- syntax$parent_row[[row]]
+        if (!root || syntax$parent_row[[root]] || syntax$line1[[root]] != syntax$line2[[root]]) return(NULL)
+        parts <- syntax_children(syntax, root)
+        if (length(parts) != 3L || parts[[2L]] != row) return(NULL)
+        lhs <- class_literal_row(syntax, parts[[1L]], "SYMBOL")
+        if (!lhs) {
+            # The only call with a source-local owner proved here is Class$new().
+            call <- syntax_children(syntax, parts[[1L]])
+            if (length(call) != 3L || !identical(syntax$text[call[-1L]], c("(", ")"))) return(NULL)
+            generator <- syntax_children(syntax, call[[1L]])
+            if (length(generator) != 3L || !identical(syntax$text[generator[-1L]], c("$", "new"))) return(NULL)
+            lhs <- class_literal_row(syntax, generator[[1L]], "SYMBOL")
+        }
+        if (!lhs) return(NULL)
+        name <- reference_symbol_names(syntax$text[[lhs]])
+    }
+    if (!length(name) || !is.null(data$bindings[[name]]) || index$multiple_definition_files(name) ||
+            is.null(index$package_root_for_uri(document$uri)) || !index$has_definition(name, document$uri)) return(NULL)
+    found <- Filter(function(def) is.null(def$containerName), index$definitions_for_query(name, exact = TRUE))
+    if (length(found) != 1L || !identical(found[[1L]]$kind, SymbolKind$Class)) return(NULL)
+    uri <- found[[1L]]$uri
+    summary <- index$summaries$get(uri, NULL)
+    # Inherited documentation may resolve formals/types in a third file.
+    if (isTRUE(summary$has_type_hints) || isTRUE(summary$inherits_params) ||
+            index$package_has_hint_inheritance(document$uri) || index$package_has_type_hints(document$uri)) return(NULL)
+    if (isTRUE(summary$catalog_declarations) && any(vapply(summary$class_declarations, function(cls) {
+        identical(cls$name, name) && identical(cls$type, "R6") && equal_range(found[[1L]]$range, cls$range)
+    }, logical(1L)))) uri
+}

@@ -150,10 +150,13 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 target <- if (identical(request$method, "textDocument/definition")) {
                     package_definition_candidate(index, document, request$params$position)
                 }
+                if (is.null(target) && request$method %in% c("textDocument/completion", "textDocument/definition")) {
+                    target <- package_r6_member_candidate(index, document, request$params$position)
+                }
                 if (!is.null(target)) {
                     if (!length(target)) return(TRUE)
                     if (index$parse_failed(target)) {
-                        self$deliver(ResponseErrorMessage$new(request$id, "InternalError", "Could not parse the definition source"))
+                        self$deliver(ResponseErrorMessage$new(request$id, "InternalError", "Could not parse the requested source"))
                         return(NULL)
                     }
                     private$queue_workspace_document(workspace, target)
