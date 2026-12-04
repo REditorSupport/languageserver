@@ -839,3 +839,45 @@ test_that("package local provider shortcuts preserve ambiguous and metadata-depe
     expect_false(check(c("state <- 1L", "state"), "hover", 1L, 2L))
     expect_false(check(c("f <- function(arg) {", "  obj$arg", "}"), "hover", 1L, 7L))
 })
+
+test_that("package formal references use caller readiness without waiting for package metadata", {
+    policy_settings(diagnostics = FALSE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: formalfixture", file.path(root, "DESCRIPTION"))
+    lines <- list(owner = "api <- function(long_arg) long_arg", caller = "caller <- function() api(long_arg = 2)",
+        nested = "outer <- function() { inner <- function(no_peer) no_peer; inner(no_peer = 1) }",
+        other = "other <- function() NULL")
+    paths <- file.path(root, "R", paste0(names(lines), ".R"))
+    names(paths) <- names(lines)
+    for (i in seq_along(lines)) writeLines(lines[[i]], paths[[i]])
+    w <- policy_workspace(root)
+    s <- PolicyServer$new(w)
+    s$register_handlers()
+    s$load_workspace(w)
+    owner <- policy_open(s, paths[["owner"]])
+    nested <- policy_open(s, paths[["nested"]])
+    policy_drain(s)
+    s$resolve_task_manager$has_work <- function() TRUE
+    s$resolve_task_manager$has <- function(...) TRUE
+    ask <- function(id, document, name) {
+        at <- regexpr(name, document$content, fixed = TRUE)[[1L]]
+        s$handle_request(list(id = id, method = "textDocument/references", params = list(
+            textDocument = list(uri = document$uri), position = position(0L, at), context = list(includeDeclaration = TRUE))))
+    }
+    ask(1L, nested, "no_peer")
+    expect_length(s$replies, 1L)
+    expect_length(s$replies[[1L]]$result, 3L)
+    expect_false(w$documents$has(path_to_uri(paths[["caller"]])))
+    ask(2L, owner, "long_arg")
+    expect_length(s$replies, 1L)
+    pending <- s$index_requests$get(request_id_key(2L))
+    expect_identical(pending$formal_query$callee, "api")
+    expect_null(pending$package_request)
+    policy_drain(s)
+    expect_length(s$replies, 2L)
+    refs <- s$replies[[2L]]$result
+    expect_length(refs, 3L)
+    expect_setequal(vapply(refs, `[[`, "", "uri"), c(owner$uri, path_to_uri(paths[["caller"]])))
+    expect_identical(w$index$package_documents, "catalog")
+})
