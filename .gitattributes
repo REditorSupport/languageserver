@@ -1,0 +1,3 @@
+src/vendor/tree-sitter/** text eol=lf
+src/vendor/tree-sitter-r/** text eol=lf
+inst/COPYRIGHTS/tree-sitter*.txt text eol=lf

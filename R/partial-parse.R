@@ -245,7 +245,8 @@ standalone_accessor_line <- function(text) {
 # A lone unfinished accessor reads a receiver but introduces no binding. Keep
 # the R expressions on either side when the projection erased only that read.
 # In particular, a long function before the gap still owns its local writes.
-member_projection_reusable <- function(content, recovery, expr, incomplete_lines, tree_gap = NULL) {
+member_projection_reusable <- function(content, recovery, expr, incomplete_lines, tree_gap = NULL,
+    recovery_tree = tree_sitter_new) {
     if (length(incomplete_lines) != 1L || !length(expr) ||
             !identical(incomplete_lines, recovery$incomplete_lines)) return(FALSE)
     line <- incomplete_lines[[1L]] + 1L
@@ -271,7 +272,7 @@ member_projection_reusable <- function(content, recovery, expr, incomplete_lines
         return(TRUE)
     }
     if (identical(tree_gap, incomplete_lines)) return(TRUE)
-    tree <- tree_sitter_new(content)
+    tree <- recovery_tree(content)
     on.exit(tree_sitter_release(list(tree)))
     tree_sitter_gap(tree, line - 1L)
 }

@@ -709,6 +709,17 @@ python3 inst/benchmarks/typing.py /path/to/library --namespace-edits R/completio
 The probe checks completion labels and compares every outline, including
 symbol locations, with the accepted outline for that round.
 
+## Foreground syntax parsing
+
+Run `Rscript inst/benchmarks/tree-sitter-foreground.R` with `R_LIBS` pointing
+at the revision to measure. It times the first and repeated cursor requests
+on ordinary, dense, incomplete, deeply nested, and large sources. The server
+checks a 25 ms deadline during foreground parsing and input reads. Measured
+request time also includes input preparation and parser cleanup. Sources
+over 1 MiB or 65,536 source lines and expired parses use the ordinary provider
+fallback. A later edit can enable the fast path again.
+Background R analysis can still use a full syntax tree.
+
 ## Workspace startup
 
 `workspace-loading.py` generates 3,000 R files with 1,000 lines each and sends
