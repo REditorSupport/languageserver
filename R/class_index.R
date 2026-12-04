@@ -185,6 +185,8 @@ class_index_size <- function(result) {
     result
 }
 
+#' @inheritParams server-objects
+#' @noRd
 class_member_symbols <- function(document, parse_data, def) {
     index <- parse_data$class_data
     if (!is.null(index) && !is.null(def$name)) {

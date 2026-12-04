@@ -1,5 +1,7 @@
 # The parser identifies the callee token (including quoted names); passing its
 # exact range to receiver recovery preserves both the original R call and uri.
+#' @inheritParams server-objects
+#' @noRd
 class_navigation_symbol <- function(document, parsed, point) {
     s <- parsed$syntax_data
     if (is.null(s)) return(NULL)
@@ -33,6 +35,8 @@ class_navigation_symbol <- function(document, parsed, point) {
     list(location = location, call = call)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 class_navigation_declaration <- function(uri, workspace, document, point, alternatives = FALSE) {
     if (!isTRUE(lsp_settings$get("member_completion")) || !check_r_region(document, point)) return(NULL)
     parsed <- current_parse_data(uri, workspace, document)
@@ -50,6 +54,8 @@ class_navigation_declaration <- function(uri, workspace, document, point, altern
     if (alternatives && !is.null(cls)) list(cls) else cls
 }
 
+#' @inheritParams server-objects
+#' @noRd
 class_value_declaration <- function(value, workspace) {
     cls <- if (isTRUE(value$r6_role %in% c("instance", "generator")) && !is.null(value$r6_class$origin)) {
         list(type = "R6", name = value$r6_class$name, origin = value$r6_class$origin)
@@ -79,12 +85,16 @@ class_value_declaration <- function(value, workspace) {
     if (length(candidates) == 1L) candidates[[1L]]
 }
 
+#' @inheritParams server-objects
+#' @noRd
 type_definition_reply <- function(id, uri, workspace, document, point) {
     classes <- class_navigation_declaration(uri, workspace, document, point, alternatives = TRUE)
     locations <- lapply(classes, function(cls) location(cls$uri, cls$selectionRange))
     Response$new(id, result = if (length(locations) == 1L) locations[[1L]] else if (length(locations)) locations)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s3_implementation_target <- function(method, workspace, store) {
     target <- method$source$implementation
     if (!is.null(target)) {
@@ -113,6 +123,8 @@ s3_implementation_target <- function(method, workspace, store) {
     s3_implementation_location(method, workspace, store, verified)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s3_implementation_location <- function(method, workspace, store, verified) {
     if (is.null(verified)) return(NULL)
     if (!is.null(verified$origin)) {
@@ -133,6 +145,8 @@ s3_verified_method_body <- function(pkg, name, owner, hash, materialize, ns = as
     list(origin = member_function_origin(fn), code = deparse(fn))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s3_implementation_unique <- function(result, workspace, document, point) {
     source <- result$method$source
     # The usual hover resolver can choose the first peer with a matching
@@ -150,6 +164,8 @@ s3_implementation_unique <- function(result, workspace, document, point) {
     TRUE
 }
 
+#' @inheritParams server-objects
+#' @noRd
 implementation_method <- function(workspace, document, point) {
     if (!check_r_region(document, point)) return(NULL)
     parsed <- current_parse_data(document$uri, workspace, document)
@@ -163,6 +179,8 @@ class_s7_method_declarations <- function(parsed) {
     Filter(function(cls) identical(cls$type, "S7Method"), parsed$class_data$declarations)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s7_implementation_reply <- function(id, workspace, document, point) {
     if (!isTRUE(lsp_settings$get("member_completion")) || !check_r_region(document, point)) return(NULL)
     parsed <- current_parse_data(document$uri, workspace, document)
@@ -194,6 +212,8 @@ s7_implementation_reply <- function(id, workspace, document, point) {
     Response$new(id, result = location(document$uri, selected$selectionRange))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 implementation_reply <- function(id, uri, workspace, document, point, store = NULL, defer = NULL) {
     s7 <- s7_implementation_reply(id, workspace, document, point)
     if (!is.null(s7)) return(s7)
@@ -211,6 +231,8 @@ implementation_reply <- function(id, uri, workspace, document, point, store = NU
 
 # Package initialization and lazy method lookup must leave the server free
 # to process edits and cancellation. The resolve manager uses isolated workers.
+#' @inheritParams server-objects
+#' @noRd
 queue_implementation_lookup <- function(self, id, workspace, document, point, method) {
     uri <- document$uri
     key <- request_id_key(id)
@@ -278,6 +300,8 @@ check_implementation_requests <- function(self, cancel_id = NULL) {
     invisible(NULL)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 class_navigation_waiting <- function(self, workspace, document, point, method, request_id = NULL) {
     implementation <- identical(method, "textDocument/implementation")
     members <- isTRUE(lsp_settings$get("member_completion"))

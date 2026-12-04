@@ -51,6 +51,8 @@ Task <- R6::R6Class("Task",
             }
             self$delay <- as.numeric(delay)
         },
+        #' @param session (`callr::r_session | NULL`) Pooled R session to run the task in.
+        #'   With `NULL`, start a separate background R process.
         start = function(session = NULL) {
             self$execution_started_at <- proc.time()[[3L]]
             if (is.null(session)) {
@@ -404,10 +406,12 @@ TaskManager <- R6::R6Class("TaskManager",
                 private$ensure_min_sessions()
             }
         },
+        #' @returns (`Task | NULL`) The pending or running task for `id`, or `NULL` if absent.
         get_task = function(id) {
             task <- private$pending_tasks$get(id, NULL)
             if (is.null(task)) private$running_tasks$get(id, NULL) else task
         },
+        #' @param task (`Task | NULL`) Replacement work for `id`. Passing `NULL` cancels existing work.
         add_task = function(id, task) {
             if (private$stopping) {
                 return(NULL)
@@ -692,6 +696,10 @@ package_call <- function(target) {
     ), envir = baseenv())
 }
 
+#' Prepare a background task for the scheduler
+#' @param target (`function`) Function to call in the worker process with `args`.
+#' @returns (`Task`) The task to queue or start.
+#' @noRd
 create_task <- function(target, args, callback = NULL, error = NULL, delay = 0,
     profiles = TRUE, track_descendants = FALSE) {
     Task$new(

@@ -1,6 +1,7 @@
-#' `textDocument/didOpen` notification handler
+#' Update the workspace index with the current document contents
 #'
-#' Handler to the `textDocument/didOpen` [Notification].
+#' @inheritParams server-objects
+#' @param self (`LanguageServer`) Server coordinating background parsing.
 #' @noRd
 update_document_index <- function(self, workspace, uri, content,
     cacheable = FALSE) {
@@ -23,6 +24,10 @@ update_document_index <- function(self, workspace, uri, content,
     invisible(NULL)
 }
 
+#' Open the client buffer and schedule its first parse
+#'
+#' @param self (`LanguageServer`) Server receiving the notification.
+#' @noRd
 text_document_did_open <- function(self, params) {
     textDocument <- params$textDocument
     uri <- uri_escape_unicode(textDocument$uri)
@@ -58,7 +63,7 @@ text_document_did_open <- function(self, params) {
 
 #' `textDocument/didChange` notification handler
 #'
-#' Handler to the `textDocument/didChange` [Notification].
+#' @param self (`LanguageServer`) Server receiving the buffer changes.
 #' @noRd
 text_document_did_change <- function(self, params) {
     textDocument <- params$textDocument
@@ -128,7 +133,7 @@ text_document_will_save <- function(self, params) {
 
 #' `textDocument/didSave` notification handler
 #'
-#' Handler to the `textDocument/didSave` [Notification].
+#' @param self (`LanguageServer`) Server synchronizing the saved document.
 #' @noRd
 text_document_did_save <- function(self, params) {
     textDocument <- params[["textDocument"]]
@@ -167,7 +172,7 @@ text_document_did_save <- function(self, params) {
 
 #' `textDocument/didClose` notification handler
 #'
-#' Handler to the `textDocument/didClose` [Notification].
+#' @param self (`LanguageServer`) Server releasing the open buffer.
 #' @noRd
 text_document_did_close <- function(self, params) {
     textDocument <- params$textDocument

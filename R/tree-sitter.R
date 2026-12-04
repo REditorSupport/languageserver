@@ -33,6 +33,8 @@ tree_sitter_release <- function(trees) {
 
 # Native state belongs to one open Document. In particular, a shallow clone
 # used to inspect an earlier semantic snapshot must never edit the live tree.
+#' @inheritParams server-objects
+#' @noRd
 document_tree_session <- function(document, row) {
     if (!isTRUE(document$is_open) || length(row) != 1L || is.na(row) ||
             row < 0L || row >= document$nline) return(NULL)
@@ -63,6 +65,8 @@ document_tree_session <- function(document, row) {
     list(tree = tree, row = as.integer(row - first))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 document_tree_access <- function(document, point) {
     session <- document_tree_session(document, point$row)
     if (is.null(session)) return(NULL)
@@ -70,6 +74,8 @@ document_tree_access <- function(document, point) {
     .Call("ls_tree_cursor", session$tree, where, PACKAGE = "languageserver")
 }
 
+#' @inheritParams server-objects
+#' @noRd
 document_tree_gap <- function(document, row, top_level = FALSE) {
     session <- document_tree_session(document, row)
     !is.null(session) && tree_sitter_gap(session$tree, session$row, top_level)
@@ -77,6 +83,8 @@ document_tree_gap <- function(document, row, top_level = FALSE) {
 
 # Only the row is sent to a worker, which checks it against the current R
 # projection. Ordinary edits need no synchronous syntax query.
+#' @inheritParams server-objects
+#' @noRd
 document_tree_edit_gap <- function(document) {
     row <- document$single_edit_line
     if (!is.null(row) && row >= 0L && row < document$nline && standalone_accessor_line(document$line0(row)) &&
@@ -92,6 +100,8 @@ tree_sitter_edit <- function(tree, edit, first) {
 # The only changed text must be the right-hand identifier of a complete,
 # standalone accessor. R's accepted token supplies its old role and extent.
 # No string, declaration or enclosing scope can begin or end on that leaf.
+#' @inheritParams server-objects
+#' @noRd
 tree_read_edit <- function(document, parsed, row) {
     text <- document$line0(row)
     if (!grepl("::|[$@]", text)) return(FALSE)
@@ -118,6 +128,8 @@ tree_read_edit <- function(document, parsed, row) {
 # Reuse the accepted role only for a final semantic token whose source extent
 # is otherwise unchanged. Punctuation after a number cannot shift another
 # color, inline variable or semantic token on this line.
+#' @inheritParams server-objects
+#' @noRd
 tree_plain_token_edit <- function(document, parsed, row) {
     data <- parsed$semantic_data
     if (!length(data$lines)) return(FALSE)
@@ -160,6 +172,8 @@ tree_plain_token_edit <- function(document, parsed, row) {
         width = code_point_to_unit(text, nchar(text)), standalone = FALSE)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 document_read_edit <- function(document, parsed) {
     row <- document$single_edit_line
     if (is.null(row) || !isTRUE(document$is_open) || !identical(parsed, document$parse_data) ||
@@ -175,6 +189,8 @@ document_read_edit <- function(document, parsed) {
 # Providers of literal and declaration ranges can use their accepted indexes
 # after a proven read edit. Binding, dispatch and reference queries still use
 # current_parse_data(), which requires an accepted semantic snapshot.
+#' @inheritParams server-objects
+#' @noRd
 read_range_parse_data <- function(uri, workspace, document, standalone = FALSE) {
     parsed <- workspace$get_parse_data(uri)
     if (!is.null(parsed$version) && parsed$version != document$version) {
@@ -187,6 +203,8 @@ read_range_parse_data <- function(uri, workspace, document, standalone = FALSE) 
 # Reuse independent cells when insertions move their fences. A cell whose
 # boundaries or projected option lines cannot be reconciled is rebuilt on its
 # next query. The common single-line edit touches only the containing tree.
+#' @inheritParams server-objects
+#' @noRd
 document_update_trees <- function(document, previous, edit, delta) {
     cache <- document$tree_cache
     if (!identical(cache$owner, document)) return(NULL)

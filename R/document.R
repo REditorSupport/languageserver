@@ -363,6 +363,8 @@ Document <- R6::R6Class(
 
 # Backslash escapes can split a single quoted name into several scanner words.
 # Use the current parser token for both the lookup name and its source range.
+#' @inheritParams server-objects
+#' @noRd
 document_quoted_namespace_token <- function(document, point) {
     parsed <- document$parse_data
     row <- member_navigation_token(parsed, point)
@@ -385,6 +387,8 @@ document_quoted_namespace_token <- function(document, point) {
         token = reference_symbol_names(spelling))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 document_tail_edit_line <- function(document) {
     row <- document$single_edit_line
     if (is.null(row)) return(NULL)
@@ -401,6 +405,8 @@ find_unbalanced_bracket <- function(content, row, column, skip_empty_line = FALS
     )
 }
 
+#' @inheritParams server-objects
+#' @noRd
 document_open_bracket <- function(document, point, bounds) {
     if (is.null(document$signature_call_cache)) {
         document$signature_call_cache <- .Call("new_signature_call_cache_c", PACKAGE = "languageserver")
@@ -410,6 +416,7 @@ document_open_bracket <- function(document, point, bounds) {
 }
 
 #' check if a position is inside quotes
+#' @inheritParams server-objects
 #' @noRd
 enclosed_by_quotes <- function(document, point) {
     text <- document$line0(point$row)
@@ -1312,6 +1319,11 @@ drain_pending_replies <- function(self, uri, version, max_replies = Inf, first =
     list(processed = processed, ready = any(ready), first = first)
 }
 
+#' Prepare a parse for the current document version
+#' @inheritParams server-objects
+#' @param self (`LanguageServer`) Server receiving the parse result.
+#' @returns (`Task | NULL`) The parse task, or `NULL` when an existing parse was reused.
+#' @noRd
 parse_task <- function(self, uri, document, delay = 0, retry = TRUE) {
     version <- document$version
     source_content <- document$content
@@ -1407,6 +1419,8 @@ parse_task <- function(self, uri, document, delay = 0, retry = TRUE) {
     )
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reply_parse_failure <- function(self, id, document) {
     failure <- document$parse_failure
     if (is.null(failure) || !identical(failure$version, document$version)) return(FALSE)
@@ -1489,6 +1503,8 @@ resolve_callback <- function(self, uri, version, packages) {
     workspace$update_loaded_packages()
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_task_request <- function(workspace, document, packages, namespace_packages) {
     list(workspace = workspace, document = document,
         packages = normalize_package_request(packages),
@@ -1497,6 +1513,11 @@ member_task_request <- function(workspace, document, packages, namespace_package
         cache_dir = package_metadata_cache_root())
 }
 
+#' Prepare a worker task to load package member information for a document
+#' @inheritParams server-objects
+#' @param self (`LanguageServer`) Server managing the member lookup.
+#' @returns (`Task`) The member lookup task for the scheduler.
+#' @noRd
 resolve_member_task <- function(self, uri, document, packages, namespace_packages, force_refresh = FALSE,
     resolution_request = NULL, member_packages = NULL) {
     workspace <- self$get_workspace(uri)
@@ -1578,6 +1599,11 @@ resolve_member_task <- function(self, uri, document, packages, namespace_package
     task
 }
 
+#' Prepare a worker task to resolve a document's package information
+#' @inheritParams server-objects
+#' @param self (`LanguageServer`) Server managing package resolution.
+#' @returns (`Task | NULL`) The resolution task, or `NULL` when no package information needs resolving.
+#' @noRd
 resolve_task <- function(self, uri, document, packages, delay = 0, namespace_packages = character()) {
     split_members <- !is.null(self$member_task_manager)
     package_requests <- length(packages) > 0L || length(namespace_packages) > 0L

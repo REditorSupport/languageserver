@@ -831,6 +831,7 @@ get_token_type <- function(token_name) {
 #' Extract semantic tokens from a document
 #'
 #' Analyzes the parse tree and extracts all semantic tokens from a document
+#' @inheritParams server-objects
 #' @noRd
 extract_semantic_tokens <- function(uri, workspace, document, range = NULL) {
     parse_data <- workspace$get_parse_data(uri)
@@ -1063,6 +1064,7 @@ semantic_result_id <- function(parsed) {
 #' The response to a textDocument/semanticTokens/full Request
 #'
 #' Returns semantic tokens for the entire document
+#' @inheritParams server-objects
 #' @noRd
 semantic_tokens_full_reply <- function(id, uri, workspace, document) {
     logger$info("semantic_tokens_full: ", uri)
@@ -1093,6 +1095,9 @@ semantic_tokens_full_reply <- function(id, uri, workspace, document) {
 
 # A simple final-line edit cannot change the classification of a completed
 # preceding R statement. Reuse those tokens while the structural worker runs.
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @noRd
 semantic_tokens_after_tail_edit <- function(parsed, document, request_range = NULL, workspace = NULL,
     config = semantic_interpolation_config(parsed)) {
     line <- document_tail_edit_line(document)
@@ -1173,6 +1178,9 @@ semantic_read_tokens <- function(parsed, edit, request_range = NULL) {
         as.integer(c(i, edit$width)), PACKAGE = "languageserver")$encoded
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @noRd
 semantic_pending_full <- function(parsed, document, workspace = NULL) {
     edit <- document_read_edit(document, parsed)
     if (is.null(edit) && is.null(document_tail_edit_line(document))) return(NULL)
@@ -1194,6 +1202,7 @@ semantic_pending_full <- function(parsed, document, workspace = NULL) {
 #' The response to a textDocument/semanticTokens/range Request
 #'
 #' Returns semantic tokens for a specific range in the document
+#' @inheritParams server-objects
 #' @noRd
 semantic_tokens_range_reply <- function(id, uri, workspace, document, range) {
     logger$info("semantic_tokens_range: ", uri)
@@ -1228,6 +1237,7 @@ semantic_tokens_range_reply <- function(id, uri, workspace, document, range) {
 }
 
 #' The response to a textDocument/semanticTokens/full/delta Request
+#' @inheritParams server-objects
 #' @noRd
 semantic_tokens_delta_reply <- function(id, uri, workspace, document,
     previous_result_id) {

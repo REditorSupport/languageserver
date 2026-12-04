@@ -1,6 +1,8 @@
 # Class hints use the scope enclosing the documented function. Resolve only
 # matching spellings when references or rename is requested; nominal S3 names
 # without a generator binding do not constitute lexical references.
+#' @inheritParams server-objects
+#' @noRd
 roxygen_type_binding <- function(workspace, document, site, name, qualified, local_names) {
     parsed <- document$parse_data
     data <- parsed$member_data
@@ -30,6 +32,8 @@ roxygen_type_binding <- function(workspace, document, site, name, qualified, loc
 
 # A script can receive a binding from an earlier sibling source() call. Each
 # verified execution leading into the script must agree on the class binding.
+#' @inheritParams server-objects
+#' @noRd
 roxygen_inherited_generator <- function(workspace, cases, name) {
     values <- vapply(cases, function(case) {
         doc <- workspace$documents$get(case$uri)
@@ -42,6 +46,8 @@ roxygen_inherited_generator <- function(workspace, cases, name) {
     if (length(values) && !anyNA(values) && length(unique(values)) == 1L) values[[1L]] else NA
 }
 
+#' @inheritParams server-objects
+#' @noRd
 roxygen_type_references <- function(workspace, document, sites, name, key, owner_uri, for_rename, new_name, owner_scope,
     source_contexts = NULL) {
     package <- document$parse_data$member_data$document_package

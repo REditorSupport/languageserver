@@ -1,3 +1,5 @@
+#' @inheritParams optional-server-objects
+#' @noRd
 rename_document_complete <- function(doc, uri, token, definition_key) {
     data <- doc$parse_data
     if (is.null(data) || !identical(doc$content, doc$parsed_content) ||
@@ -50,6 +52,8 @@ rename_target_scope <- function(parsed, name, key) {
 # Detect collisions in both directions. A changed use must not resolve to an
 # inner binding, and existing free uses of the new name must not become bound
 # by the renamed declaration. Only the two indexed spellings are inspected.
+#' @inheritParams server-objects
+#' @noRd
 rename_lexical_conflict <- function(workspace, doc, selected, new, owner_uri, owner_scope, indexed_new) {
     if (is.null(owner_scope) || (owner_scope && !identical(doc$uri, owner_uri))) return(FALSE)
     parsed <- doc$parse_data
@@ -120,6 +124,8 @@ data_column_rename_error <- function(id) {
 
 # A data.frame field can also be selected through its constructor tag or $.
 # Protect those entry points when the member edit would miss a masked read.
+#' @inheritParams server-objects
+#' @noRd
 data_column_member_conflict <- function(workspace, owner, target, row, name, uris) {
     syntax <- owner$parse_data$syntax_data
     if (!row || !syntax$token[[row]] %in% c("SYMBOL_SUB", "STR_CONST")) return(FALSE)
@@ -172,6 +178,11 @@ data_mask_capture_rows <- function(mask, name) {
     }), use.names = FALSE)
 }
 
+#' Check whether lexical rename can account for all uses in a document
+#' @inheritParams optional-server-objects
+#' @returns (`Response | NULL`) An error response describing the conflicting or incomplete
+#'   lookup, or `NULL` when the document passes these checks.
+#' @noRd
 rename_lexical_document_error <- function(id, doc, uri, token, key, new_name = NULL) {
     if (!rename_document_complete(doc, uri, token, key)) return(rename_incomplete_error(id))
     syntax <- doc$parse_data$syntax_data
@@ -207,6 +218,11 @@ rename_lexical_document_error <- function(id, doc, uri, token, key, new_name = N
     NULL
 }
 
+#' Locate the source range that a rename request can replace
+#' @inheritParams server-objects
+#' @param point Zero-based row and code-point column of the target.
+#' @returns (`Response`) The range to rename, or an error response if the target cannot be renamed.
+#' @noRd
 prepare_rename_reply <- function(id, uri, workspace, document, point) {
     if (!check_r_region(document, point)) {
         return(ResponseErrorMessage$new(
@@ -321,6 +337,8 @@ rename_roxygen_names <- function(text, offset) {
 }
 
 #' Rename attached @param tags only for formal declarations selected by Rename
+#' @inheritParams server-objects
+#' @returns A list of text edits, possibly empty, or `NULL` if a grouped tag cannot represent the new name.
 #' @noRd
 rename_roxygen_edits <- function(document, formal, new_name) {
     parsed <- document$parse_data
@@ -403,6 +421,10 @@ rename_roxygen_edits <- function(document, formal, new_name) {
     edits
 }
 
+#' Build a workspace edit for a renamed symbol
+#' @inheritParams server-objects
+#' @returns (`Response`) The workspace edit, an empty response when there are no edits,
+#'   or an error response if the rename cannot proceed.
 #' @noRd
 rename_reply <- function(id, uri, workspace, document, point, newName) {
     if (!is.character(newName) || length(newName) != 1L || is.na(newName) || !nzchar(newName)) {

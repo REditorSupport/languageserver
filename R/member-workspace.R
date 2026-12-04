@@ -30,6 +30,9 @@ member_complete_item_ids <- function(parsed) {
 # Splice top-level literal source() calls into binding history in execution
 # order. A sourced expression keeps its own declaration URI and range. Only
 # its ordering coordinates change, so a later local write can use that value.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 member_workspace_view <- function(workspace, document, positions = FALSE) {
     data <- document$parse_data$member_data
     if (!length(data$sources) || !isTRUE(workspace$index$enabled)) return(NULL)
@@ -44,6 +47,8 @@ member_workspace_view <- function(workspace, document, positions = FALSE) {
     state$shadowed <- FALSE
     state$expansions <- state$statements <- 0L
     if (positions) state$positions <- list()
+    #' @inheritParams server-objects
+    #' @noRd
     expand <- function(doc, trail, anchor = NULL) {
         data <- doc$parse_data$member_data
         if (isTRUE(data$accessor_registrations)) state$accessor_registrations <- TRUE
@@ -227,6 +232,8 @@ member_package_declaration <- function(name, index, budget, depth, trail) {
     value
 }
 
+#' @inheritParams workspace-view
+#' @noRd
 member_package_binding_owner <- function(name, workspace, root, uri) {
     cache <- analysis_cache(workspace, "member-package-owners",
         c(workspace$s3_revision, workspace$index$revision, workspace$documents$size()))

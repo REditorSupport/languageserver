@@ -100,8 +100,8 @@ measure_requests <- function(label, prepare, request, check, next_request = NULL
 
 params <- letters[1:4]
 direct <- sprintf("#' @param %s (`Box`) An input.", params)
-graph <- c('Box <- R6::R6Class("Box", public = list(label = "x", step = function() self))',
-    direct, "seed <- function(a, b, c, d) NULL")
+box_class <- 'Box <- R6::R6Class("Box", public = list(label = "x", step = function() self))'
+graph <- c(box_class, direct, "seed <- function(a, b, c, d) NULL")
 leaves <- character()
 for (param in params) {
     donor <- "seed"
@@ -117,12 +117,6 @@ if (has_inheritance) {
     variants[["one-donor completion"]] <- "#' @inheritParams seed"
     variants[["four-branch completion"]] <- paste("#' @inheritParams", leaves)
 }
-workspace <- ns$Workspace$new(NULL)
-uri <- "file:///roxygen-member-benchmark.R"
-complete <- function(doc, next_cursor = FALSE) {
-    pos <- list(row = doc$nline - if (next_cursor) 2L else 3L, col = nchar("    picked$step()$"))
-    ns$member_completion(uri, workspace, doc, pos, FALSE, 100L)
-}
 visible_items <- function(items) {
     stopifnot(identical(vapply(items, `[[`, "", "label"), c("clone", "label", "step")))
     lapply(items, function(item) {
@@ -130,15 +124,26 @@ visible_items <- function(items) {
             documentation = item$documentation, insertion = item$textEdit$newText)
     })
 }
-expected <- NULL
-for (name in names(variants)) {
-    lines <- c(graph, variants[[name]], "consume <- function(a, b, c, d, choice) {",
-        "    picked <- switch(choice, a, b, c, d)", "    picked$step()$label", "    picked$step()$label", "}")
-    prepare <- function() accepted_document(workspace, uri, lines)
-    if (is.null(expected)) expected <- visible_items(complete(prepare()))
-    measure_requests(name, prepare, complete, function(items) stopifnot(identical(visible_items(items), expected)),
-        next_request = function(doc) complete(doc, next_cursor = TRUE))
+benchmark_completions <- function(workspace, uri, variants, consumer, declarations = character()) {
+    complete <- function(doc, next_cursor = FALSE) {
+        pos <- list(row = doc$nline - if (next_cursor) 2L else 3L, col = nchar("    picked$step()$"))
+        ns$member_completion(uri, workspace, doc, pos, FALSE, 100L)
+    }
+    expected <- NULL
+    for (name in names(variants)) {
+        lines <- c(declarations, variants[[name]], consumer, "    picked$step()$label", "    picked$step()$label", "}")
+        if (isTRUE(workspace$index$enabled)) {
+            writeLines(lines, ns$path_from_uri(uri))
+            workspace$index$update_content(uri, lines)
+        }
+        prepare <- function() accepted_document(workspace, uri, lines)
+        if (is.null(expected)) expected <- visible_items(complete(prepare()))
+        measure_requests(name, prepare, complete, function(items) stopifnot(identical(visible_items(items), expected)),
+            next_request = function(doc) complete(doc, next_cursor = TRUE))
+    }
 }
+benchmark_completions(ns$Workspace$new(NULL), "file:///roxygen-member-benchmark.R", variants,
+    c("consume <- function(a, b, c, d, choice) {", "    picked <- switch(choice, a, b, c, d)"), graph)
 
 benchmark_prose_package <- function(n) {
     root <- ns$index_normalize_path(tempfile("roxygen-prose-"))
@@ -203,5 +208,20 @@ benchmark_prose_package <- function(n) {
         stopifnot(identical(names(found), "record"), identical(found$record$types, "integer"),
             identical(found$record$uri, typed_uri))
     })
+
+    input_param <- "#' @param picked (`Box`) An input."
+    inputs <- list("box.R" = box_class, "params.R" = c("#' @name shared-inputs", input_param, "NULL"))
+    for (file in names(inputs)) {
+        path <- file.path(root, "R", file)
+        writeLines(inputs[[file]], path)
+        uri <- ns$path_to_uri(path)
+        workspace$index$update_content(uri, inputs[[file]])
+        accepted_document(workspace, uri, inputs[[file]])
+    }
+    cases <- list("package direct" = c(input_param, "#' @noRd"),
+        "package shared topic" = c("#' @inheritParams shared-inputs", "#' @noRd"))
+    names(cases) <- paste(names(cases), paste0("(", n, " prose topics)"))
+    benchmark_completions(workspace, ns$path_to_uri(file.path(root, "R", "members.R")),
+        cases, "read_box <- function(picked) {")
 }
 for (size in c(4L, 512L)) benchmark_prose_package(size)

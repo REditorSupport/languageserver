@@ -34,6 +34,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
         metadata_progress_poll = -Inf,
         diagnostics_workspaces = NULL,
         parse_retries = NULL,
+        #' @inheritParams server-objects
+        #' @noRd
         queue_workspace_document = function(workspace, uri) {
             if (!is.null(workspace$index) && workspace$index$parse_failed(uri)) return(invisible(NULL))
             document <- workspace$documents$get(uri, NULL)
@@ -115,6 +117,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             if (!is.null(state$token)) private$finish_progress(state, message)
             invisible(NULL)
         },
+        #' @inheritParams server-objects
+        #' @noRd
         start_workspace_progress = function(workspace) {
             if (!isTRUE(self$ClientCapabilities$window$workDoneProgress)) return(invisible(NULL))
             if (is.null(private$workspace_progress)) private$workspace_progress <- collections::dict()
@@ -135,6 +139,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 })
             invisible(NULL)
         },
+        #' @param source (`Workspace`) Workspace currently holding the document.
+        #' @param target (`Workspace`) Workspace that will take over the document.
         transfer_document = function(source, target, uri) {
             doc <- source$documents$get(uri)
             parsed <- doc$parse_data
@@ -414,10 +420,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 self$workspace_cache$clear()
             }
         },
+        #' @returns (`Workspace`) The closest enclosing workspace, or the default workspace.
         get_workspace = function(uri) {
-            # Find the best matching workspace for a given URI.
-            # If no match is found, or if URI is empty, return the default workspace.
-
             # Determine the default workspace to use as a fallback
             default_key <- if (length(self$rootUri) == 0) DEFAULT_WORKSPACE else self$rootUri
             fallback <- self$workspaces$get(default_key, self$workspaces$get(DEFAULT_WORKSPACE))
@@ -452,6 +456,9 @@ LanguageServer <- R6::R6Class("LanguageServer",
             self$workspace_cache$set(uri, best_match)
             best_match
         },
+        #' @inheritParams server-objects
+        #' @returns (`Document | NULL`) The cached or newly loaded document, or `NULL`
+        #'   if the file could not be loaded.
         load_index_document = function(workspace, uri, reload = FALSE) {
             existing <- workspace$documents$get(uri, NULL)
             if (!is.null(existing) && (!reload || isTRUE(existing$is_open))) return(invisible(existing))
@@ -498,6 +505,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             invisible(doc)
         },
 
+        #' @inheritParams server-objects
+        #' @noRd
         refresh_index_documents = function(workspace, entry_uri = NULL, refresh = TRUE) {
             index <- workspace$index
             if (is.null(index) || !isTRUE(index$enabled)) return(invisible(NULL))
@@ -542,6 +551,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             invisible(NULL)
         },
 
+        #' @inheritParams server-objects
+        #' @noRd
         prune_index_documents = function(workspace) {
             index <- workspace$index
             if (is.null(index) || !isTRUE(index$enabled)) return(invisible(NULL))
@@ -602,6 +613,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             invisible(NULL)
         },
 
+        #' @inheritParams server-objects
+        #' @noRd
         prune_legacy_documents = function(workspace) {
             source_dir <- if (is_package(workspace$root)) {
                 index_normalize_path(file.path(workspace$root, "R"))
@@ -626,6 +639,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             invisible(NULL)
         },
 
+        #' @inheritParams server-objects
+        #' @noRd
         load_workspace = function(workspace) {
             self$end_workspace_progress(workspace, "Indexing restarted")
             if (is.null(workspace$index) || !isTRUE(workspace$index$enabled)) {
@@ -685,8 +700,12 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 self$load_workspace(workspace)
             }
         },
+        #' @inheritParams server-objects
+        #' @noRd
         start_index_progress = function(workspace) private$start_workspace_progress(workspace),
 
+        #' @inheritParams server-objects
+        #' @noRd
         queue_context_reply = function(uri, workspace, helpers = NULL, topic_root = NULL, request_id = NULL, version = NULL) {
             if (is.null(self$context_replies)) self$context_replies <- collections::dict()
             key <- if (is.null(topic_root)) {
@@ -772,6 +791,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }
             invisible(NULL)
         },
+        #' @inheritParams server-objects
+        #' @noRd
         end_workspace_progress = function(workspace, message = "Indexing complete") {
             if (is.null(private$workspace_progress)) return(invisible(NULL))
             state <- private$workspace_progress$get(workspace$root, NULL)
@@ -882,6 +903,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }
             invisible(NULL)
         },
+        #' @inheritParams server-objects
         text_sync = function(uri, document, run_diagnostics = FALSE, parse = FALSE,
             delay = 0, parse_delay = delay,
             diagnostics_delay = delay) {
@@ -1293,10 +1315,11 @@ LanguageServer$set("public", "register_handlers", function() {
 
 
 #' Run the R language server
-#' @param debug set `TRUE` to show debug information in stderr;
-#'              or it could be a character string specifying the log file
-#' @param host the hostname used to create the tcp server, not used when `port` is `NULL`
-#' @param port the port used to create the tcp server. If `NULL`, use stdio instead.
+#' @param debug (`logical | character`) Use `TRUE` to log debug messages to
+#'   standard error, or supply the path to a log file.
+#' @param host (`character`) Host to connect to when using TCP.
+#' @param port (`numeric | NULL`) TCP port number, or `NULL` to communicate
+#'   over standard input and output.
 #' @examples
 #' \dontrun{
 #' # to use stdio

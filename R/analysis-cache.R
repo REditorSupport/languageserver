@@ -50,6 +50,8 @@ analysis_cache_set <- function(cache, key, value) {
 # Exact syntax is a context-independent input. Only formals are parsed; neither
 # function bodies nor defaults are evaluated. Both syntax and XML providers use
 # these facts across reparses, independently of declaration position.
+#' @inheritParams server-objects
+#' @noRd
 analysis_function_header <- function(document, text, symbol) {
     context <- list(format = lapply(c("width", "digits", "scipen", "deparse.cutoff"), getOption),
         formatter = get_signature)
@@ -64,6 +66,8 @@ analysis_function_header <- function(document, text, symbol) {
 
 analysis_documentation_owner <- new.env(parent = emptyenv())
 
+#' @inheritParams optional-server-objects
+#' @noRd
 analysis_documentation <- function(document, comments) {
     owner <- if (is.null(document)) analysis_documentation_owner else document
     cache <- analysis_cache(owner, "source-documentation", context = roxygen2_namespace())

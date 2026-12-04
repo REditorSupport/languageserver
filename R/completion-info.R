@@ -1,5 +1,8 @@
 # Enrich already-pruned symbols from syntax and cached metadata only. The caller
 # controls inline display; the same facts also serve the selected-item detail.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 completion_symbol_info <- function(uri, workspace, document, point, token, items,
     resolved = NULL, parse_data = document$parse_data) {
     state <- new.env(parent = emptyenv())

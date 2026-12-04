@@ -88,6 +88,8 @@ completion_item_label_details <- function(item, signature = NULL, tip = NULL, de
     item
 }
 
+#' @inheritParams server-objects
+#' @noRd
 completion_context_data <- function(items, uri, document, point) {
     for (i in seq_along(items)) {
         if (!isTRUE(items[[i]]$data$type %in% c("function", "nonfunction", "scope"))) next
@@ -289,6 +291,7 @@ extract_default_values <- function(default_expr) {
 }
 
 #' Complete argument values based on default parameter values
+#' @param workspace (`Workspace | list | environment | NULL`) Supplies `get_formals()` when the caller has not already provided `formals_list`.
 #' @noRd
 argument_value_completion <- function(workspace, funct, package, arg_name, token,
     exported_only = TRUE, formals_list = NULL, uri = NULL) {
@@ -351,6 +354,8 @@ argument_value_items <- function(values, funct, package, arg_name, token, uri) {
 }
 
 #' Complete argument values based on function call context
+#' @inheritParams workspace-view
+#' @inheritParams optional-server-objects document
 #' @noRd
 arg_value_completion <- function(uri, workspace, document, point, token, funct, package = NULL, exported_only = TRUE) {
     # Get the package context
@@ -381,6 +386,7 @@ arg_value_completion <- function(uri, workspace, document, point, token, funct, 
 }
 
 #' Complete a function argument
+#' @inheritParams workspace-view
 #' @noRd
 arg_completion <- function(uri, workspace, point, token, funct, package = NULL, exported_only = TRUE) {
     token_args <- NULL
@@ -511,6 +517,8 @@ ns_function_completion <- function(ns, token, exported_only, snippet_support) {
     completions
 }
 
+#' @param workspace (`Workspace | environment`) Supplies the import map and the namespace for each imported name.
+#' @noRd
 imported_object_completion <- function(workspace, token, snippet_support) {
     keys <- workspace$imported_objects$keys()
     completions <- vector("list", length(keys))
@@ -585,6 +593,7 @@ completion_select_indices <- function(matching_names, sort_text, token, limit) {
 
 
 #' Complete any object in the workspace
+#' @inheritParams workspace-view
 #' @noRd
 workspace_completion <- function(workspace, token,
     package = NULL, exported_only = TRUE, snippet_support = NULL, limit = Inf,
@@ -795,6 +804,7 @@ scope_completion_functs_xpath <- paste(
     sep = "|")
 
 #' Complete bindings supplied by the enclosing execution context
+#' @inheritParams workspace-view
 #' @noRd
 context_scope_completion <- function(uri, workspace, token, point,
     snippet_support, limit, exclude) {
@@ -883,6 +893,8 @@ context_scope_completion <- function(uri, workspace, token, point,
     items
 }
 
+#' @inheritParams workspace-view
+#' @noRd
 scope_completion <- function(uri, workspace, token, point,
     snippet_support = NULL, limit = Inf) {
     parse_data <- workspace$get_parse_data(uri)
@@ -1119,6 +1131,8 @@ scope_completion <- function(uri, workspace, token, point,
     completions
 }
 
+#' @inheritParams workspace-view
+#' @noRd
 token_completion <- function(uri, workspace, token, exclude = NULL, limit = Inf) {
     parse_data <- workspace$get_parse_data(uri)
     completion_data <- parse_data$completion_data
@@ -1179,6 +1193,10 @@ token_completion <- function(uri, workspace, token, exclude = NULL, limit = Inf)
     completions
 }
 
+#' Find the token being completed, including a backtick-quoted name
+#' @inheritParams server-objects
+#' @param point Cursor position as a zero-based row and code-point column.
+#' @noRd
 completion_token <- function(document, point) {
     result <- document$detect_token(point, forward = FALSE)
     line <- document$line0(point$row)
@@ -1206,6 +1224,8 @@ completion_token <- function(document, point) {
     result
 }
 
+#' @inheritParams server-objects
+#' @noRd
 completion_has_call_parens <- function(document, token_result) {
     line_text <- document$line0(token_result$range$end$row)
     rest_of_line <- substr(
@@ -1264,6 +1284,7 @@ completion_global_outline <- function(parsed, previews = FALSE) {
 }
 
 #' Build only lexical completion facts from the current buffer
+#' @inheritParams server-objects
 #' @noRd
 completion_outline <- function(document, label_details = FALSE) {
     cached <- document$completion_outline
@@ -1302,6 +1323,9 @@ completion_outline <- function(document, label_details = FALSE) {
 }
 
 #' Complete current lexical declarations and cached packages before full parsing
+#' @inheritParams server-objects
+#' @returns (`Response | NULL`) An incomplete completion list in a response, or `NULL`
+#'   when the request needs the full parse.
 #' @noRd
 basic_name_completion_reply <- function(id, workspace, document, point, capabilities) {
     if (!check_scope(document$uri, document, point)) return(NULL)
@@ -1400,6 +1424,8 @@ basic_name_completion_reply <- function(id, workspace, document, point, capabili
 
 # Qualified candidates depend on the receiver even when R source has spaces
 # around the namespace operator. Both dispatchers use the live cursor tree.
+#' @inheritParams server-objects
+#' @noRd
 completion_namespace_access <- function(document, point) {
     if (!isTRUE(document$is_open) ||
             !grepl("::[[:blank:]]*[[:alnum:]_.]*$", substr(document$line0(point$row), 1L, point$col))) return(NULL)
@@ -1410,6 +1436,10 @@ completion_namespace_access <- function(document, point) {
 }
 
 #' The response to a textDocument/completion request
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @param point Cursor position in `document` as a zero-based row and code-point column.
+#' @returns (`Response`) Completion items and an indication of whether the list is incomplete.
 #' @noRd
 completion_reply <- function(id, uri, workspace, document, point, capabilities, embedded = FALSE,
     namespace = if (!embedded) completion_namespace_access(document, point)) {
@@ -1591,6 +1621,8 @@ completion_reply <- function(id, uri, workspace, document, point, capabilities, 
 }
 
 #' The response to a completionItem/resolve request
+#' @inheritParams server-objects
+#' @returns (`Response`) The completion item with the details available for this client.
 #' @noRd
 completion_item_resolve_reply <- function(id, workspace, params, capabilities) {
     resolved <- FALSE

@@ -11,6 +11,9 @@ lsp_range_contains <- function(target_range, point) {
 }
 
 #' Extract documented parameter ranges from a contiguous roxygen block
+#' @inheritParams server-objects
+#' @param definition_row Zero-based line where the function definition starts.
+#' @returns A list keyed by parameter name, with one LSP range per documented occurrence.
 #' @noRd
 roxygen_parameter_ranges <- function(document, definition_row) {
     rows <- integer()
@@ -52,6 +55,8 @@ roxygen_parameter_ranges <- function(document, definition_row) {
 }
 
 #' Index definition and documentation intervals once per document version
+#' @inheritParams server-objects
+#' @param parse_data Parsed definitions and class declarations whose ranges are valid for the current document.
 #' @noRd
 linked_editing_index <- function(parse_data, document) {
     cached <- parse_data$linked_editing_cache
@@ -98,6 +103,10 @@ linked_editing_index <- function(parse_data, document) {
 #'
 #' Links roxygen @param names with the corresponding R function formal. This
 #' makes correcting a parameter name update its documentation at the same time.
+#' @inheritParams server-objects
+#' @param point LSP cursor position, with a zero-based line and UTF-16 character offset.
+#' @returns (`Response | NULL`) A response whose result contains the linked ranges or is `NULL`
+#'   when none apply. Returns `NULL` while waiting for current parse data.
 #' @noRd
 linked_editing_range_reply <- function(id, uri, workspace, document, point) {
     internal_point <- document$from_lsp_position(point)

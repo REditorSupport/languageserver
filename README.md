@@ -403,6 +403,12 @@ implicitly named donor also updates verified `@inheritParams` uses. Explicit
 `@name` topics keep their documented names. Rename declines edits that would
 capture another topic or invalidate an inherited parameter or selector.
 
+To share parameter definitions without a donor function, give a standalone
+roxygen block an `@name`, document its parameters, and put `NULL` on the next
+line. Use `@keywords internal` for an internal topic. In this package, a helper
+can use `@inheritParams server-objects` to pick up just the matching
+`workspace`, `document`, or `doc` parameters. [Shared parameter definitions](R/params.R)
+
 Renaming the `Book` generator updates its references in the type annotations.
 An ordinary comment or blank line between a roxygen block and the function
 keeps the annotation associated with that function.

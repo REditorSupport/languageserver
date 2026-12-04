@@ -2,6 +2,8 @@
 # the physical rows of its members. Keep these records inside one worker parse.
 class_index_helpers <- c("R6Class", "setClass", "setRefClass", "setMethod")
 
+#' @inheritParams server-objects
+#' @noRd
 class_index_range <- function(document, syntax, row) {
     # Match the numeric line and UTF-16 column types of get_element_range().
     location <- range(document$to_lsp_position(syntax$line1[[row]] - 1, syntax$col1[[row]] - 1),
@@ -19,6 +21,8 @@ class_index_subtree <- function(syntax, row) {
     syntax$order[seq.int(syntax$order_rank[[row]], last)]
 }
 
+#' @inheritParams server-objects
+#' @noRd
 class_index_record <- function(document, syntax, row, helper, call, args, cls) {
     # The XML fallback also indexes unrecognized owners, nested calls and pipe
     # forms. Do not replace those records with differently scoped declarations.

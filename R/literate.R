@@ -427,6 +427,8 @@ literate_provider_content <- function(content, regions = parse_literate_regions(
 
 # Read just the lines needed by a cursor provider. Keep the original cursor
 # line for its token replacement and recover other lines as the worker did.
+#' @inheritParams server-objects
+#' @noRd
 document_cursor_lines <- function(document, rows, cursor_row) {
     lines <- document$content[rows]
     if (document$is_rmarkdown) {

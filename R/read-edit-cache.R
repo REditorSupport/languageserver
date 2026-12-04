@@ -6,6 +6,8 @@ read_edit_cache_key <- function(cache, previous, content) {
     cache
 }
 
+#' @inheritParams server-objects
+#' @noRd
 rekey_read_edit_caches <- function(document, parsed, edit) {
     if (!is.list(edit) || !isTRUE(edit$standalone) || !is.environment(parsed)) return(invisible(NULL))
     previous <- document$parsed_content
@@ -28,6 +30,8 @@ rekey_read_edit_caches <- function(document, parsed, edit) {
 
 # Carry only results which describe the accepted content and whose input
 # summaries still agree. The new worker may have used different class metadata.
+#' @inheritParams server-objects
+#' @noRd
 accept_read_edit_caches <- function(document, parsed) {
     edit <- document$read_edit
     old <- document$parse_data

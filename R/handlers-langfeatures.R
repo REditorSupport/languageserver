@@ -28,6 +28,7 @@ enqueue_latest_reply <- function(self, uri, method, item) {
 }
 
 #' Wait for the current script's source graph, independently of unrelated files
+#' @inheritParams server-objects
 #' @noRd
 source_context_waiting <- function(workspace, document) {
     index <- workspace$index
@@ -42,6 +43,8 @@ source_context_waiting <- function(workspace, document) {
     }, logical(1L)))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 index_context_waiting <- function(self, workspace, document, point, hover = FALSE, call = NULL) {
     if (is.null(call)) {
         call <- document$detect_call(point)
@@ -56,6 +59,8 @@ index_context_waiting <- function(self, workspace, document, point, hover = FALS
 
 # A bare object has no namespace in its receiver syntax. For a saved alias,
 # search the attachments visible when the right-hand symbol was evaluated.
+#' @inheritParams server-objects
+#' @noRd
 member_attached_receiver_waiting <- function(workspace, document, point, recovered) {
     data <- document$parse_data$member_data
     path <- recovered$path
@@ -119,6 +124,8 @@ member_attached_receiver_waiting <- function(workspace, document, point, recover
 
 # Namespace member models run independently of S3 catalogs. Wait only for
 # packages used by this receiver, never unrelated source-member requests.
+#' @inheritParams server-objects
+#' @noRd
 member_metadata_waiting <- function(self, uri, document, point, cursor = NULL, name = NULL, call = NULL, request_id = NULL, inherited_only = FALSE) {
     if (!isTRUE(lsp_settings$get("member_completion"))) return(FALSE)
     manager <- if (is.null(self$member_task_manager)) self$resolve_task_manager else self$member_task_manager
@@ -335,8 +342,7 @@ completion_item_resolve  <- function(self, id, params) {
 }
 #' `textDocument/hover` request handler
 #'
-#' Handler to the `textDocument/hover` [Request].
-#'
+#' @param self (`LanguageServer`) Server handling the hover request.
 #' @noRd
 text_document_hover  <- function(self, id, params) {
     textDocument <- params$textDocument
@@ -429,6 +435,8 @@ text_document_definition  <- function(self, id, params) {
     deliver_definition(self, id, params, workspace, document, reply)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 deliver_definition <- function(self, id, params, workspace, document, reply) {
     if (!length(reply$waiting_helpers)) return(self$deliver(reply))
     self$queue_context_reply(document$uri, workspace, helpers = reply$waiting_helpers)
@@ -564,7 +572,7 @@ code_lens_resolve  <- function(self, id, params) {
 
 #' `textDocument/documentLink` request handler
 #'
-#' Handler to the `textDocument/documentLink` [Request].
+#' @param self (`LanguageServer`) Server handling the document link request.
 #' @noRd
 text_document_document_link  <- function(self, id, params) {
     textDocument <- params$textDocument
@@ -861,7 +869,7 @@ type_hierarchy_subtypes <- function(self, id, params) {
 
 #' `textDocument/linkedEditingRange` request handler
 #'
-#' Handler to the `textDocument/linkedEditingRange` [Request].
+#' @param self (`LanguageServer`) Server handling the linked editing request.
 #' @noRd
 text_document_linked_editing_range <- function(self, id, params) {
     uri <- uri_escape_unicode(params$textDocument$uri)

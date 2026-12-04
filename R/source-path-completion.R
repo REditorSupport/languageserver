@@ -1,5 +1,8 @@
 # Only the file argument of a direct base source call owns path completion.
 # The native quote scanner supplies physical offsets even in an unfinished string.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 source_path_context <- function(document, point, workspace) {
     if (!check_r_region(document, point)) return(NULL)
     line <- document$line0(point$row)
@@ -83,6 +86,9 @@ source_file_syntax <- function(syntax, row, call = syntax_call_arguments(syntax,
 }
 
 # Test the source-site scope before interpreting a bare helper as a base call.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 source_base_binding <- function(workspace, document, name, row, col, current = TRUE) {
     parsed <- document$parse_data
     if (current && length(navigation_definitions(parsed, row + 1L, col, name, last = TRUE))) return(FALSE)
@@ -104,6 +110,8 @@ source_base_binding <- function(workspace, document, name, row, col, current = T
 
 # Keep the real callee and enclosing pipe when replacing an unfinished literal.
 # Replacing only its argument list would also accept x $ source("...").
+#' @inheritParams server-objects
+#' @noRd
 source_path_partial_call <- function(document, call, key, quote_start, row, current) {
     bounds <- document_r_bounds(document, call$opening$row)
     first <- bounds[[1L]]
@@ -168,6 +176,8 @@ source_path_item <- function(context, name, folder, detail) {
 
 # Without a mounted project tree, only open editor URIs establish that a file
 # or directory exists. Resolve relative to the requesting document's directory.
+#' @inheritParams workspace-view
+#' @noRd
 source_open_document_paths <- function(uri, workspace, context, limit) {
     empty <- list(isIncomplete = FALSE, items = list())
     base <- xml2::url_parse(uri)
@@ -194,6 +204,9 @@ source_open_document_paths <- function(uri, workspace, context, limit) {
     list(isIncomplete = length(selected) > limit, items = items)
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 source_path_completion <- function(document, point, workspace, context = source_path_context(document, point, workspace)) {
     if (is.null(context)) return(NULL)
     limit <- lsp_settings$get("max_completions")

@@ -6,6 +6,7 @@ hover_xpath <- paste(
     sep = "|")
 
 #' Format hover contents for a function argument
+#' @inheritParams workspace-view
 #' @noRd
 function_argument_hover_contents <- function(workspace, funct, package, parameter,
     uri = NULL) {
@@ -23,6 +24,8 @@ function_argument_hover_contents <- function(workspace, funct, package, paramete
     argument_hover_contents(doc, sig, parameter)
 }
 
+#' @param doc (`character | list | NULL`) Help text or parsed argument documentation, when available.
+#' @noRd
 argument_hover_contents <- function(doc, sig, parameter) {
     if (!is.list(doc)) return(NULL)
     doc_string <- doc$arguments[[parameter]]
@@ -43,6 +46,8 @@ argument_hover_contents <- function(doc, sig, parameter) {
 #'
 #' When hovering on a symbol, if it is a function, return its help text
 #' if it exists in the current [Workspace].
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
 #' @noRd
 hover_reply <- function(id, uri, workspace, document, point, embedded = FALSE) {
     context <- if (!embedded) glue_cursor_context(document, point, workspace)

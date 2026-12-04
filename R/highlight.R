@@ -12,6 +12,7 @@ document_highlight_xpath <- paste(
 
 #' The response to a textDocument/documentHighlight Request
 #'
+#' @inheritParams server-objects
 #' @noRd
 document_highlight_reply <- function(id, uri, workspace, document, point) {
     if (!check_r_region(document, point)) {

@@ -7,12 +7,13 @@
 run(debug = FALSE, host = "localhost", port = NULL)
 }
 \arguments{
-\item{debug}{set \code{TRUE} to show debug information in stderr;
-or it could be a character string specifying the log file}
+\item{debug}{(\code{logical | character}) Use \code{TRUE} to log debug messages to
+standard error, or supply the path to a log file.}
 
-\item{host}{the hostname used to create the tcp server, not used when \code{port} is \code{NULL}}
+\item{host}{(\code{character}) Host to connect to when using TCP.}
 
-\item{port}{the port used to create the tcp server. If \code{NULL}, use stdio instead.}
+\item{port}{(\code{numeric | NULL}) TCP port number, or \code{NULL} to communicate
+over standard input and output.}
 }
 \description{
 Run the R language server

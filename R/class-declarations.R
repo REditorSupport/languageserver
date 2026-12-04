@@ -529,6 +529,8 @@ class_source_declarations <- function(syntax, content, uri, incomplete_lines = i
     declarations
 }
 
+#' @param document (`environment | NULL`) Parse-result environment filled by `parse_document()`, or `NULL` when building only the index summary.
+#' @noRd
 class_binding_definitions <- function(definitions, classes, document = NULL) {
     masked <- attr(classes, "masked", exact = TRUE)
     for (name in intersect(names(definitions), names(masked))) {
@@ -563,6 +565,8 @@ class_binding_definitions <- function(definitions, classes, document = NULL) {
     definitions
 }
 
+#' @inheritParams server-objects
+#' @noRd
 class_workspace_sources <- function(workspace, uris = NULL) {
     documents <- workspace$documents
     indexed <- isTRUE(workspace$index$enabled)
@@ -596,6 +600,8 @@ class_source_records <- function(data) {
     if (is.null(data$class_data)) data$class_declarations else data$class_data$declarations
 }
 
+#' @inheritParams server-objects
+#' @noRd
 class_workspace_declarations <- function(workspace, uris = NULL) {
     unlist(lapply(class_workspace_sources(workspace, uris), class_source_records), recursive = FALSE)
 }

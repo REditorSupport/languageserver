@@ -55,6 +55,9 @@ roxygen_topic_uses <- function(hints, content, partial = FALSE, verified = NULL)
 
 # A topic name is a documentation identity, independent of lexical aliases and
 # source() execution order. Standalone scripts share topics only within a file.
+#' @inheritParams server-objects workspace
+#' @inheritParams optional-server-objects document
+#' @noRd
 roxygen_topic_rename <- function(workspace, document, old, new, formal = NULL, owner_uri = document$uri) {
     if (identical(old, new)) return(NULL)
     if (is.null(document)) {

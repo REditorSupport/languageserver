@@ -1,6 +1,7 @@
 signature_xpath <- "(* | descendant-or-self::expr | descendant-or-self::expr_or_assign_or_help)[(LEFT_ASSIGN | EQ_ASSIGN)/preceding-sibling::expr[count(*)=1]/SYMBOL[text() = '{token_quote}' and @line1 <= {row}]]/expr[FUNCTION or OP-LAMBDA]"
 
 #' Format local function arguments without reparsing the function body
+#' @inheritParams server-objects
 #' @noRd
 local_function_signature <- function(document, node, symbol) {
     closing <- xml_find_first_(node, "OP-RIGHT-PAREN")
@@ -67,6 +68,8 @@ detect_active_parameter <- function(content, start_row, start_col,
         isTRUE(no_active_parameter) && !is.null(signature), completion)
 }
 
+#' @param doc (`character | list | NULL`) Help text or parsed roxygen documentation for the function, when available.
+#' @noRd
 local_signature_information <- function(signature, doc) {
     text <- if (is.character(doc)) doc else if (is.list(doc)) {
         if (is.null(doc$markdown)) doc$description else doc$markdown
@@ -84,6 +87,10 @@ signature_no_active_parameter_support <- function(client_capabilities) {
 #' If the symbol at the current position is a function, return its arguments
 #' (as with [base::args()]).
 #'
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @param call Optional call information already obtained from `document$detect_call()`.
+#' @returns (`Response`) Signature help for the call, with no signatures when none are known.
 #' @noRd
 signature_reply <- function(id, uri, workspace, document, point, client_capabilities = NULL,
     call = NULL, embedded = FALSE) {

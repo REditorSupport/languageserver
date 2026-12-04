@@ -15,6 +15,52 @@ inherited_member_labels <- function(f, row, prefix) {
     vapply(items, `[[`, "", "label")
 }
 
+test_that("the package's shared hints resolve members in an internal helper and an R6 method", {
+    root <- testthat::test_path("..", "..")
+    if (!dir.exists(file.path(root, "src"))) {
+        # R CMD check keeps the unpacked sources apart from its installed copy.
+        root <- file.path(root, "00_pkg_src", "languageserver")
+    }
+    skip_if_not(dir.exists(file.path(root, "src")), "requires the package source files")
+
+    root <- index_normalize_path(root)
+    workspace <- Workspace$new(root)
+    open_source <- function(file) {
+        path <- file.path(root, "R", file)
+        inherited_member_fixture(readLines(path, encoding = "UTF-8"), path_to_uri(path), workspace)
+    }
+    class_member <- function(f, class_name, member) {
+        classes <- f$document$parse_data$class_data$declarations
+        class <- Filter(function(x) identical(x$name, class_name), classes)[[1L]]
+        Filter(function(x) identical(x$name, member), class$children)[[1L]]
+    }
+    check_member <- function(f, scope, receiver, owner, class_name, member) {
+        lines <- f$document$content
+        rows <- seq.int(scope$range$start$line, scope$range$end$line) + 1L
+        offsets <- regexpr(paste0(receiver, "$", member), lines[rows], fixed = TRUE)
+        i <- match(TRUE, offsets > 0L)
+        expect_false(is.na(i))
+        row <- rows[[i]]
+        col <- offsets[[i]] + nchar(receiver)
+        labels <- inherited_member_labels(f, row, substr(lines[[row]], 1L, col))
+        expect_true(member %in% labels, info = paste(class_name, member))
+        point <- list(row = row - 1L, col = col + 1L)
+        location <- member_definition_location(f$uri, workspace, f$document, point)$result
+        expect_identical(location$uri, owner$uri)
+        expect_equal(location$range, class_member(owner, class_name, member)$selectionRange)
+    }
+
+    open_source("params.R")
+    document_source <- open_source("document.R")
+    workspace_source <- open_source("workspace.R")
+    completion <- open_source("completion.R")
+    server <- open_source("languageserver.R")
+    check_member(completion, completion$document$parse_data$definitions$completion_token,
+        "document", document_source, "Document", "detect_token")
+    check_member(server, class_member(server, "LanguageServer", "load_index_document"),
+        "workspace", workspace_source, "Workspace", "documents")
+})
+
 test_that("inherited argument types reach the cursor, fluent calls and wrapper results", {
     f <- inherited_member_fixture(c(
         'Box <- R6::R6Class("Box", public = list(step = function(n) self, collect = function() list(payload = 1)))',

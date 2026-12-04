@@ -346,6 +346,8 @@ embedded_package_context <- function(context) {
 # The parser identifies the namespace qualifier separately from its member.
 # A private tooling package may exist in this worker even when the user's
 # runtime cannot load it. Keep its package title, symbols and help private.
+#' @inheritParams server-objects
+#' @noRd
 embedded_hidden_package <- function(workspace, document, point) {
     visible <- setdiff(workspace$package_context$installed, workspace$package_context$unavailable)
     token <- document$detect_token(point)
@@ -368,6 +370,8 @@ embedded_hidden_package <- function(workspace, document, point) {
 
 # Locals declared in a function body are scoped to its document. Formals
 # can also be named by callers in closed files, even though their key is local.
+#' @inheritParams server-objects
+#' @noRd
 embedded_local_rename <- function(workspace, document, point) {
     parsed <- document$parse_data
     site <- glue_reference_site(workspace, document, point)
@@ -396,6 +400,8 @@ embedded_local_rename <- function(workspace, document, point) {
     all(declarations > 0L) && all(parsed$syntax_data$token[declarations] == "SYMBOL")
 }
 
+#' @inheritParams server-objects
+#' @noRd
 embedded_rename <- function(id, uri, workspace, document, point, params, capabilities, folders, prepare) {
     reply <- if (prepare) prepare_rename_reply(id, uri, workspace, document, point)
         else rename_reply(id, uri, workspace, document, point, params$newName)
@@ -425,6 +431,8 @@ embedded_rename <- function(id, uri, workspace, document, point, params, capabil
             description = "Closed files have not been searched and their references will not be updated."))))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 embedded_text_sync <- function(workspace, method, uri, params) {
     item <- params$textDocument
     documents <- workspace$documents
@@ -448,6 +456,8 @@ embedded_text_sync <- function(workspace, method, uri, params) {
 
 # Coalesce consecutive edits. A request may resolve a symbol in any other open
 # buffer in the same workspace, including one which has never had a request.
+#' @inheritParams server-objects
+#' @noRd
 embedded_parse_open <- function(workspace) {
     changed <- FALSE
     for (doc in workspace$documents$values()) {
@@ -467,6 +477,8 @@ embedded_parse_open <- function(workspace) {
 # A native server can ask its client to open a temporary file. A worker's
 # private filesystem is invisible to the editor. Expose only open buffers and
 # generated documents which the client negotiated and can actually retrieve.
+#' @inheritParams server-objects
+#' @noRd
 embedded_definition <- function(id, uri, workspace, document, point, generated) {
     reply <- definition_reply(id, uri, workspace, document, point, rootPath = NULL,
         text_document_content = generated)
@@ -485,6 +497,8 @@ embedded_definition <- function(id, uri, workspace, document, point, generated) 
 # Pull only the requested buffer. Parse errors are available even in a minimal
 # library. Explicit linters and parse_settings = FALSE keep project .lintr
 # expressions outside a runtime created solely for editor analysis.
+#' @inheritParams optional-server-objects
+#' @noRd
 embedded_diagnostics <- function(document, enabled, use_lintr, previous_id) {
     full <- list(kind = "full", items = list())
     if (!enabled || is.null(document)) return(full)
@@ -512,6 +526,8 @@ embedded_diagnostics <- function(document, enabled, use_lintr, previous_id) {
     full
 }
 
+#' @inheritParams server-objects
+#' @noRd
 embedded_chunk_diagnostics <- function(document, content, offset, use_lintr) {
     parsed <- tryCatch(parse(text = content, srcfile = srcfilecopy("<text>", content)), error = identity)
     if (inherits(parsed, "error")) return(list(embedded_syntax_diagnostic(parsed, document, content, offset)))
@@ -525,6 +541,8 @@ embedded_chunk_diagnostics <- function(document, content, offset, use_lintr) {
     }))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 embedded_syntax_diagnostic <- function(error, document, content, offset) {
     header <- strsplit(conditionMessage(error), "\n", fixed = TRUE)[[1L]][[1L]]
     location <- "(?:^| \\()<text>:(\\d+):(\\d+)(?:: |\\)$)"

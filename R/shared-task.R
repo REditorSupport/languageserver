@@ -51,6 +51,7 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
             }
             invisible(NULL)
         },
+        #' @param task (`Task`) Worker whose result will be shared among subscribers for `key`.
         new_entry = function(key, task, predecessor = NULL) {
             entry <- new.env(parent = emptyenv())
             entry$key <- key
@@ -227,6 +228,8 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
             private$cache_ttl <- max(as.numeric(cache_ttl), 0)
             private$serialize_cache <- isTRUE(serialize_cache)
         },
+        #' @param task (`Task | NULL`) Work requested by this subscriber. Passing
+        #'   `NULL` cancels its previous request for `id`.
         add_task = function(id, task) {
             if (private$stopping) return(invisible(NULL))
             sharing <- if (is.null(task)) NULL else task$sharing
@@ -278,6 +281,7 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
             private$enqueue(entry)
             invisible(NULL)
         },
+        #' @returns (`Task | NULL`) The subscriber's task, or `NULL` if it has no pending or running work.
         get_task = function(id) {
             alias <- private$aliases$get(id, NULL)
             if (is.null(alias)) return(private$scheduler$get_task(id))

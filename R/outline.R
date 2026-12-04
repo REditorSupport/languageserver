@@ -29,6 +29,8 @@ outline_parse_data <- function(syntax) {
 # Editing one standalone read leaves declarations, comments and blocks in
 # place. Sections can end on this line, so recompute their ranges from the
 # current text. Incomplete middle statements can affect recovery of a suffix.
+#' @inheritParams server-objects
+#' @noRd
 outline_after_single_access <- function(document, parsed) {
     row <- document$single_edit_line
     if (is.null(row) || !isTRUE(document$is_open) || is.null(parsed$outline_data) ||

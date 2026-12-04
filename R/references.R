@@ -26,6 +26,8 @@ data_mask_site <- function(parsed, point) {
 }
 
 #' Preserve the complete range and name of a backtick or .env identifier
+#' @inheritParams server-objects
+#' @param point Zero-based row and code-point column within that document.
 #' @noRd
 reference_token_at <- function(document, parse_data, point, mask_site = data_mask_site(parse_data, point)) {
     detected <- document$detect_token(point)
@@ -300,9 +302,14 @@ reference_key_at <- function(index, point, name) {
     if (row) index$definition_key[[row]]
 }
 
-# Ordinary globals share an index key. A sequence of source() calls can put
-# declarations from different files behind that key in the same environment.
-# Construct a timeline only for callers that actually import multiple owners.
+#' Find sourced files that can change the owner of a reference
+#'
+#' Ordinary globals share an index key. A sequence of source() calls can put
+#' declarations from different files behind that key in the same environment.
+#' @param index (`WorkspaceIndex`) Source dependencies and definition summaries for the workspace.
+#' @returns The source closure, newly encountered hint files and whether multiple files define
+#'   the name, or `NULL` when the caller needs no further inspection.
+#' @noRd
 reference_source_files <- function(index, uri, name, missing_hints, multiple) {
     if (!length(index$source_edges$get(uri, character()))) return(NULL)
     files <- index$source_closure(uri)
@@ -326,6 +333,8 @@ reference_hint_callers <- function(index, consumers, visited) {
     others[!vapply(others, function(uri) length(index$reverse_edges$get(uri, character())) > 0L, logical(1L))]
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_source_contexts <- function(workspace, callers, name, hint_uris = character(), multiple = TRUE, check_callers = TRUE) {
     contexts <- list()
     callers <- unlist(callers, use.names = FALSE)
@@ -376,6 +385,8 @@ reference_source_contexts <- function(workspace, callers, name, hint_uris = char
 # A shared reader may run under two entry scripts which each source only one
 # declaration. Examine just their shared subtrees and only hydrate other entry
 # scripts after the reader's own parse has confirmed a matching use.
+#' @inheritParams server-objects
+#' @noRd
 reference_shared_readers <- function(workspace, callers, name) {
     index <- workspace$index
     if (!isTRUE(index$shared_source_count > 0L)) return(NULL)
@@ -418,6 +429,8 @@ reference_source_other_roots <- function(index, files) {
     }), use.names = FALSE))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_source_shared_contexts <- function(workspace, contexts, readers) {
     split <- Filter(function(context) context$multiple, contexts)
     files <- unique(c(readers, unlist(lapply(split, `[[`, "files"), use.names = FALSE)))
@@ -441,6 +454,8 @@ reference_source_shared_contexts <- function(workspace, contexts, readers) {
     contexts
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_source_owner <- function(contexts, doc, row, name) {
     data <- doc$parse_data
     indexed <- data$reference_index
@@ -467,6 +482,8 @@ reference_source_deferred <- function(syntax, token) {
     FALSE
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_source_site_owner <- function(contexts, doc, name, at, token, definition = FALSE) {
     data <- doc$parse_data
     if (!token || reference_source_deferred(data$syntax_data, token)) return(NULL)
@@ -484,6 +501,8 @@ reference_source_site_owner <- function(contexts, doc, name, at, token, definiti
     reference_source_position_owner(contexts, doc, name, at, item)$uri
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_source_position_owner <- function(contexts, doc, name, at, item) {
     owners <- character()
     cases <- list()
@@ -509,6 +528,8 @@ reference_source_position_owner <- function(contexts, doc, name, at, item) {
     if (length(cases)) list(uri = if (length(owners) == 1L) owners[[1L]], cases = cases)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_source_hint_owner <- function(contexts, document, site, name) {
     if (!length(contexts)) return(NULL)
     at <- c(site$function_row, site$function_col)
@@ -527,6 +548,8 @@ reference_source_ambiguous <- function(id) {
     ResponseErrorMessage$new(id, "RequestFailed", "Different sourced declarations may supply this global reference")
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_source_glue_owner <- function(contexts, document, site) {
     row <- site$call_row
     syntax <- document$parse_data$syntax_data
@@ -534,6 +557,8 @@ reference_source_glue_owner <- function(contexts, document, site) {
     reference_source_site_owner(contexts, document, site$name, at, row)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_source_glue_site <- function(workspace, document, site) {
     target <- site$target
     if (!identical(target$kind, "lexical") || !length(target$key) || !startsWith(target$key, "global:") ||
@@ -586,6 +611,10 @@ indexed_reference_locations <- function(index, uri, selected) {
     })
 }
 
+#' Find source locations for a reference or rename request
+#' @inheritParams server-objects
+#' @param point Zero-based row and code-point column of the occurrence.
+#' @returns (`Response`) Reference locations, or an error response if a rename cannot proceed.
 #' @noRd
 references_reply <- function(id, uri, workspace, document, point,
     include_declaration = TRUE, for_rename = FALSE, new_name = NULL, glue_site = TRUE, formal_uris = NULL) {
@@ -896,6 +925,8 @@ references_reply <- function(id, uri, workspace, document, point,
     )
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_source_scope <- function(workspace, uri, callers = FALSE) {
     index <- workspace$index
     if (isTRUE(index$enabled) && index$contains_path(path_from_uri(uri))) {
@@ -909,6 +940,8 @@ reference_source_scope <- function(workspace, uri, callers = FALSE) {
 
 # Named arguments can reference an assigned function or a named function
 # member. An anonymous callback has no source callee for tag matching.
+#' @inheritParams server-objects
+#' @noRd
 reference_formal_call_scope <- function(parsed, document, definition) {
     row <- member_navigation_token(parsed, document$from_lsp_position(definition$range$start))
     if (!row) return(NULL)
@@ -975,6 +1008,8 @@ reference_member_literal_candidate <- function(syntax, row) {
         c(names(member_key_formals), "new_property", "deprecated_property")
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_literal_needs_workspace <- function(document, point) {
     parsed <- document$parse_data
     if (length(parsed$glue_templates) && !is.null(glue_fragment_at(parsed, point))) return(TRUE)
@@ -984,6 +1019,10 @@ reference_literal_needs_workspace <- function(document, point) {
     reference_member_literal_candidate(parsed$syntax_data, row) && row %in% member_navigation_syntax(parsed)$row
 }
 
+#' Find the documents needed to resolve a reference or rename request
+#' @inheritParams server-objects
+#' @param new_name Proposed spelling for a rename, or `NULL` when no new name was supplied.
+#' @noRd
 reference_request_documents <- function(workspace, doc, point, new_name = NULL) {
     embedded <- glue_reference_site(workspace, doc, point)
     if (!is.null(embedded)) {
@@ -1024,6 +1063,8 @@ reference_request_documents <- function(workspace, doc, point, new_name = NULL) 
 
 # Hydrate a caller's literal source graph only when a competing owner or a
 # documented sibling needs its execution order to resolve the selected name.
+#' @inheritParams server-objects
+#' @noRd
 reference_source_dependencies <- function(workspace, callers, name, new_name) {
     index <- workspace$index
     if (!length(name) || !isTRUE(index$enabled) || !is.function(index$multiple_definition_files)) return(character())

@@ -4,6 +4,9 @@ member_syntax_names <- function(expr) {
     .Call("member_syntax_names_c", expr, PACKAGE = "languageserver")
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 member_symbol_required <- function(workspace, document) {
     data <- document$parse_data
     if (!identical(document$version, data$version) || isTRUE(data$parse_error)) return(TRUE)
@@ -11,6 +14,9 @@ member_symbol_required <- function(workspace, document) {
     member_package_scope_required(workspace, data$member_data, "symbol_scope")
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 member_ordinary_request <- function(workspace, document) {
     isTRUE(document$member_ordinary_edit) && !isTRUE(document$parse_data$parse_error) &&
         isFALSE(document$parse_data$member_data$class_scope) &&
@@ -18,6 +24,8 @@ member_ordinary_request <- function(workspace, document) {
         !member_package_scope_required(workspace, document$parse_data$member_data, "symbol_scope")
 }
 
+#' @inheritParams workspace-view
+#' @noRd
 member_package_scope_required <- function(workspace, data, capability) {
     metadata <- workspace$member_metadata
     if (is.null(metadata)) return(FALSE)
@@ -116,6 +124,9 @@ member_source_prefix <- function(content, start, end, prefix) {
     digest::digest(list(prefix, start, end, lines), algo = "xxhash64")
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams optional-workspace-view
+#' @noRd
 member_package_context_required <- function(document, workspace) {
     data <- document$parse_data$member_data
     if (!isTRUE(workspace$index$enabled)) return(FALSE)
@@ -123,6 +134,9 @@ member_package_context_required <- function(document, workspace) {
             (isTRUE(data$has_type_hints) || workspace$index$package_has_type_hints(document$uri)))
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams optional-workspace-view
+#' @noRd
 member_document_cache_revision <- function(document, metadata, source_revision = NULL, workspace = NULL) {
     if (isTRUE(attr(document$parse_data$member_data$type_hints, "has_inheritance", exact = TRUE))) {
         # A donor can occur after the use or in another source file. A
