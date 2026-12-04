@@ -456,8 +456,8 @@ test_that("automatic package inventory serves symbols and promotes an exact clos
     server$handle_request(references)
     policy_drain(server)
     server$process_index_requests()
-    expect_true(w$documents$has(uris[[3L]]))
-    expect_identical(w$index$package_documents, "full")
+    expect_false(w$documents$has(uris[[3L]]))
+    expect_identical(w$index$package_documents, "catalog")
     expect_setequal(vapply(server$replies[[4L]]$result, `[[`, "", "uri"), uris[1:2])
 })
 
@@ -654,4 +654,90 @@ test_that("only literal R6 declaration shapes qualify for the source catalog", {
     expect_true(restore$package_has_r6(uri))
     restore$remove(uri)
     expect_false(restore$package_has_r6(uri))
+})
+
+test_that("ordinary package references and call lenses promote only possible source owners", {
+    policy_settings(diagnostics = FALSE, member_completion = TRUE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: refcatalog", file.path(root, "DESCRIPTION"))
+    writeLines('exportPattern("^[a-z]")', file.path(root, "NAMESPACE"))
+    lines <- list(owner = "pending_fun <- function(x) x", caller = "caller <- function() pending_fun(1)",
+        extra = "extra <- function() pending_fun(2)", masked = "masked <- function(pending_fun) pending_fun(9)",
+        escaped = "escaped <- function() `pending_\\x66un`(3)",
+        alias = "alias <- function() { fn <- pending_fun; fn(4) }", spare = "spare <- function() 0",
+        glue = 'via_glue <- function() glue::glue("{pending_fun(5)}")',
+        mask = "via_mask <- function(df) with(df, pending_fun)")
+    paths <- file.path(root, "R", paste0(names(lines), ".R"))
+    uris <- stats::setNames(vapply(paths, path_to_uri, "", USE.NAMES = FALSE), names(lines))
+    for (i in seq_along(lines)) writeLines(lines[[i]], paths[[i]])
+    w <- policy_workspace(root)
+    s <- PolicyServer$new(w)
+    s$register_handlers()
+    s$load_workspace(w)
+    caller <- policy_open(s, paths[[2L]])
+    policy_drain(s)
+    expect_setequal(w$documents$keys(), uris[["caller"]])
+    # The source request must never wait for the unrelated package job.
+    s$resolve_task_manager$has_work <- function() TRUE
+    s$resolve_task_manager$has <- function(...) TRUE
+    count <- length(s$replies)
+    request <- list(id = 1L, method = "textDocument/references",
+        params = list(textDocument = list(uri = caller$uri), position = position(0L, 24L), context = list(includeDeclaration = TRUE)))
+    s$handle_request(request)
+    policy_drain(s)
+    refs <- tail(s$replies, 1L)[[1L]]
+    expect_gt(length(s$replies), count)
+    expect_null(refs$error)
+    expect_setequal(vapply(refs$result, `[[`, "", "uri"), unname(uris[c("owner", "caller", "extra", "escaped", "alias", "glue")]))
+    expect_length(refs$result, 6L)
+    expect_true(w$documents$has(uris[["mask"]]))
+    mask <- w$documents$get(uris[["mask"]])
+    column <- regexpr("pending_fun", mask$content, fixed = TRUE)[[1L]] + 2L
+    expect_null(package_reference_candidates(w, mask, list(position = position(0L, column))))
+    glue <- w$documents$get(uris[["glue"]])
+    embedded <- regexpr("pending_fun", glue$content, fixed = TRUE)[[1L]] + 2L
+    expect_null(package_reference_candidates(w, glue, list(position = position(0L, embedded))))
+    expect_identical(w$index$package_documents, "catalog")
+    expect_false(w$documents$has(uris[["spare"]]))
+    request$method <- "textDocument/rename"
+    request$id <- 2L
+    request$params$newName <- "new_name"
+    s$handle_request(request)
+    policy_drain(s)
+    edits <- tail(s$replies, 1L)[[1L]]
+    # The existing data-mask guard still has the complete ambiguous file
+    # available, even when its spelling could be reached from another scope.
+    expect_identical(edits$error$code, ErrorCodes$RequestFailed)
+    expect_match(edits$error$message, "data-mask")
+    expect_identical(w$index$package_documents, "catalog")
+    lens_params <- list(range = list(start = position(0L, 0L), end = position(0L, 0L)),
+        data = list(symbol = "pending_fun", uri = uris[["owner"]]))
+    s$handle_request(list(id = 3L, method = "codeLens/resolve", params = lens_params))
+    policy_drain(s)
+    lens <- tail(s$replies, 1L)[[1L]]
+    expect_identical(lens$result$command$title, "3 calls")
+    unlink(paths[[match("mask", names(lines))]])
+    workspace_did_change_watched_files(s, list(changes = list(list(uri = uris[["mask"]], type = FileChangeType$Deleted))))
+    policy_drain(s)
+    request$id <- 4L
+    s$handle_request(request)
+    policy_drain(s)
+    edits <- tail(s$replies, 1L)[[1L]]
+    expect_null(edits$error)
+    expect_setequal(names(edits$result$changes), unname(uris[c("owner", "caller", "extra", "escaped", "alias", "glue")]))
+    expect_identical(w$index$package_documents, "catalog")
+    expect_false(w$documents$has(uris[["spare"]]))
+})
+
+test_that("reference prefilters are bounded and leave special forms available for verification", {
+    names_for <- function(x) index_reference_names(parse(text = x, keep.source = FALSE), x)
+    expect_true("wanted" %in% names_for("f <- function() `wan\\x74ed`()")$names)
+    expect_true("wanted" %in% names_for("f <- function(x = wanted()) x")$names)
+    expect_true("wanted" %in% names_for("f <- function() { alias <- wanted; alias() }")$names)
+    expect_null(names_for('f <- function() glue::glue("{wanted()}")'))
+    expect_true(names_for("f <- function(x) with(x, wanted)")$lexical_only)
+    expect_true(names_for('f <- function() get("wanted")')$lexical_only)
+    expect_null(names_for(paste0("f <- function() {", paste0("v", seq_len(2200L), collapse = ";"), "}")))
+    expect_null(index_reference_names(expression(x), rep("", 65537L)))
 })

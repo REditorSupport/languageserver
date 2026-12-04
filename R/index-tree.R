@@ -43,8 +43,10 @@ index_tree_parse <- function(content, records) {
         })
         names(functions) <- targets[ids]
     }
+    catalog <- catalog_declaration_file(expressions)
     list(definitions = definitions, functions = functions, s4_declarations = list(),
-        catalog_declarations = catalog_declaration_file(expressions),
+        catalog_declarations = catalog,
+        reference_names = if (catalog) index_reference_names(expressions, content),
         source_specs = index_source_specs(expressions), reference_tags = index_reference_tags(expressions),
         member_data = list(items = items))
 }
