@@ -211,6 +211,7 @@ workspace_did_change_watched_files <- function(self, params) {
             }
         }
 
+        if (!is.null(package_open_alias(workspace, uri))) next
         type <- file_event$type
         index <- workspace$index
         if (!is.null(index) && isTRUE(index$enabled)) {
