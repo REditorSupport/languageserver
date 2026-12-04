@@ -237,6 +237,46 @@ projection_statement_gap <- function(data, line, col) {
     any(data$parent == inner & data$token == "'{'")
 }
 
+standalone_accessor_line <- function(text) {
+    grepl("^[[:blank:]]*([[:alpha:]]|[.](?![[:digit:]]))[[:alnum:]_.]*(:::?|[$@])[[:blank:]]*$",
+        text, perl = TRUE)
+}
+
+# A lone unfinished accessor reads a receiver but introduces no binding. Keep
+# the R expressions on either side when the projection erased only that read.
+# In particular, a long function before the gap still owns its local writes.
+member_projection_reusable <- function(content, recovery, expr, incomplete_lines, tree_gap = NULL,
+    recovery_tree = tree_sitter_new) {
+    if (length(incomplete_lines) != 1L || !length(expr) ||
+            !identical(incomplete_lines, recovery$incomplete_lines)) return(FALSE)
+    line <- incomplete_lines[[1L]] + 1L
+    if (!standalone_accessor_line(content[[line]]) ||
+            nzchar(trimws(recovery$content[[line]])) ||
+            !identical(content[-line], recovery$content[-line]) ||
+            !projection_statement_gap(recovery$syntax, line, 1L)) return(FALSE)
+
+    refs <- attr(expr, "srcref")
+    if (length(refs) != length(expr)) return(FALSE)
+    enclosing <- which(vapply(refs, function(ref) ref[[7L]] <= line && line <= ref[[8L]], logical(1L)))
+    if (!length(enclosing)) return(TRUE)
+    if (length(enclosing) != 1L) return(FALSE)
+    i <- enclosing[[1L]]
+    item <- expr[[i]]
+    if (length(item) != 3L || !member_head(item, "<-") || !is.symbol(item[[2L]]) ||
+            !member_head(item[[3L]], "function") || length(item[[3L]]) < 3L ||
+            !member_head(item[[3L]][[3L]], "{")) return(FALSE)
+    # R alone proves the common final-body case. In the middle of a function
+    # the original, unprojected tree must also place the accessor directly in
+    # a statement list. A line that belongs to a surrounding call is unsafe.
+    if (line + 1L == refs[[i]][[8L]] && grepl("^[[:blank:]]*}[[:blank:]]*$", content[[line + 1L]])) {
+        return(TRUE)
+    }
+    if (identical(tree_gap, incomplete_lines)) return(TRUE)
+    tree <- recovery_tree(content)
+    on.exit(tree_sitter_release(list(tree)))
+    tree_sitter_gap(tree, line - 1L)
+}
+
 # Retain the completed top-level prefix, including comments and earlier
 # semicolon-separated statements on the broken line. The first detached
 # operator/delimiter belongs to the unfinished expression, as does an

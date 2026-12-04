@@ -387,13 +387,14 @@ member_merge_imports <- function(imports, recovered) {
 member_document_index <- function(content, parsed = NULL, syntax = NULL, incomplete_lines = NULL,
     defer_small_scopes = FALSE, value_source = NULL, verified = NULL,
     type_hints = member_roxygen_type_index(content, if (is.null(syntax)) utils::getParseData(parsed) else syntax),
-    recovered_imports = NULL, wrapper_syntax = syntax_parse_data(syntax)) {
+    recovered_imports = NULL, wrapper_syntax = syntax_parse_data(syntax), reuse_projection = FALSE) {
     parsed <- member_attach_type_hints(parsed, type_hints)
     verified <- member_attach_type_hints(verified, type_hints)
     complete <- !is.null(parsed) && is.null(incomplete_lines)
     recovery_start <- 1L
     if (!complete && !is.null(parsed)) {
-        recovery_start <- member_recovery_start(content, syntax, incomplete_lines, length(verified) > 0L)
+        recovery_start <- if (reuse_projection) length(content) + 1L else
+            member_recovery_start(content, syntax, incomplete_lines, length(verified) > 0L)
         if (recovery_start > 1L && length(verified)) {
             refs <- attr(verified, "srcref")
             later <- vapply(refs, `[[`, integer(1L), 8L) >= recovery_start
@@ -720,6 +721,15 @@ member_cursor <- function(document, point) {
         return(NULL)
     }
     line <- document$line0(point$row)
+    if (isTRUE(document$is_open) &&
+            grepl("[$@][[:blank:]]*[[:alnum:]_.]*$", substr(line, 1L, point$col))) {
+        access <- document_tree_access(document, point)
+        if (isTRUE(access$operator %in% c("$", "@"))) {
+            return(list(operator = access$operator_col + 1L, operator_row = point$row,
+                    start = access$name_start, end = access$name_end, token = access$prefix,
+                    accessor = access$operator, before = substr(line, 1L, access$name_start), quoted = FALSE))
+        }
+    }
     bracket <- member_bracket_cursor(document, point, bounds, line)
     if (!is.null(bracket)) return(bracket)
     if (grepl("['\"]", line)) {

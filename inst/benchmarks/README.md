@@ -680,6 +680,30 @@ distinct text. With `--wait-parse`, `elapsed_ms`, `full_ms`, and `outline_ms`
 measure time since the edit to the viewport, full tokens, and document symbols
 respectively, requested in that order.
 
+To measure namespace completion and the document outline after the same edit,
+open a real source file and type `stats::` through `stats::median` at EOF.
+Use the same source path with both installed revisions.
+
+```sh
+python3 inst/benchmarks/typing.py /path/to/library --namespace-edits R/completion.R --fresh-rounds --rounds 3 --pause .02
+```
+
+`elapsed_ms` measures the edit through the decoded completion reply.
+`outline_ms` measures the same edit through the subsequent outline reply.
+The probe checks completion labels and compares every outline, including
+symbol locations, with the accepted outline for that round.
+
+## Foreground syntax parsing
+
+Run `Rscript inst/benchmarks/tree-sitter-foreground.R` with `R_LIBS` pointing
+at the revision to measure. It times the first and repeated cursor requests
+on ordinary, dense, incomplete, deeply nested, and large sources. The server
+checks a 25 ms deadline during foreground parsing and input reads. Measured
+request time also includes input preparation and parser cleanup. Sources
+over 1 MiB or 65,536 source lines and expired parses use the ordinary provider
+fallback. A later edit can enable the fast path again.
+Background R analysis can still use a full syntax tree.
+
 ## Workspace startup
 
 `workspace-loading.py` generates 3,000 R files with 1,000 lines each and sends

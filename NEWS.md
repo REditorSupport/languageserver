@@ -1,5 +1,16 @@
 # languageserver (development)
 
+- Use incremental tree-sitter syntax trees for completion in open R documents
+  and executable R Markdown and Quarto cells. Typing a qualified name such as
+  `stats::med` can use the available package information immediately. Simple
+  accessor edits can also return a current outline and folding ranges while
+  background analysis runs. Large files and slow syntax queries fall back to
+  the normal analysis path to keep the editor responsive.
+
+- Preserve the scope of surrounding functions during recovery from an isolated
+  unfinished accessor. A top-level `box$` following a long function now
+  offers fields of the global `box` even if the function defines its own.
+
 - Offer member completion for package objects when `library()` or `require()`
   is called inside `suppressPackageStartupMessages()`, `try()`, `tryCatch()`,
   or another supported base R wrapper, including on the first completion request.
