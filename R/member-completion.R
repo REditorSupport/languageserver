@@ -1993,11 +1993,61 @@ member_completion_tip <- function(value) {
     list(summary = summary, certainty = "inferred", suffix = paste0(": ", summary))
 }
 
+# A changed key on a standalone top-level read cannot define its own receiver.
+# Recover that receiver at its original source coordinates. Render candidates
+# against the live cursor so prefixes and replacement ranges follow the edit.
+pending_member_completion <- function(self, id, uri, workspace, document, point, capabilities) {
+    if (!identical(document$single_edit_line, as.integer(point$row)) ||
+            !isTRUE(lsp_settings$get("member_completion"))) return(NULL)
+    edit <- document_read_edit(document, document$parse_data)
+    if (!isTRUE(edit$standalone)) return(NULL)
+    access <- document_tree_access(document, point)
+    if (!isTRUE(access$standalone) || !isTRUE(access$operator %in% c("$", "@")) ||
+            point$col < access$name_start || point$col > access$name_end) return(NULL)
+
+    # Inheritance resolves recipients and donors through current workspace
+    # documents. A file with no topics cannot supply either for this read.
+    hints <- document$parse_data$member_data$type_hints
+    if ((length(attr(hints, "topics", exact = TRUE)) || isTRUE(attr(hints, "has_inheritance", exact = TRUE))) &&
+            hint_package_inherits(workspace, document)) return(NULL)
+
+    # Current package attachments belong to the session. Cursor and receiver
+    # caches belong to these accepted source positions and stay request-local.
+    accepted <- Document$new(uri, language = document$language, version = document$parse_data$version,
+        content = document$parsed_content)
+    accepted$parse_data <- document$parse_data
+    accepted$parsed_content <- accepted$content
+    accepted$requested_packages <- document$requested_packages
+    accepted$loaded_packages <- document$loaded_packages
+    accepted$attachment_exclusions <- document$attachment_exclusions
+    old_point <- list(row = point$row, col = access$name_start)
+    old_cursor <- member_cursor(accepted, old_point)
+    if (is.null(old_cursor) || !identical(old_cursor$accessor, access$operator) ||
+            old_cursor$start != access$name_start) return(NULL)
+    if (index_context_waiting(self, workspace, accepted, old_point) ||
+            member_metadata_waiting(self, uri, accepted, old_point, cursor = old_cursor) ||
+            s3_metadata_waiting(self, uri, accepted, old_point, hover = FALSE)) return(NULL)
+    resolved <- member_resolve_cursor(uri, workspace, accepted, old_point, old_cursor)
+    if (is.null(resolved)) return(NULL)
+    cursor <- old_cursor
+    cursor$end <- access$name_end
+    cursor$token <- access$prefix
+    member_completion_reply(id, uri, workspace, document, point, capabilities, cursor, resolved)
+}
+
+member_completion_reply <- function(id, uri, workspace, document, point, capabilities,
+    cursor = member_cursor(document, point), resolved = member_resolve_cursor(uri, workspace, document, point, cursor)) {
+    snippets <- isTRUE(capabilities$completionItem$snippetSupport) && lsp_settings$get("snippet_support")
+    members <- member_completion(uri, workspace, document, point, snippets, lsp_settings$get("max_completions"),
+        completion_label_details_enabled(capabilities), cursor, resolved)
+    if (!is.null(members)) Response$new(id, result = list(
+        isIncomplete = isTRUE(attr(members, "truncated")), items = unname(members)))
+}
+
 member_completion <- function(uri, workspace, document, point, snippet_support, limit,
-    label_details_support = FALSE) {
-    cursor <- member_cursor(document, point)
+    label_details_support = FALSE, cursor = member_cursor(document, point),
+    resolved = member_resolve_cursor(uri, workspace, document, point, cursor)) {
     bracket <- identical(cursor$accessor, "[[")
-    resolved <- member_resolve_cursor(uri, workspace, document, point, cursor)
     if (is.null(resolved)) {
         return(if (bracket) list() else NULL)
     }
