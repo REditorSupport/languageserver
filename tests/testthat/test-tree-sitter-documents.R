@@ -114,8 +114,8 @@ test_that("oversized open files can regain foreground syntax after shrinking", {
     doc$apply_content_changes(2L, list(list(range = range(position(1L, 0L), position(1L, 1048577L)), text = "")))
     expect_identical(document_tree_access(doc, point)$prefix, "su")
     retained <- doc$tree_cache$trees[["0"]]
-    doc$apply_content_changes(3L, list(list(range = range(position(1L, 0L), position(1L, 0L)),
-            text = strrep("\n", 65536L))))
+    edit <- list(range = range(position(1L, 0L), position(1L, 0L)), text = strrep("\n", 65536L))
+    doc$apply_content_changes(3L, list(edit))
     expect_null(document_tree_access(doc, point))
     expect_null(.Call("ls_tree_cursor", retained, c(0L, 8L), PACKAGE = "languageserver"))
 })
