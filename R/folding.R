@@ -41,7 +41,16 @@ get_comment_folding_ranges <- function(xdoc, outline = NULL) {
 #' @inheritParams server-objects
 #' @noRd
 get_section_and_block_folding_ranges <- function(document, xdoc, outline = NULL) {
-
+    if (isTRUE(outline$plain_ranges) && !document$is_rmarkdown) {
+        # The ordered native block columns already contain all region folds.
+        # Emit the LSP objects directly for files without section or binary
+        # markers, avoiding an intermediate list of block objects.
+        starts <- outline$blocks[[1L]] - 1
+        ends <- outline$blocks[[2L]] - 1
+        return(lapply(seq_along(starts), function(i) {
+            list(startLine = starts[[i]], endLine = ends[[i]], kind = FoldingRangeKind$Region)
+        }))
+    }
     sections <- get_document_sections_and_blocks(
         document = document, xdoc = xdoc, outline = outline
     )
@@ -122,8 +131,9 @@ get_rmd_document_sections_and_blocks <- function(content, xdoc, outline = NULL) 
 document_folding_range_reply <- function(id, uri, workspace, document) {
     parse_data <- workspace$get_parse_data(uri)
     pending <- is.null(parse_data) || (!is.null(parse_data$version) && parse_data$version != document$version)
-    if (pending && (is.null(parse_data) || !outline_after_single_read(document, parse_data))) {
-        parse_data <- current_tree_structure(document)
+    from_tree <- pending && (is.null(parse_data) || !outline_after_single_read(document, parse_data))
+    if (from_tree) {
+        parse_data <- current_tree_structure(document, definitions = FALSE)
         if (is.null(parse_data)) return(NULL)
     }
 
@@ -135,7 +145,7 @@ document_folding_range_reply <- function(id, uri, workspace, document) {
         return(Response$new(id, result = cached$result))
     }
 
-    if (pending && document$nline > 2048L) return(NULL)
+    if (pending && !from_tree && document$nline > 2048L) return(NULL)
     outline <- parse_data$outline_data
     xdoc <- if (is.null(outline)) parse_data_xml(parse_data) else NULL
     comment_ranges <- NULL

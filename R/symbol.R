@@ -173,7 +173,7 @@ document_symbol_reply <- function(id, uri, workspace, document, capabilities) {
         return(Response$new(id, result = cached$result))
     }
 
-    if (pending && document$nline > 2048L) return(NULL)
+    if (pending && !from_tree && document$nline > 2048L) return(NULL)
 
     defns <- if (from_tree) parse_data$definitions else workspace$get_definitions_for_uri(uri)
     classes <- parse_data$class_data$declarations
