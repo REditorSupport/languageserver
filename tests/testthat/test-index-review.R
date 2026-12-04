@@ -98,8 +98,7 @@ test_that("diagnostics refresh after discovery and bypass cached incomplete glob
 
     stale <- diagnostics_task(server, uri, document)
     expect_null(stale)
-    index$remove(path_to_uri(helper))
-    workspace$documents$remove(helper_uri)
+    index$remove(helper_uri)
     stale <- diagnostics_task(server, uri, document)
     index$update_path(helper)
     before <- length(server$messages)
