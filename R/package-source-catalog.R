@@ -65,6 +65,16 @@ package_request_uses_context <- function(request, document, capabilities, worksp
         if (length(only) && !code_action_kind_requested(CodeActionKind$RefactorExtract, only) &&
                 !code_action_kind_requested(CodeActionKind$RefactorInline, only)) return(FALSE)
     }
+    if (identical(method, "textDocument/inlayHint") && !is.null(document) && !is.null(request$params$range)) {
+        parsed <- document$parse_data
+        if (is.null(parsed) || !identical(document$version, parsed$version)) return(NA)
+        area <- request$params$range
+        if (!isTRUE(parsed$parse_error) && !isTRUE(parsed$inlay_hint_incomplete) && !is.null(parsed$range_data)) {
+            last <- area$end$line - as.integer(area$end$character == 0L)
+            if (last < area$start$line ||
+                    !length(range_line_indices(parsed$range_data$argument_lines, area$start$line, last))) return(FALSE)
+        }
+    }
     if (identical(method, "textDocument/codeLens")) {
         support <- capabilities$textDocument$codeLens$resolveSupport
         if (is.null(support) || "command" %in% support$properties) {

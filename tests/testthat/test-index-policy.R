@@ -461,6 +461,19 @@ test_that("automatic package inventory serves symbols and promotes an exact clos
     expect_setequal(vapply(server$replies[[4L]]$result, `[[`, "", "uri"), uris[1:2])
 })
 
+test_that("inlay requests with no visible argument need only the current document", {
+    f <- provider_fixture(c("f <- function(x, y) x + y", "value <- 1", "f(10, 20)"))
+    doc <- f$document
+    area <- range(position(1L, 0L), position(2L, 0L))
+    request <- list(method = "textDocument/inlayHint", params = list(range = area))
+    expect_false(package_request_uses_context(request, doc, list(), f$workspace))
+    expect_length(inlay_hint_reply(1L, f$uri, f$workspace, doc, area)$result, 0L)
+    request$params$range <- range(position(2L, 0L), position(3L, 0L))
+    expect_true(package_request_uses_context(request, doc, list(), f$workspace))
+    doc$apply_content_changes(2L, list(list(range = area, text = "a <- 22\n")))
+    expect_true(is.na(package_request_uses_context(request, doc, list(), f$workspace)))
+})
+
 test_that("cancelled closed definition requests cannot reply to a newer document", {
     policy_settings(diagnostics = FALSE)
     root <- withr::local_tempdir()
