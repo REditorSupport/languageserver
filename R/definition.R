@@ -179,7 +179,7 @@ symbol_definition_reply <- function(id, uri, workspace, document, point,
                 if (first == syntax$line2[[token]]) {
                     text <- substr(document$content[[first]], syntax$col1[[token]], syntax$col2[[token]])
                     text <- tryCatch(as.character(str2lang(text)), error = function(e) NULL)
-                    if (is.character(text) && with_wd(rootPath,
+                    if (!is.null(rootPath) && is.character(text) && with_wd(rootPath,
                             file.exists(text) && !dir.exists(text) && is_text_file(text))) {
                         result <- list(uri = path_to_uri(fs::path_abs(text, rootPath)),
                             range = range(position(0, 0), position(0, 0)))
@@ -237,7 +237,7 @@ symbol_definition_reply <- function(id, uri, workspace, document, point,
                     str_expr <- substr(document$content[str_line1], str_col1, str_col2)
                     str_text <- tryCatch(as.character(str2lang(str_expr)),
                         error = function(e) NULL)
-                    if (is.character(str_text)) {
+                    if (!is.null(rootPath) && is.character(str_text)) {
                         if (with_wd(rootPath, file.exists(str_text) && !dir.exists(str_text) && is_text_file(str_text))) {
                             path <- fs::path_abs(str_text, rootPath)
                             result <- list(

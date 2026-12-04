@@ -128,9 +128,7 @@ styler_document_edits <- function(uri, document, options) {
         idx <- 0L
         for (block in blocks) {
             new_text <- style_text(block$text, style)
-            if (is.null(new_text)) {
-                new_text <- block$text
-            }
+            if (is.null(new_text)) next
             a <- min(block$lines)
             b <- max(block$lines)
             range <- range(

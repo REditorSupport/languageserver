@@ -230,8 +230,8 @@ installed_package_names <- local({
 })
 
 #' @noRd
-package_completion <- function(token) {
-    installed_packages <- installed_package_names()
+package_completion <- function(token, installed_packages = NULL) {
+    if (is.null(installed_packages)) installed_packages <- installed_package_names()
     token_packages <- installed_packages[match_with(installed_packages, token)]
     completions <- lapply(token_packages, function(package) {
         list(label = package,
@@ -648,7 +648,7 @@ workspace_completion <- function(workspace, token,
         } else {
             workspace$loaded_packages_for_context(uri)
         }
-        packages <- c(WORKSPACE, loaded_packages)
+        packages <- c(WORKSPACE, if (is.null(workspace$package_context)) loaded_packages else rev(loaded_packages))
     } else {
         packages <- c(package)
     }
@@ -1422,13 +1422,27 @@ basic_name_completion_reply <- function(id, workspace, document, point, capabili
     Response$new(id, result = list(isIncomplete = TRUE, items = unname(items)))
 }
 
+# Qualified candidates depend on the receiver even when R source has spaces
+# around the namespace operator. Both dispatchers use the live cursor tree.
+#' @inheritParams server-objects
+#' @noRd
+completion_namespace_access <- function(document, point) {
+    if (!isTRUE(document$is_open) ||
+            !grepl("::[[:blank:]]*[[:alnum:]_.]*$", substr(document$line0(point$row), 1L, point$col))) return(NULL)
+    # Hosts can overlay the R providers onto an earlier binary without trees.
+    if (!exists("document_tree_access", mode = "function")) return(NULL)
+    access <- document_tree_access(document, point)
+    if (isTRUE(access$operator %in% c("::", ":::")) && !identical(access$receiver, WORKSPACE)) access
+}
+
 #' The response to a textDocument/completion request
 #' @inheritParams server-objects document
 #' @inheritParams workspace-view
 #' @param point Cursor position in `document` as a zero-based row and code-point column.
 #' @returns (`Response`) Completion items and an indication of whether the list is incomplete.
 #' @noRd
-completion_reply <- function(id, uri, workspace, document, point, capabilities, embedded = FALSE, namespace = NULL) {
+completion_reply <- function(id, uri, workspace, document, point, capabilities, embedded = FALSE,
+    namespace = if (!embedded) completion_namespace_access(document, point)) {
     context <- if (!embedded && is.null(namespace)) glue_cursor_context(document, point, workspace)
     if (!is.null(context)) return(glue_completion_reply(id, uri, workspace, context, capabilities))
     if (is.null(namespace) && !check_scope(uri, document, point) &&
@@ -1489,7 +1503,8 @@ completion_reply <- function(id, uri, workspace, document, point, capabilities, 
     }
     if (nzchar(full_token)) {
         if (is.null(package)) {
-            completions <- c(completions, constant_completion(token), package_completion(token))
+            completions <- c(completions, constant_completion(token),
+                package_completion(token, workspace$package_context$installed))
         }
         workspace_completions <- workspace_completion(
             workspace, token, package, token_result$accessor == "::",
@@ -1670,7 +1685,8 @@ completion_item_resolve_reply <- function(id, workspace, params, capabilities) {
                 value = paste(unique(c(params$documentation$value, help)), collapse = "\n\n"))
             resolved <- TRUE
         } else if (params$data$type == "package") {
-            if (length(find.package(params$label, quiet = TRUE))) {
+            if ((is.null(workspace$package_context) || params$label %in% workspace$package_context$installed) &&
+                    length(find.package(params$label, quiet = TRUE))) {
                 desc <- utils::packageDescription(params$label, fields = c("Title", "Description"))
                 description <- gsub("\\s*\n\\s*", " ", desc$Description)
                 params$documentation <- list(
