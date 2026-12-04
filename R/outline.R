@@ -33,6 +33,7 @@ outline_after_single_access <- function(document, parsed) {
     row <- document$single_edit_line
     if (is.null(row) || !isTRUE(document$is_open) || is.null(parsed$outline_data) ||
             !identical(parsed, document$parse_data) || isTRUE(parsed$has_line_directive)) return(FALSE)
+    if (isTRUE(document_read_edit(document, parsed)$standalone)) return(TRUE)
     tail <- !is.null(document_tail_edit_line(document))
     if (isTRUE(parsed$parse_error) && (!tail || !identical(parsed$partial_incomplete_lines, row))) return(FALSE)
     old <- trimws(document$parsed_content[[row + 1L]])
