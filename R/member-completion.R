@@ -294,13 +294,15 @@ member_index_bindings <- function(items) {
 # Start bounded member recovery at the first uncertain top-level statement.
 # Earlier expressions came from the original text. Retain the recovery
 # window's line/byte limits and never cut a semicolon-separated source line.
-member_recovery_start <- function(content, data, incomplete_lines, verified_blocks = FALSE) {
+member_recovery_start <- function(content, data, incomplete_lines, verified_blocks = FALSE, verified_restart = NULL) {
     if (!length(incomplete_lines) || !length(data$id)) return(1L)
     roots <- which(data$parent == 0L & data$token %in% c("expr", "expr_or_assign_or_help"))
     begin <- data$line1[roots]
     end <- data$line2[roots]
     stop_line <- incomplete_lines[[1L]] + 1L
     if (stop_line <= 1L) return(1L)
+    # Resume at the certified boundary; it may precede the edited line.
+    if (!is.null(verified_restart)) return(verified_restart)
     prefix <- which(begin < stop_line)
     bytes <- c(0, cumsum(as.double(nchar(content, type = "bytes"))))
     oversized <- end[prefix] - begin[prefix] > 128L | bytes[end[prefix] + 1L] - bytes[begin[prefix]] > 65536
@@ -387,14 +389,14 @@ member_merge_imports <- function(imports, recovered) {
 member_document_index <- function(content, parsed = NULL, syntax = NULL, incomplete_lines = NULL,
     defer_small_scopes = FALSE, value_source = NULL, verified = NULL,
     type_hints = member_roxygen_type_index(content, if (is.null(syntax)) utils::getParseData(parsed) else syntax),
-    recovered_imports = NULL, wrapper_syntax = syntax_parse_data(syntax), reuse_projection = FALSE) {
+    recovered_imports = NULL, wrapper_syntax = syntax_parse_data(syntax), reuse_projection = FALSE, verified_restart = NULL) {
     parsed <- member_attach_type_hints(parsed, type_hints)
     verified <- member_attach_type_hints(verified, type_hints)
     complete <- !is.null(parsed) && is.null(incomplete_lines)
     recovery_start <- 1L
     if (!complete && !is.null(parsed)) {
         recovery_start <- if (reuse_projection) length(content) + 1L else
-            member_recovery_start(content, syntax, incomplete_lines, length(verified) > 0L)
+            member_recovery_start(content, syntax, incomplete_lines, length(verified) > 0L, verified_restart)
         if (recovery_start > 1L && length(verified)) {
             refs <- attr(verified, "srcref")
             later <- vapply(refs, `[[`, integer(1L), 8L) >= recovery_start
