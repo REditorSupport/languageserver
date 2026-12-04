@@ -1,0 +1,61 @@
+.template-home #main {
+  width: 100%;
+}
+
+.template-home aside:empty {
+  display: none;
+}
+
+.guide-intro {
+  display: grid;
+  align-items: center;
+  gap: 1.75rem;
+  margin: 1rem 0 2.5rem;
+}
+
+.guide-intro .page-header {
+  padding: 0;
+  margin: 0 0 1rem;
+  min-height: 0;
+  border: 0;
+}
+
+.signature-example {
+  margin: 0;
+  border: 1px solid var(--bs-border-color);
+  border-radius: .75rem;
+  background: var(--bs-tertiary-bg);
+  overflow: hidden;
+}
+
+.signature-example figcaption,
+.signature-example pre,
+.signature-example p {
+  margin: 0;
+  padding: .8rem 1.1rem;
+}
+
+.signature-example figcaption {
+  font-family: var(--bs-font-monospace);
+  border-bottom: 1px solid var(--bs-border-color);
+}
+
+.signature-example pre {
+  border: 0;
+  background: transparent;
+}
+
+.signature-example p {
+  border-top: 1px solid var(--bs-border-color);
+}
+
+.signature-example p span {
+  margin-right: .6rem;
+}
+
+@media (min-width: 768px) {
+  .guide-intro {
+    grid-template-columns: 3fr 2fr;
+    gap: 3rem;
+  }
+}

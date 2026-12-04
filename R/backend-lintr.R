@@ -1,10 +1,3 @@
-#' diagnostics
-#'
-#' Diagnose problems in files after linting.
-#'
-#' @name diagnostics
-NULL
-
 #' @rdname diagnostics
 #' @param result Lint record containing the source line and column or a column range.
 #' @returns (`range`) LSP range for the first reported span, or the reported column when no span is supplied.

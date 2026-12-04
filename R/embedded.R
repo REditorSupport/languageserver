@@ -38,6 +38,9 @@
 #'   open documents.
 #' @return A function taking a single JSON string and returning a character
 #'   vector of unframed JSON replies. Notifications normally return `character(0)`.
+#' @seealso [run()] for stdio and TCP transports, and the
+#'   [embedded host guide](https://reditorsupport.github.io/languageserver/articles/embedded.html)
+#'   for an initialization and editing example.
 #' @export
 run_embedded <- function(package_context = NULL) {
     if (!is.null(package_context) && !is.function(package_context)) stop("Expected a package context function")

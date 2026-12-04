@@ -50,3 +50,8 @@ syntax diagnostics. Full-document formatting uses styler when installed.
 Native formatter/backend selection and other workspace configuration keys
 are not synchronized.
 }
+\seealso{
+\code{\link[=run]{run()}} for stdio and TCP transports, and the
+\href{https://reditorsupport.github.io/languageserver/articles/embedded.html}{embedded host guide}
+for an initialization and editing example.
+}

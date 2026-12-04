@@ -7,23 +7,44 @@
 run(debug = FALSE, host = "localhost", port = NULL)
 }
 \arguments{
-\item{debug}{(\code{logical | character}) Use \code{TRUE} to log debug messages to
-standard error, or supply the path to a log file.}
+\item{debug}{(\code{logical | character}) With the default \code{FALSE}, use the configured logging settings.
+\code{TRUE} enables diagnostic logging to standard error. A character file path
+enables diagnostic logging and appends messages to that file.}
 
-\item{host}{(\code{character}) Host to connect to when using TCP.}
+\item{host}{(\code{character}) Host of the client's listening TCP socket when \code{port} is set.}
 
-\item{port}{(\code{numeric | NULL}) TCP port number, or \code{NULL} to communicate
-over standard input and output.}
+\item{port}{(\code{numeric | NULL}) With the default \code{NULL}, read messages from standard input and
+write replies to standard output. Supply a port number to connect to a
+TCP listener that the client has already opened on \code{host}.}
 }
 \description{
-Run the R language server
+Start a language server for an editor that supports the Language Server
+Protocol. The running server processes editor requests until the client
+shuts it down.
+}
+\details{
+An editor extension normally starts the R process. To configure a generic
+client for standard input and output (stdio), select an R installation
+that has access to this package and give the client this launch command.
+
+\if{html}{\out{<div class="sourceCode sh">}}\preformatted{R --no-echo -e "languageserver::run()"
+}\if{html}{\out{</div>}}
+
+For separate command and argument fields, use \code{R} as the executable and
+pass \code{--no-echo}, \code{-e}, and \code{languageserver::run()} as three arguments.
 }
 \examples{
 \dontrun{
-# to use stdio
+# Standard input and output
 languageserver::run()
 
-# to use tcp server
+# Connect to a client already listening on localhost, port 8888
 languageserver::run(port = 8888)
 }
+}
+\seealso{
+\code{\link[=run_embedded]{run_embedded()}} for hosts that pass complete JSON-RPC messages,
+\link[=languageserver-settings]{server settings},
+\link[=languageserver-capabilities]{editor features}, and
+\code{vignette("quick-start", package = "languageserver")}.
 }

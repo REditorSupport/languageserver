@@ -10,3 +10,8 @@ man-roxygen
 ^CRAN-SUBMISSION$
 ^\.devcontainer$
 ^\.github$
+^\.git$
+^_pkgdown\.yml$
+^pkgdown$
+^docs$
+^vignettes/articles$

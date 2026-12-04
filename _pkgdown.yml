@@ -1,0 +1,58 @@
+url: https://reditorsupport.github.io/languageserver/
+template:
+  bootstrap: 5
+  light-switch: true
+  bslib:
+    primary: "#285da4"
+home:
+  title: Language tools for your R editor
+  description: Complete calls, navigate projects, and refactor R code in an editor with the R language server.
+  sidebar: false
+news:
+  cran_dates: false
+redirects:
+# Older development builds link directly to the extraction walkthrough.
+- ["guide/navigation.html", "articles/navigation.html#extract-an-expression"]
+navbar:
+  structure:
+    left: [start, features, articles, reference, news]
+    right: [search, github, lightswitch]
+  components:
+    start:
+      text: Get started
+      href: articles/quick-start.html
+    features:
+      text: Features
+      href: reference/languageserver-capabilities.html
+articles:
+- title: Get started
+  navbar: ~
+  contents:
+  - quick-start
+  - articles/editors
+- title: Feature guides
+  navbar: Guides
+  contents:
+  - articles/writing-r
+  - articles/reading-code
+  - articles/navigation
+  - articles/classes-and-methods
+  - articles/roxygen-type-hints
+  - articles/data-analysis
+  - articles/diagnostics-formatting
+  - articles/editing-actions
+  - articles/literate
+  - articles/embedded
+  - articles/development
+  - articles/troubleshooting
+reference:
+- title: Editor features and configuration
+  contents:
+  - languageserver-capabilities
+  - languageserver-settings
+  - languageserver-backends
+- title: Run the server
+  contents:
+  - run
+  - run_embedded
+  - languageserver-package

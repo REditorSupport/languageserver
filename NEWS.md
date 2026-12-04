@@ -1,4 +1,4 @@
-# languageserver (development)
+# languageserver (development version)
 
 - Speed up package workspace indexing by prioritizing source files over
   background metadata jobs, sharing equivalent S3 lookups and storing smaller
