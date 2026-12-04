@@ -26,26 +26,6 @@ outline_parse_data <- function(syntax) {
     )
 }
 
-# Match a full R statement from the accepted version. Only a brace parent
-# establishes an independent body statement; a physical line can also be
-# the continuation of an assignment or the contents of a multiline string.
-outline_body_statement <- function(parsed, text, row) {
-    first <- as.integer(regexpr("[^[:blank:]]", text))
-    last <- nchar(sub("[[:blank:]]+$", "", text))
-    node <- navigation_token(parsed, row + 1L, first, prefer_start = TRUE)
-    s <- parsed$syntax_data
-    for (depth in seq_len(64L)) {
-        if (!length(node) || !node || s$line1[[node]] != row + 1L || s$line2[[node]] != row + 1L) return(FALSE)
-        parent <- s$parent_row[[node]]
-        if (parent && s$token[[node]] == "expr" && s$col1[[node]] == first && s$col2[[node]] == last) {
-            head <- s$children[[s$child_start[[parent]]]]
-            if (s$token[[head]] == "'{'") return(TRUE)
-        }
-        node <- parent
-    }
-    FALSE
-}
-
 # A whole, side-effect-free expression in a brace block can change its reads
 # without moving definitions or folds. Unlike an accessor edit this also
 # covers ordinary arithmetic in a function body.
@@ -55,7 +35,9 @@ outline_body_read <- function(document, parsed, row) {
     if (any(nchar(lines, type = "bytes") > 2048L)) return(FALSE)
     atom <- "(?:[A-Za-z.][A-Za-z0-9._]*|[0-9]+L?)"
     pattern <- paste0("^[[:blank:]]*", atom, "(?:[[:blank:]]*[-+*/][[:blank:]]*", atom, ")*[[:blank:]]*$")
-    if (!all(grepl(pattern, lines, perl = TRUE)) || !outline_body_statement(parsed, lines[[1L]], row)) return(FALSE)
+    if (!all(grepl(pattern, lines, perl = TRUE))) return(FALSE)
+    statement <- read_statement_row(parsed, lines[[1L]], row)
+    if (!statement || !parsed$syntax_data$parent_row[[statement]]) return(FALSE)
     # Even a file over the foreground tree limit can reuse its current facts
     # when the edited fragment still forms a single complete brace statement.
     tree <- tree_sitter_foreground(c("{", lines[[2L]], "}"))

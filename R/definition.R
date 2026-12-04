@@ -5,6 +5,70 @@ definition_xpath <- paste(
     "forcond/SYMBOL[text() = '{token_quote}' and @line1 <= {row}]",
     sep = "|")
 
+# A current, plain read can select a declaration from the accepted version
+# when the edits changed no binding or scope. Check only the cursor's name;
+# never publish the old navigation index as the current semantic snapshot.
+#' @inheritParams server-objects
+#' @noRd
+pending_local_definition <- function(id, workspace, document, point) {
+    parsed <- document$parse_data
+    row <- document$single_edit_line
+    nav <- parsed$navigation_data
+    if (is.null(row) || !identical(as.integer(point$row), row) || !isTRUE(document$is_open) || document$is_rmarkdown ||
+            isTRUE(parsed$parse_error) || isTRUE(parsed$has_line_directive) || !is.null(document$superseded_parse_data) ||
+            !isTRUE(attr(nav, "simple_bindings", exact = TRUE)) || length(parsed$class_data$declarations)) return(NULL)
+    old <- document$parsed_content[[row + 1L]]
+    scope <- semantic_read_scope(parsed, old, row)
+    if (is.null(scope)) return(NULL)
+    text <- document$line0(row)
+    spans <- tree_read_fragment(text, scope)
+    if (is.null(spans)) return(NULL)
+    col <- code_point_to_unit(text, point$col)
+    starts <- spans[1L, ]
+    ends <- starts + spans[2L, ]
+    identifiers <- spans[3L, ] <= 1L
+    i <- which(identifiers & starts <= col & col < ends)
+    if (!length(i)) {
+        # Immediately after an identifier the accepted provider can instead
+        # choose an adjacent operator. Defer those shared boundaries.
+        if (col %in% starts) return(NULL)
+        i <- which(identifiers & ends == col)
+    }
+    if (length(i) != 1L) return(NULL)
+    name <- substr(text, code_point_from_unit(text, starts[[i]]) + 1L, code_point_from_unit(text, ends[[i]]))
+
+    assignments <- get0(name, nav$by_name, inherits = FALSE)
+    formal <- spans[3L, i] == 1L
+    if (formal && length(assignments)) return(NULL)
+    s <- parsed$syntax_data
+    if (!formal) {
+        # A single preceding unconditional scalar assignment is independent
+        # of attachment order. Competing writes or other documents may
+        # introduce a different binding or an S4 registration.
+        if (length(assignments) != 1L) return(NULL)
+        node <- nav$node[[assignments]]
+        if (s$parent_row[[node]] || s$line2[[node]] > row ||
+                !identical(s$text[[nav$name[[assignments]]]], name)) return(NULL)
+        rhs <- nav$value[[assignments]]
+        if (s$child_start[[rhs]] != s$child_end[[rhs]] ||
+                !s$token[[s$children[[s$child_start[[rhs]]]]]] %in% c("NUM_CONST", "STR_CONST", "NULL_CONST")) return(NULL)
+        if (!is.null(workspace$documents) && workspace$documents$size() != 1L) return(NULL)
+        index <- workspace$index
+        if (isTRUE(index$enabled) && (index$discovering || index$files$size() != 1L ||
+                !index$files$has(index_canonical_uri(document$uri)) || !is.null(index$package_root_for_uri(document$uri)))) {
+            return(NULL)
+        }
+    }
+    # All columns in the old isolated read share a lexical scope. Probe its
+    # first token to reuse the normal shadowing and formal-parameter rules.
+    anchor <- as.integer(regexpr("[^[:blank:]]", old))
+    token <- navigation_token(parsed, row + 1L, anchor, prefer_start = TRUE)
+    found <- navigation_definitions(parsed, row + 1L, anchor, name, token = token, last = TRUE)
+    if (length(found) != 1L || (formal && (s$token[[found]] != "SYMBOL_FORMALS" ||
+            !identical(s$text[[found]], name))) || (!formal && found != node)) return(NULL)
+    Response$new(id, result = list(uri = document$uri, range = navigation_range(document, s, found)))
+}
+
 #' Find definition locations for the symbol at the cursor
 #'
 #' If the function is not found in a file but is found in a loaded package,

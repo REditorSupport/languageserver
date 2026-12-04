@@ -421,6 +421,10 @@ text_document_definition  <- function(self, id, params) {
     if (is.null(document)) return(self$deliver(Response$new(id = id, result = NULL)))
     point <- document$from_lsp_position(params$position)
     if (glue_cursor_request(self, id, params, "textDocument/definition", workspace, document, point)) return(invisible(NULL))
+    if (!identical(document$version, document$parse_data$version)) {
+        early <- pending_local_definition(id, workspace, document, point)
+        if (!is.null(early)) return(self$deliver(early))
+    }
     member <- isTRUE(lsp_settings$get("member_completion")) && !is.null(member_hover_location(document, point))
     if (!identical(document$version, document$parse_data$version) ||
             index_context_waiting(self, workspace, document, point, hover = TRUE) ||
