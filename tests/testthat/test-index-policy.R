@@ -543,3 +543,115 @@ test_that("closed peer promotion preserves alternate-spelling editor overlays", 
     expect_equal(s$replies[[2L]]$result$range$start$line, 1)
     expect_equal(w$index$summaries$get(disk)$definitions$peer$range$start$line, 1)
 })
+
+test_that("literal source R6 classes preserve class/member records and promote their exact owner", {
+    policy_settings(diagnostics = FALSE, member_completion = TRUE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: memberfixture", file.path(root, "DESCRIPTION"))
+    writeLines("exportPattern('^[A-Z]')", file.path(root, "NAMESPACE"))
+    paths <- file.path(root, "R", c("caller.R", "Widget.R", "Spare.R"))
+    uris <- vapply(paths, path_to_uri, "", USE.NAMES = FALSE)
+    text <- c('Widget <- R6::R6Class("LocalWidget",', "    public = list(value = 1L, gain = function(x) self$value),",
+        "    private = list(secret = 2L), active = list(limit = function() 3L))")
+    writeLines("Widget$new()$gain", paths[[1L]])
+    writeLines(text, paths[[2L]])
+    writeLines(sub("Widget", "Spare", text, fixed = TRUE), paths[[3L]])
+    w <- policy_workspace(root)
+    s <- PolicyServer$new(w)
+    s$register_handlers()
+    s$load_workspace(w)
+    caller <- policy_open(s, paths[[1L]])
+    policy_drain(s)
+    expect_setequal(w$documents$keys(), uris[[1L]])
+    summary <- w$index$summaries$get(uris[[2L]])
+    parsed <- parse_document(uris[[2L]], text, include_xml = FALSE)
+    expected <- class_search_definitions(as.list(parsed$definitions), parsed$class_data$declarations)
+    expect_identical(class_search_definitions(summary$definitions, summary$class_declarations), expected)
+    expect_identical(summary$class_declarations, parsed$class_data$declarations)
+    expect_true(w$index$package_has_r6(caller$uri))
+    expect_true(summary$catalog_declarations)
+    expect_identical(expected$Widget$kind, SymbolKind$Class)
+    expect_identical(expected$gain$containerName, "Widget")
+    request <- function(method, col, id) {
+        s$handle_request(list(id = id, method = method,
+                params = list(textDocument = list(uri = caller$uri), position = position(0L, col))))
+        policy_drain(s)
+        tail(s$replies, 1L)[[1L]]$result
+    }
+    definition <- request("textDocument/definition", 15L, 1L)
+    expect_identical(definition$uri, uris[[2L]])
+    expect_equal(definition$range, expected$gain$range)
+    expect_setequal(w$documents$keys(), uris[1:2])
+    completion <- request("textDocument/completion", 15L, 2L)
+    items <- completion$items
+    labels <- vapply(items, `[[`, "", "label")
+    item <- items[[match("gain", labels)]]
+    expect_identical(item$kind, CompletionItemKind$Method)
+    expect_match(item$detail, "gain(x)", fixed = TRUE)
+    expect_identical(w$index$package_documents, "catalog")
+
+    # A same-named consumer variable, another constructor shape and names
+    # inside a literal cannot certify this class's owner.
+    for (line in c("Widget$new(source)$gain", "other$gain", "'Widget$new()$gain'")) {
+        alt <- Document$new(caller$uri, "r", 9L, line)
+        alt$did_open()
+        pd <- parse_document(alt$uri, line, include_xml = FALSE)
+        pd$version <- 9L
+        alt$update_parse_data(pd)
+        expect_null(package_r6_member_candidate(w$index, alt, position(0L, nchar(line))))
+    }
+    # The generator's unfinished top-level accessor can use the current tree.
+    gen <- Document$new(caller$uri, "r", 9L, "Widget$")
+    gen$did_open()
+    pd <- parse_document(gen$uri, gen$content, include_xml = FALSE)
+    pd$version <- 9L
+    gen$update_parse_data(pd)
+    expect_identical(package_r6_member_candidate(w$index, gen, position(0L, 7L)), uris[[2L]])
+
+    # The already-promoted owner is now edited through the normal open/close
+    # notifications. Reopening its disk source must restore the method range.
+    text_document_did_open(s, list(textDocument = list(uri = uris[[2L]], languageId = "r", version = 2L,
+                text = paste(c("# unsaved", text), collapse = "\n"))))
+    policy_drain(s)
+    moved <- request("textDocument/definition", 15L, 3L)
+    expect_equal(moved$range$start$line, definition$range$start$line + 1)
+    text_document_did_close(s, list(textDocument = list(uri = uris[[2L]])))
+    policy_drain(s)
+    expect_identical(request("textDocument/definition", 15L, 4L), definition)
+})
+
+test_that("only literal R6 declaration shapes qualify for the source catalog", {
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: classfixture", file.path(root, "DESCRIPTION"))
+    path <- file.path(root, "R", "class.R")
+    cases <- list(
+        plain = 'C <- R6::R6Class("C", public = list(x = 1, run = function(x) x))',
+        imported = 'C <- R6Class("C", public = list(x = 1))',
+        alias = c("make <- R6::R6Class", 'C <- make("C")'),
+        opaque = 'C <- R6::R6Class("C", public = members)',
+        dynamic = 'C <- R6::R6Class("C", public = list(x = build()))',
+        parent = 'C <- R6::R6Class("C", inherit = Base)',
+        control = c('C <- R6::R6Class("C")', 'C$set("public", "field", 1)'),
+        s4 = 'C <- methods::setClass("C", slots = c(x = "integer"))',
+        s7 = 'C <- S7::new_class("C")')
+    flags <- vapply(cases, function(lines) {
+        writeLines(lines, path)
+        isTRUE(index_shallow_summary(path, lines, root)$catalog_declarations)
+    }, logical(1L))
+    expect_identical(names(flags)[flags], "plain")
+    writeLines(cases$plain, path)
+    cache <- file.path(root, "index.rds")
+    policy_settings(index_persistent_cache = TRUE)
+    index <- WorkspaceIndex$new(root, cache_path = cache)
+    one <- index$update_path(path)
+    index$save_cache()
+    restore <- WorkspaceIndex$new(root, cache_path = cache)
+    restore$load_cache()
+    uri <- path_to_uri(path)
+    expect_identical(restore$summaries$get(uri)$class_declarations, one$class_declarations)
+    expect_true(restore$package_has_r6(uri))
+    restore$remove(uri)
+    expect_false(restore$package_has_r6(uri))
+})

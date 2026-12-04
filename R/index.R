@@ -288,12 +288,53 @@ index_physical_columns <- function(columns, lines, text, tabbed) {
 # A simple function declaration has the same name, kind and range in the
 # shallow and full indexes. Other top-level expressions can introduce bindings
 # through parser hooks (for example if, assign or makeActiveBinding).
-catalog_declaration_file <- function(exprs) {
-    all(vapply(exprs, function(expr) {
+catalog_declaration_file <- function(exprs, classes = list()) {
+    plain <- vapply(exprs, function(expr) {
         if (member_head(expr, "library") || member_head(expr, "require")) return(TRUE)
         (member_head(expr, "<-") || member_head(expr, "=")) && length(expr) == 3L &&
             is.symbol(expr[[2L]]) && (is.atomic(expr[[3L]]) || member_head(expr[[3L]], "function"))
-    }, logical(1L)))
+    }, logical(1L))
+    if (!length(classes)) return(all(plain))
+    if (any(vapply(classes, function(cls) !identical(cls$type, "R6") || !isTRUE(cls$binding), logical(1L)))) {
+        return(FALSE)
+    }
+    bindings <- vapply(classes, `[[`, "", "name")
+    other <- exprs[!plain]
+    if (anyDuplicated(bindings) || length(other) != length(bindings)) return(FALSE)
+    all(vapply(seq_along(other), function(i) catalog_r6_declaration(other[[i]], classes[[i]]), logical(1L)))
+}
+
+# Qualify a small part of R6's source syntax using the class record already
+# built for workspace symbols. Member typing, documentation and origins still
+# come from the ordinary R6 resolver after its owner is loaded.
+catalog_r6_declaration <- function(expr, cls) {
+    if (!(member_head(expr, "<-") || member_head(expr, "=")) || length(expr) != 3L ||
+            !is.symbol(expr[[2L]]) || !identical(as.character(expr[[2L]]), cls$name)) return(FALSE)
+    value <- expr[[3L]]
+    if (!is.call(value) || !identical(value[[1L]], quote(R6::R6Class))) return(FALSE)
+    args <- as.list(value)[-1L]
+    if (!length(args) || !is.character(args[[1L]]) || length(args[[1L]]) != 1L ||
+            !identical(args[[1L]], cls$class_name)) return(FALSE)
+    tags <- names(args)
+    if (is.null(tags)) tags <- rep("", length(args))
+    sections <- tags[-1L]
+    if (!tags[[1L]] %in% c("", "classname") || anyDuplicated(sections) ||
+            !all(sections %in% c("public", "private", "active"))) return(FALSE)
+    expected <- character()
+    for (section in sections) {
+        group <- args[[section]]
+        if (!member_head(group, "list")) return(FALSE)
+        fields <- as.list(group)[-1L]
+        keys <- names(fields)
+        if (length(fields) && (is.null(keys) || any(!nzchar(keys)) || anyDuplicated(keys))) return(FALSE)
+        literal <- vapply(fields, function(field) {
+            !missing(field) && (member_head(field, "function") || (section != "active" && is.atomic(field)))
+        }, logical(1L))
+        if (!all(literal)) return(FALSE)
+        expected <- c(expected, keys)
+    }
+    recorded <- vapply(cls$children, `[[`, "", "name")
+    !anyDuplicated(expected) && length(recorded) == length(expected) && setequal(recorded, expected)
 }
 
 #' Extract top-level definitions and source edges without building semantic XML
@@ -444,8 +485,8 @@ index_shallow_summary <- function(path, content, workspace_root, metadata = NULL
     summary <- list(
         uri = uri,
         path = path,
-        catalog_declarations = if (is.null(parse_data)) !parse_error && !length(classes) &&
-            catalog_declaration_file(expressions) else parse_data$catalog_declarations,
+        catalog_declarations = if (is.null(parse_data)) !parse_error &&
+            catalog_declaration_file(expressions, classes) else parse_data$catalog_declarations,
         size = as.numeric(size),
         mtime = as.numeric(mtime),
         content_hash = get_content_hash(content),
@@ -546,6 +587,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
         package_memberships = NULL,
         definition_counts = NULL,
         package_definition_counts = NULL,
+        r6_packages = NULL,
         hinted_packages = NULL,
         inheriting_packages = NULL,
         topic_sources = NULL,
@@ -566,6 +608,14 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             }
         },
         update_package_definitions = function(previous, current) {
+            if (length(previous$class_declarations) || length(current$class_declarations)) {
+                r6_root <- function(summary) {
+                    if (any(vapply(summary$class_declarations, function(cls) identical(cls$type, "R6"), logical(1L)))) {
+                        summary$package_root
+                    }
+                }
+                private$update_definition_names(r6_root(previous), r6_root(current), private$r6_packages)
+            }
             if (isTRUE(previous$inherits_params) || isTRUE(current$inherits_params)) {
                 private$update_definition_names(if (isTRUE(previous$inherits_params)) previous$package_root,
                     if (isTRUE(current$inherits_params)) current$package_root, private$inheriting_packages)
@@ -828,6 +878,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             private$package_memberships <- collections::dict()
             private$definition_counts <- collections::dict()
             private$package_definition_counts <- collections::dict()
+            private$r6_packages <- collections::dict()
             private$hinted_packages <- collections::dict()
             private$inheriting_packages <- collections::dict()
             private$topic_sources <- collections::dict()
@@ -1922,6 +1973,12 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
         },
 
         s4_declaration_uris = function(name) private$s4_sources$get(name, character()),
+
+        package_has_r6 = function(uri) {
+            if (!private$r6_packages$size()) return(FALSE)
+            root <- self$package_root_for_uri(uri)
+            !is.null(root) && private$r6_packages$has(root)
+        },
 
         package_has_type_hints = function(uri) {
             if (!private$hinted_packages$size()) return(FALSE)
