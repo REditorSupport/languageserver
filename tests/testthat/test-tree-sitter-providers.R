@@ -75,6 +75,23 @@ test_that("A changed receiver waits for current binding information", {
     expect_identical(vapply(server$response$result$items, `[[`, character(1), "label"), "new_field")
 })
 
+test_that("an expired foreground parse defers the outline to the current analysis", {
+    f <- provider_fixture(c("before <- 1", "base::me"))
+    doc <- f$document
+    doc$did_open()
+    f$workspace$get_definitions_for_uri <- function(...) doc$parse_data$definitions
+    testthat::local_mocked_bindings(tree_sitter_foreground = function(lines) {
+        .Call("ls_tree_new_bounded", paste(lines, collapse = "\n"), 1024L, 0L, PACKAGE = "languageserver")
+    }, .package = "languageserver")
+    tree_provider_edit_line(doc, 2L, 1L, "base::mean")
+    query <- function() document_symbol_reply(1L, f$uri, f$workspace, doc, list())
+    expect_null(query())
+    parsed <- parse_document(f$uri, doc$content, include_xml = FALSE)
+    parsed$version <- doc$version
+    doc$update_parse_data(parsed)
+    expect_true("before" %in% vapply(query()$result, `[[`, "", "name"))
+})
+
 test_that("Outlines and folds remain current while editing a trailing standalone access", {
     content <- c("# Region ----", "outer <- function(x) {", "  inner <- function(y) y",
         "  inner(x)", "}", "# a", "# b", "base::mean", "")

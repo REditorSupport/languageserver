@@ -8,6 +8,18 @@ tree_sitter_new <- function(lines) {
     .Call("ls_tree_new", paste(lines, collapse = "\n"), PACKAGE = "languageserver")
 }
 
+# Interactive providers can wait for the normal parse worker. Check the bytes
+# before joining the lines so large documents do not allocate a second copy.
+tree_sitter_foreground_max_lines <- 65536L
+
+tree_sitter_foreground <- function(lines) {
+    limit <- 1048576L
+    if (length(lines) > tree_sitter_foreground_max_lines) return(NULL)
+    bytes <- sum(nchar(lines, type = "bytes", keepNA = FALSE), length(lines), -1.0)
+    if (bytes > limit) return(NULL)
+    .Call("ls_tree_new_bounded", paste(lines, collapse = "\n"), limit, 25L, PACKAGE = "languageserver")
+}
+
 tree_sitter_gap <- function(tree, row, top_level = FALSE) {
     if (is.null(tree)) return(FALSE)
     owner <- .Call("ls_tree_gap", tree, as.integer(row), PACKAGE = "languageserver")
@@ -27,8 +39,10 @@ document_tree_session <- function(document, row) {
     first <- 0L
     if (document$is_rmarkdown) {
         cell <- literate_r_cell_at(document$regions, row)
-        if (is.null(cell)) return(NULL)
+        if (is.null(cell) || cell$body_end - cell$body_start + 1L > tree_sitter_foreground_max_lines) return(NULL)
         first <- cell$body_start - 1L
+    } else if (document$nline > tree_sitter_foreground_max_lines) {
+        return(NULL)
     }
     cache <- document$tree_cache
     if (!identical(cache$owner, document)) cache <- list(owner = document, trees = list())
@@ -40,11 +54,12 @@ document_tree_session <- function(document, row) {
             lines <- lines[seq.int(cell$body_start, cell$body_end)]
             lines[cell$option_lines - first] <- ""
         }
-        tree <- tree_sitter_new(lines)
-        if (is.null(tree)) return(NULL)
+        tree <- tree_sitter_foreground(lines)
+        if (is.null(tree)) tree <- FALSE
         cache$trees[[key]] <- tree
         document$tree_cache <- cache
     }
+    if (isFALSE(tree)) return(NULL)
     list(tree = tree, row = as.integer(row - first))
 }
 
@@ -129,7 +144,9 @@ read_range_parse_data <- function(uri, workspace, document, standalone = FALSE) 
 document_update_trees <- function(document, previous, edit, delta) {
     cache <- document$tree_cache
     if (!identical(cache$owner, document)) return(NULL)
-    if (is.null(edit)) return(tree_sitter_release(cache$trees))
+    if (is.null(edit) || (!document$is_rmarkdown && document$nline > tree_sitter_foreground_max_lines)) {
+        return(tree_sitter_release(cache$trees))
+    }
     start <- edit$start[[1L]]
     end <- edit$end[[1L]]
     current <- document$regions
@@ -166,7 +183,7 @@ document_update_trees <- function(document, previous, edit, delta) {
         new_first <- if (first > end) first + delta else first
         new_key <- as.character(new_first)
         cell <- new_cells[[new_key]]
-        if (is.null(cell)) next
+        if (is.null(cell) || cell$body_end - cell$body_start + 1L > tree_sitter_foreground_max_lines) next
 
         # Convert the edit to one-based physical lines for option comparisons.
         options <- old$option_lines

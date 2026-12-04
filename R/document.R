@@ -740,7 +740,8 @@ parse_cache_content <- function(content, normalized = normalize_parse_content(co
 }
 
 parse_document <- function(uri, content, is_rmarkdown = FALSE,
-    content_hash = NULL, include_xml = TRUE, attachment_exclusions = NULL, tree_gap = NULL) {
+    content_hash = NULL, include_xml = TRUE, attachment_exclusions = NULL, tree_gap = NULL,
+    recovery_tree = tree_sitter_new) {
     # Provider indexes need R's token table even if the worker's startup
     # profile disabled parse data for ordinary user code.
     if (!isTRUE(getOption("keep.parse.data"))) {
@@ -893,7 +894,7 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
         recovered_imports = if (!is.null(recovery)) member_projected_imports(expr, incomplete_lines, env$syntax_data),
         wrapper_syntax = env$syntax_data,
         reuse_projection = !is.null(recovery) && !is_rmarkdown && !env$has_line_directive &&
-            member_projection_reusable(content, recovery, expr, incomplete_lines, tree_gap))
+            member_projection_reusable(content, recovery, expr, incomplete_lines, tree_gap, recovery_tree))
     env$member_data$hint_comments <- if (is_rmarkdown) literate$hint_comments else recovery$hint_comments
     env$member_data$damaged_type_blocks <- if (is_rmarkdown) literate$damaged_type_blocks else recovery$damaged_type_blocks
     if (is_rmarkdown && length(literate$member_packages)) {
