@@ -245,36 +245,28 @@ package_lexical_source_candidates <- function(workspace, document, root, name, n
     found <- index$definitions_for_query(name, exact = TRUE)
     if (length(found) != 1L || !identical(found[[1L]]$type, "function") || !is.null(found[[1L]]$kind)) return(NULL)
     owner <- found[[1L]]$uri
-    peers <- as.character(unlist(index$package_source_uris(root), use.names = FALSE))
-    if (any(vapply(peers, index$parse_failed, logical(1L)))) return(NULL)
-    overlay <- workspace_s4_open_uris(workspace, uri, workspace_document_uris(workspace, uri))
     keys <- c(name, new)
     for (key in keys) {
         if (length(index$type_hint_uris(key)) || length(index$roxygen_inherit_uris(key))) return(NULL)
     }
-    needed <- logical(length(peers))
-    for (i in seq_along(peers)) {
-        peer <- peers[[i]]
-        summary <- index$summaries$get(peer, NULL)
-        if (!is.null(summary) && (length(summary$source_candidates) || length(summary$sources))) return(NULL)
-        proof <- summary$reference_names
-        # Open buffers cannot be skipped from a disk certificate. Current
-        # already-loaded sources remain visible to the ordinary resolver; queuing
-        # them again would repeatedly hash/compare entire document snapshots.
-        if (peer %in% names(overlay)) {
-            peer <- overlay[[peer]]
-            doc <- workspace$documents$get(peer, NULL)
-            if (is.null(doc$parse_data) || !identical(doc$version, doc$parse_data$version) ||
-                    !identical(doc$content, doc$parsed_content)) return(NULL)
-            next
-        }
-        needed[[i]] <- peer == owner || !isTRUE(summary$catalog_declarations) || !is.list(proof) ||
-            !is.character(proof$names) || (!is.null(new) && !identical(proof$lexical_only, FALSE)) ||
-            any(keys %in% proof$names)
-        if (needed[[i]] && !index$document_pending(peer)) {
-            doc <- workspace$documents$get(peer, NULL)
-            if (!is.null(doc$parse_data) && identical(doc$index_content_hash, summary$content_hash)) needed[[i]] <- FALSE
-        }
+    peers <- index$lexical_candidates(root, keys, owner)
+    if (is.null(peers)) return(NULL)
+    # Every open editor buffer must be current even when its disk certificate
+    # excludes the spelling. The ordinary resolver will still see that buffer.
+    overlay <- workspace_s4_open_uris(workspace, uri, workspace_document_uris(workspace, uri))
+    overlay <- overlay[!duplicated(names(overlay))]
+    for (i in seq_along(overlay)) {
+        canonical <- names(overlay)[[i]]
+        if (!identical(index$files$get(canonical, NULL)$package_root, root)) next
+        doc <- workspace$documents$get(overlay[[i]], NULL)
+        if (is.null(doc$parse_data) || !identical(doc$version, doc$parse_data$version) ||
+                !identical(doc$content, doc$parsed_content)) return(NULL)
     }
-    peers[needed]
+    peers <- setdiff(peers, names(overlay))
+    keep <- vapply(peers, function(peer) {
+        doc <- workspace$documents$get(peer, NULL)
+        is.null(doc$parse_data) || index$document_pending(peer) ||
+            !identical(doc$index_content_hash, index$summaries$get(peer, NULL)$content_hash)
+    }, logical(1L))
+    peers[keep]
 }
