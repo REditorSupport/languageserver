@@ -3,15 +3,22 @@
 state <- Sys.getenv("LANGSVR_BENCH_STATE")
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args)) {
-    server <- ps::ps_handle(as.integer(args[[1L]]))
+    launcher <- ps::ps_handle(as.integer(args[[1L]]))
+    server <- NULL
     memory <- function(handle) {
         tryCatch(unname(ps::ps_memory_info(handle)[["rss"]]) / 1024^2, error = function(e) NA_real_)
     }
-    while (isTRUE(tryCatch(ps::ps_is_running(server), error = function(e) FALSE))) {
-        children <- tryCatch(ps::ps_children(server, recursive = TRUE), error = function(e) list())
-        rss <- c(memory(server), vapply(children, memory, numeric(1)))
-        if (!is.na(rss[[1L]])) {
-            cat(sprintf("%.6f,%.3f,%.3f,%d\n", as.numeric(Sys.time()), rss[[1L]],
+    while (isTRUE(tryCatch(ps::ps_is_running(launcher), error = function(e) FALSE))) {
+        if (is.null(server) && file.exists(file.path(state, "limits.json"))) {
+            # A Windows Rscript launcher may host the R session in a child.
+            server <- tryCatch(ps::ps_handle(jsonlite::read_json(file.path(state, "limits.json"))$server_pid),
+                error = function(e) NULL)
+        }
+        children <- tryCatch(ps::ps_children(launcher, recursive = TRUE), error = function(e) list())
+        rss <- c(memory(launcher), vapply(children, memory, numeric(1)))
+        main <- if (is.null(server)) rss[[1L]] else memory(server)
+        if (!is.na(main)) {
+            cat(sprintf("%.6f,%.3f,%.3f,%d\n", as.numeric(Sys.time()), main,
                     sum(rss, na.rm = TRUE), sum(!is.na(rss))),
                 file = file.path(state, "rss.csv"), append = TRUE)
         }
@@ -39,7 +46,7 @@ if (length(args)) {
                         max(1, round(cores * worker_fractions[[name]])))
                     scheduler$max_running_tasks
                 }, numeric(1))
-                jsonlite::write_json(list(R = R.version.string, host_cores = parallel::detectCores(),
+                jsonlite::write_json(list(R = R.version.string, server_pid = Sys.getpid(), host_cores = parallel::detectCores(),
                         scheduler_cores = cores, worker_ceilings = as.list(caps),
                         vector_heap_mib = mem.maxVSize()),
                     file.path(state, "limits.json"), auto_unbox = TRUE)
