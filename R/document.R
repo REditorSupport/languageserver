@@ -1595,7 +1595,8 @@ resolve_task <- function(self, uri, document, packages, delay = 0, namespace_pac
             # Running work finishes once, then one fresh worker validates all
             # saves received during preparation without repeating that work.
             if (is.null(previous$execution_started_at)) {
-                if (is.function(manager$promote)) manager$promote(uri)
+                if (shared_members && isTRUE(document$member_refresh)) manager$promote(uri, refresh = TRUE)
+                else if (is.function(manager$promote)) manager$promote(uri)
             } else {
                 previous$context$refresh_pending <- TRUE
             }

@@ -124,11 +124,13 @@ package_resolution_request <- function(packages, namespace_packages, prepare, pr
     request
 }
 
-package_resolution_cacheable <- function(result, request) {
+package_resolution_attached <- function(result, request) {
     requested <- list(packages = request$packages, namespace_packages = request$namespace_packages)
-    if (!isTRUE(request$installations$complete) || !is.list(result) ||
-            !identical(result$requested, requested) ||
-            !all(request$packages %in% result$packages)) return(FALSE)
+    is.list(result) && identical(result$requested, requested) && all(request$packages %in% result$packages)
+}
+
+package_resolution_cacheable <- function(result, request) {
+    if (!isTRUE(request$installations$complete) || !package_resolution_attached(result, request)) return(FALSE)
     # Hooks can attach additional packages beyond DESCRIPTION dependencies.
     # Such results remain useful, but need a new isolated worker next time.
     if (!all(result$packages %in% request$installations$packages)) return(FALSE)
@@ -209,12 +211,14 @@ package_task_sharing <- function(self, uri, document, request, callback, error, 
     sharing$error <- error
     sharing$complete <- callback
     sharing$fail <- error
+    sharing$can_replace <- function(result) package_resolution_attached(result, request)
     sharing$cacheable <- function(result) package_resolution_cacheable(result, request)
-    sharing$invalidated <- function() {
+    sharing$invalidated <- function(force = TRUE) {
         if (!current_document()) return(invisible(NULL))
         # An obsolete metadata result cannot satisfy an earlier save/refresh.
         # Retain that request through pending parses; current buffers can retry
         # immediately using their accepted imports and the new installations.
+        refresh <- force || isTRUE(document$member_refresh)
         document$member_refresh <- TRUE
         parsed <- document$parse_data
         if (is.null(parsed) || !identical(parsed$version, document$version) ||
@@ -223,11 +227,15 @@ package_task_sharing <- function(self, uri, document, request, callback, error, 
                 is.null(self$resolve_task_manager)) return(invisible(NULL))
         packages <- if (is.null(requested)) request$packages else requested$packages
         namespace_packages <- if (is.null(requested)) request$namespace_packages else requested$namespace_packages
+        document$member_refresh <- refresh
         self$resolve_task_manager$add_task(uri,
             resolve_task(self, uri, document, packages, namespace_packages = namespace_packages))
         document$member_refresh <- FALSE
         invisible(NULL)
     }
+    # An incompatible peer has already refreshed this group. Retry the exact
+    # input without invalidating any other workers that started after the save.
+    sharing$retry <- function() sharing$invalidated(force = FALSE)
     sharing$settled <- function() s3_queue_ready(self, uri)
     sharing
 }
