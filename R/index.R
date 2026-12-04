@@ -296,6 +296,8 @@ catalog_declaration_file <- function(exprs) {
     }, logical(1L)))
 }
 
+index_class_pattern <- "R6Class|setClass|setRefClass|(new|deprecated)_(class|generic)|\\bmethod[[:space:]]*[(`]|set(Generic|GroupGeneric|Method|ReplaceMethod)|\\\\"
+
 #' Extract top-level definitions and source edges without building semantic XML
 #' @noRd
 index_shallow_summary <- function(path, content, workspace_root, metadata = NULL,
@@ -427,7 +429,7 @@ index_shallow_summary <- function(path, content, workspace_root, metadata = NULL
     size <- if (is.data.frame(metadata) && nrow(metadata)) metadata$size[[1L]] else NA_real_
     mtime <- if (is.data.frame(metadata) && nrow(metadata)) metadata$mtime[[1L]] else as.POSIXct(NA)
     classes <- if (!is.null(parse_data)) parse_data$class_data$declarations else if (
-        length(expressions) && (named_bind || any(grepl("R6Class|setClass|setRefClass|(new|deprecated)_(class|generic)|\\bmethod[[:space:]]*[(`]|set(Generic|GroupGeneric|Method|ReplaceMethod)|\\\\", content)))) {
+        length(expressions) && (named_bind || any(grepl(index_class_pattern, content)))) {
         data <- utils::getParseData(expressions)
         if (any(tabbed) && identical(text, enc2utf8(content))) {
             # R expands tabs in parser columns. Full provider parses use physical character offsets.
