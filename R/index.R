@@ -972,6 +972,12 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             all(vapply(pending, function(uri) isTRUE(private$pending_documents$get(uri, FALSE)), logical(1L)))
         },
 
+        editor_owns = function(uri) {
+            uri <- index_canonical_uri(uri)
+            if (private$awaiting_parses$has(uri)) return(!private$awaiting_parses$get(uri))
+            isFALSE(self$summaries$get(uri, NULL)$cacheable)
+        },
+
         complete = function() {
             !self$discovering && !length(private$pending_package_roots) &&
                 !length(self$pending) && !length(private$worker_requests) &&

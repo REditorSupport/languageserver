@@ -60,6 +60,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     return(invisible(NULL))
                 }
             }
+            if (!is.null(package_open_alias(workspace, uri))) return(invisible(NULL))
             if (is.null(private$workspace_document_queue)) {
                 private$workspace_document_queue <- collections::queue()
                 private$workspace_document_keys <- collections::dict()
@@ -84,6 +85,11 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 # editor buffer. Materialize only that file for local reads.
                 uri <- uri_escape_unicode(request$params$textDocument$uri)
                 if (!index$catalog_complete()) return(FALSE)
+                if (!is.null(package_open_alias(workspace, uri))) {
+                    self$deliver(ResponseErrorMessage$new(request$id, "RequestCancelled",
+                            "File opened under a different document URI while indexing"))
+                    return(NULL)
+                }
                 if (!index$files$has(index_canonical_uri(uri)) || is.null(index$package_root_for_uri(uri)) ||
                         index$parse_failed(uri)) return(TRUE)
                 private$queue_workspace_document(workspace, uri)
@@ -148,6 +154,14 @@ LanguageServer <- R6::R6Class("LanguageServer",
             if (!identical(index$package_documents, "catalog") && !identical(index$package_documents, "loading")) return(FALSE)
             document <- workspace$documents$get(uri, NULL)
             if (!semantic && !is.null(document)) return(FALSE)
+            if (is.null(document) && !is.null(params$textDocument)) {
+                alias <- package_open_alias(workspace, uri)
+                if (!is.null(alias)) {
+                    request$params$textDocument$uri <- alias$uri
+                    self$handle_request(request)
+                    return(TRUE)
+                }
+            }
             ready <- private$package_request_ready(request, workspace, document)
             if (is.null(ready)) return(TRUE)
             if (ready) return(FALSE)
@@ -561,7 +575,10 @@ LanguageServer <- R6::R6Class("LanguageServer",
         #'   if the file could not be loaded.
         load_index_document = function(workspace, uri, reload = FALSE) {
             existing <- workspace$documents$get(uri, NULL)
-            if (!is.null(existing) && (!reload || isTRUE(existing$is_open))) return(invisible(existing))
+            if (isTRUE(existing$is_open)) return(invisible(existing))
+            alias <- package_open_alias(workspace, uri)
+            if (!is.null(alias)) return(invisible(alias))
+            if (!is.null(existing) && !reload) return(invisible(existing))
             path <- path_from_uri(uri)
             if (!file.exists(path) || dir.exists(path)) {
                 if (!is.null(workspace$index)) workspace$index$remove(uri)
@@ -882,7 +899,9 @@ LanguageServer <- R6::R6Class("LanguageServer",
                             workspace$index$should_index(path_from_uri(entry$uri)))) {
                     loaded <- self$load_index_document(workspace, entry$uri, reload = entry$reload)
                     if (is.null(workspace$index) || !workspace$index$parse_failed(entry$uri)) {
-                        if (!workspace$documents$has(entry$uri) && !is.null(workspace$index)) {
+                        if (isTRUE(loaded$is_open) && !identical(entry$uri, loaded$uri)) {
+                            workspace$index$finish_document(entry$uri)
+                        } else if (!workspace$documents$has(entry$uri) && !is.null(workspace$index)) {
                             workspace$index$remove(entry$uri)
                         } else if (is.null(loaded) && !is.null(workspace$index) &&
                                 !isTRUE(workspace$documents$get(entry$uri)$is_open)) {

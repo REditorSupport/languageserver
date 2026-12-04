@@ -1,3 +1,16 @@
+# Disk discovery uses canonical URIs. An unsaved editor buffer can use a
+# different spelling, including while its replacement parse is still queued.
+# Limit alias lookup to paths with an editor-owned summary or pending parse.
+#' @inheritParams server-objects
+#' @noRd
+package_open_alias <- function(workspace, uri) {
+    index <- workspace$index
+    if (!is.function(index$editor_owns) || !index$editor_owns(uri)) return(NULL)
+    open <- workspace_s4_open_uris(workspace, uri, workspace$documents$keys())
+    alias <- open[index_canonical_uri(uri)]
+    if (length(alias) && !is.na(alias) && alias != uri) workspace$documents$get(unname(alias))
+}
+
 # Closed plain-declaration files already have complete workspace symbol records.
 # Opaque calls, control flow and class declarations need the full R index.
 #' @inheritParams server-objects
