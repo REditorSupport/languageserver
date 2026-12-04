@@ -45,6 +45,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"ls_tree_cursor", (DL_FUNC) &ls_tree_cursor, 2},
     {"ls_tree_selection", (DL_FUNC) &ls_tree_selection, 2},
     {"ls_tree_gap", (DL_FUNC) &ls_tree_gap, 2},
+    {"ls_tree_plain_token", (DL_FUNC) &ls_tree_plain_token, 2},
     {"ls_tree_read_name", (DL_FUNC) &ls_tree_read_name, 2},
     {"find_unbalanced_bracket", (DL_FUNC) &find_unbalanced_bracket, 4},
     {"new_bracket_scan_cache_c", (DL_FUNC) &new_bracket_scan_cache_c, 0},
