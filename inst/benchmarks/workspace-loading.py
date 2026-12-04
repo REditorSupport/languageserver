@@ -13,26 +13,43 @@ import time
 parser = argparse.ArgumentParser()
 parser.add_argument('library')
 parser.add_argument('--root', type=Path)
-parser.add_argument('--files', type=int, default=3000)
-parser.add_argument('--lines', type=int, default=1000)
+parser.add_argument('--files', type=int)
+parser.add_argument('--lines', type=int)
 parser.add_argument('--symbols', type=int, default=50)
 parser.add_argument('--requests', type=int, default=100)
 parser.add_argument('--cached', action='store_true')
 parser.add_argument('--package', action='store_true')
 parser.add_argument('--keep-fixture', action='store_true')
+parser.add_argument('--metadata-resources', action='store_true',
+                    help='Measure source indexing, metadata workers, peak memory and probe latency')
+parser.add_argument('--cache-dir', type=Path, help='Dedicated cache for this revision in metadata resource runs')
+parser.add_argument('--cores', type=int, default=4, help='Model this many logical CPUs in the worker pools')
+parser.add_argument('--heap-mib', type=int, default=768, help='R vector heap limit per process in MiB')
 args = parser.parse_args()
+if args.files is None:
+    args.files = 48 if args.metadata_resources else 3000
+if args.lines is None:
+    args.lines = 25 if args.metadata_resources else 1000
 if min(args.files, args.lines, args.symbols, args.requests) < 1:
     parser.error('files, lines, symbols and requests must be positive')
+if args.metadata_resources:
+    if not args.root or not args.cache_dir or args.cached or min(args.cores, args.heap_mib) < 1:
+        parser.error('--metadata-resources needs --root and --cache-dir, positive limits, and natural cache warmup')
+    import workspace_resources as resources
+
 root = args.root.resolve() if args.root else Path(tempfile.mkdtemp(prefix='workspace-loading-'))
 root.mkdir(parents=True, exist_ok=True)
-source_dir = root / 'R' if args.package else root
+source_dir = root / 'R' if args.package or args.metadata_resources else root
 source_dir.mkdir(exist_ok=True)
-if args.package:
-    (root / 'DESCRIPTION').write_text('Package: loadingfixture\nVersion: 0.0.1\n')
-content = '\n'.join(f'value_{i % args.symbols:04d} <- sum(c(1, 2, 3))'
-                    for i in range(args.lines)) + '\n'
-for i in range(args.files):
-    (source_dir / f'file-{i:05d}.R').write_text(content, encoding='utf-8')
+if args.metadata_resources:
+    resources.prepare_fixture(root, args.files, args.lines)
+else:
+    if args.package:
+        (root / 'DESCRIPTION').write_text('Package: loadingfixture\nVersion: 0.0.1\n')
+    content = '\n'.join(f'value_{i % args.symbols:04d} <- sum(c(1, 2, 3))'
+                        for i in range(args.lines)) + '\n'
+    for i in range(args.files):
+        (source_dir / f'file-{i:05d}.R').write_text(content, encoding='utf-8')
 env = os.environ.copy()
 env['R_LIBS'] = os.pathsep.join(filter(None, (
     str(Path(args.library).resolve()), env.get('R_LIBS', ''))))
@@ -67,12 +84,19 @@ program = ('options(languageserver.diagnostics=FALSE, '
            f'languageserver.index_persistent_cache={"TRUE" if args.cached else "FALSE"}); '
            'library(languageserver); Rprof("startup.Rprof", interval=0.001); '
            'languageserver::run(); Rprof(NULL)')
+if args.metadata_resources:
+    # Keep worker logs and samples outside the workspace being indexed.
+    state = tempfile.TemporaryDirectory(prefix='metadata-resources-')
+    env.update(resources.server_env(args, Path(state.name)))
+    program = 'source(Sys.getenv("LANGSVR_BENCH_OBSERVER"))'
 condition = threading.Condition()
 responses = {}
 reader_errors = []
 reader_finished = False
 next_id = 0
-stderr = (root / 'stderr.log').open('wb')
+stderr_path = (Path(state.name) if args.metadata_resources else root) / 'stderr.log'
+stderr = stderr_path.open('wb')
+started = time.time()
 process = subprocess.Popen(['Rscript', '--vanilla', '-e', program], env=env, cwd=root,
     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr)
 
@@ -124,31 +148,36 @@ def receive(request_id):
         if reader_errors:
             raise reader_errors[0]
         if request_id not in responses:
-            raise RuntimeError('Server output closed: ' + (root / 'stderr.log').read_text())
+            raise RuntimeError('Server output closed: ' + stderr_path.read_text(errors='replace'))
         response = responses.pop(request_id)
     if 'error' in response:
         raise RuntimeError(response)
     return response.get('result')
 
 
+sampler = resources.start_sampler(process, env, stderr) if args.metadata_resources else None
 reader = threading.Thread(target=read_responses, daemon=True)
 reader.start()
 try:
     receive(send('initialize', dict(rootUri=root.as_uri(), capabilities={})))
     send('initialized', notification=True)
-    timings = []
-    for i in range(args.requests):
-        started = time.monotonic()
-        result = receive(send('completionItem/resolve', dict(label='startup-probe')))
-        if result.get('label') != 'startup-probe':
-            raise RuntimeError(f'Unexpected probe result: {result}')
-        elapsed = (time.monotonic() - started) * 1000
-        timings.append(elapsed)
-        print(json.dumps(dict(request=i + 1, elapsed_ms=round(elapsed, 3))), flush=True)
-        time.sleep(0.1)
-    print(json.dumps(dict(root=str(root), files=args.files, lines=args.files * args.lines,
-        cached=args.cached, package=args.package, first_ms=round(timings[0], 3),
-        median_ms=round(statistics.median(timings), 3), max_ms=round(max(timings), 3))), flush=True)
+    if args.metadata_resources:
+        result = resources.measure(send, receive, args, root, Path(state.name), started)
+        print(json.dumps(result), flush=True)
+    else:
+        timings = []
+        for i in range(args.requests):
+            started = time.monotonic()
+            result = receive(send('completionItem/resolve', dict(label='startup-probe')))
+            if result.get('label') != 'startup-probe':
+                raise RuntimeError(f'Unexpected probe result: {result}')
+            elapsed = (time.monotonic() - started) * 1000
+            timings.append(elapsed)
+            print(json.dumps(dict(request=i + 1, elapsed_ms=round(elapsed, 3))), flush=True)
+            time.sleep(0.1)
+        print(json.dumps(dict(root=str(root), files=args.files, lines=args.files * args.lines,
+            cached=args.cached, package=args.package, first_ms=round(timings[0], 3),
+            median_ms=round(statistics.median(timings), 3), max_ms=round(max(timings), 3))), flush=True)
     receive(send('shutdown'))
     send('exit', notification=True)
     process.wait(timeout=10)
@@ -159,6 +188,14 @@ finally:
         process.kill()
         process.wait()
     reader.join(timeout=10)
+    if sampler is not None:
+        try:
+            sampler.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            sampler.kill()
+            sampler.wait()
     stderr.close()
+    if args.metadata_resources:
+        state.cleanup()
     if args.root is None and not args.keep_fixture:
         shutil.rmtree(root)

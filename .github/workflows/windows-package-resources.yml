@@ -1,0 +1,51 @@
+name: Windows package metadata resource measurement
+on:
+  push:
+    branches: [codex/measure-923-windows-resources]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: candidate
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: da147bc825565e79cf80e6b7cbbceee70f6f21eb
+          path: parent
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: release
+      - name: Install package dependencies
+        shell: Rscript {0}
+        run: |
+          imports <- strsplit(read.dcf("candidate/DESCRIPTION", fields="Imports")[1], ",")[[1]]
+          imports <- trimws(sub("[[:space:]]*\\(.*$", "", trimws(imports)))
+          install.packages(setdiff(imports, rownames(installed.packages())), repos = "https://cloud.r-project.org")
+      - name: Install both revisions
+        shell: pwsh
+        run: |
+          foreach ($rev in @("parent","candidate")) {
+            $lib = Join-Path $env:RUNNER_TEMP "$rev-lib"
+            New-Item -ItemType Directory -Path $lib
+            R.exe CMD INSTALL --no-multiarch "--library=$lib" $rev
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Measure cold and warm startup
+        shell: pwsh
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP "fixture"
+          foreach ($rev in @("parent","candidate","candidate","parent")) {
+            $lib = Join-Path $env:RUNNER_TEMP "$rev-lib"
+            $cache = Join-Path $env:RUNNER_TEMP "$rev-cache"
+            Write-Host "Measuring $rev with cache $cache"
+            python candidate/inst/benchmarks/workspace-loading.py $lib --metadata-resources --root $fixture --cache-dir $cache --files 48 --lines 25 --cores 4 --heap-mib 768
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
