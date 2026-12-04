@@ -169,6 +169,9 @@ run_embedded <- function(package_context = NULL) {
             "textDocument/documentSymbol" = function() document_symbol_reply(id, uri, ws, doc,
                 capabilities$textDocument$documentSymbol),
             "textDocument/foldingRange" = function() document_folding_range_reply(id, uri, ws, doc),
+            "textDocument/selectionRange" = function() selection_range_reply(id, uri, ws, doc,
+                lapply(params$positions, doc$from_lsp_position)),
+            "textDocument/semanticTokens/range" = function() semantic_tokens_range_reply(id, uri, ws, doc, params$range),
             "textDocument/semanticTokens/full" = function() semantic_tokens_full_reply(id, uri, ws, doc),
             "textDocument/formatting" = if (formatting) {
                 function() Response$new(id, styler_document_edits(uri, doc, params$options))
@@ -176,6 +179,22 @@ run_embedded <- function(package_context = NULL) {
         )
         if (is.null(operation)) return(ResponseErrorMessage$new(id, "MethodNotFound", method))
         if (is.null(doc)) return(Response$new(id))
+        # Document structure belongs to the requested buffer. Interpolation
+        # highlighting can also depend on imports and bindings in open peers.
+        structural <- method %in% c("textDocument/documentSymbol", "textDocument/foldingRange",
+            "textDocument/selectionRange")
+        tokens <- method %in% c("textDocument/semanticTokens/full", "textDocument/semanticTokens/range")
+        if ((structural || tokens) && (is.null(params$position) || is.null(ws$package_context))) {
+            if (structural || is.null(semantic_interpolation_config(doc$parse_data))) {
+                result <- operation()
+                if (!is.null(result)) return(result)
+            }
+            embedded_parse_open(ws, list(doc))
+            if (structural || is.null(semantic_interpolation_config(doc$parse_data))) {
+                result <- operation()
+                return(if (is.null(result)) Response$new(id) else result)
+            }
+        }
         embedded_parse_open(ws)
         point <- if (!is.null(params$position)) doc$from_lsp_position(params$position)
         if (!is.null(ws$package_context) && !is.null(point)) {
@@ -217,14 +236,14 @@ run_embedded <- function(package_context = NULL) {
             features <- ServerCapabilities[c("positionEncoding", "textDocumentSync",
                 "completionProvider", "hoverProvider", "signatureHelpProvider",
                 "definitionProvider", "referencesProvider", "renameProvider",
-                "documentSymbolProvider", "documentHighlightProvider", "foldingRangeProvider",
+                "documentSymbolProvider", "documentHighlightProvider", "foldingRangeProvider", "selectionRangeProvider",
                 "semanticTokensProvider")]
             if (isTRUE(capabilities$textDocument$rename$prepareSupport)) features$renameProvider <- RenameOptions
             if (isTRUE(capabilities$workspace$workspaceFolders)) {
                 features$workspace <- list(workspaceFolders = ServerCapabilities$workspace$workspaceFolders)
             }
             features$semanticTokensProvider$full <- TRUE
-            features$semanticTokensProvider$range <- FALSE
+            features$semanticTokensProvider$range <- TRUE
             features$diagnosticProvider <- list(interFileDependencies = FALSE, workspaceDiagnostics = FALSE)
             features$documentFormattingProvider <- formatting
             if (is.list(capabilities$workspace$textDocumentContent)) {
@@ -461,9 +480,9 @@ embedded_text_sync <- function(workspace, method, uri, params) {
 # buffer in the same workspace, including one which has never had a request.
 #' @inheritParams server-objects
 #' @noRd
-embedded_parse_open <- function(workspace) {
+embedded_parse_open <- function(workspace, documents = workspace$documents$values()) {
     changed <- FALSE
-    for (doc in workspace$documents$values()) {
+    for (doc in documents) {
         if (identical(doc$version, doc$parse_data$version) &&
                 identical(doc$content, doc$parsed_content)) next
         parsed <- parse_document(doc$uri, doc$content, doc$is_rmarkdown, include_xml = FALSE,
