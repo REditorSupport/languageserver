@@ -3,7 +3,7 @@ title: "Use roxygen types in the editor"
 description: "Complete members, inspect method signatures, and follow class references using types in source documentation."
 ---
 
-**Development.** These examples require a [development build](development.html) after CRAN 0.3.22. Put the examples in an R script in your workspace. The server reads the source comments directly, so you can try the editor actions before generating help or running the script.
+Open an R script in your workspace and enter these examples. The server reads the source comments directly, so you can try the editor actions before generating help or running the script.
 
 ## Complete arguments and return values
 
@@ -89,4 +89,4 @@ options(languageserver.roxygen_advisory_type_hints = TRUE)
 
 Try changing the `item_title()` parameter description to `` @param item An object of class [`Book`]. ``. With this option enabled, completion after `item$` offers `pages`. Each linked class in a union must resolve in scope. A description of a container, such as `` A list of [`Book`] objects. ``, leaves the element type unspecified. These advisory forms supply member suggestions. S3 dispatch and edits to class names in annotations require explicit markers.
 
-Set `r.lsp.roxygen_type_hints` to `false` to turn off inference from both explicit and advisory documentation. Member inference from source code and ordinary S3 dispatch have their own settings. [Server settings](../reference/languageserver-settings.html#development-settings)
+Set `r.lsp.roxygen_type_hints` to `false` to turn off inference from both explicit and advisory documentation. Member inference from source code and ordinary S3 dispatch have their own settings. [Server settings](../reference/languageserver-settings.html)

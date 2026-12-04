@@ -4,13 +4,16 @@
 \alias{languageserver-capabilities}
 \title{Editor features and language server providers}
 \description{
-Choose an editor action below to see an R example. The actions below apply to the
-workspace server started by \code{\link[=run]{run()}}. Actions are available in \strong{CRAN 0.3.22}
-unless marked \strong{Development}. The development build adds navigation providers and
-an \link[=run_embedded]{embedded server} for open documents. \href{https://reditorsupport.github.io/languageserver/articles/development.html}{Development examples} and
-\href{https://reditorsupport.github.io/languageserver/news/index.html}{Release history}
+Choose an editor action below to see an R example. The workspace server started by
+\code{\link[=run]{run()}} uses the capabilities negotiated with your editor. For open documents in an
+embedded host, see the features of \code{\link[=run_embedded]{run_embedded()}} below. To check a different
+package version, \href{https://reditorsupport.github.io/languageserver/articles/development.html#compare-feature-availability}{compare feature availability}.
 }
 \section{Which editor features can I use?}{
+For features built on these providers, see the guides to \href{https://reditorsupport.github.io/languageserver/articles/data-analysis.html}{data frames and Polars},
+\href{https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html}{classes and methods},
+\href{https://reditorsupport.github.io/languageserver/articles/roxygen-type-hints.html}{roxygen type hints},
+and \href{https://reditorsupport.github.io/languageserver/articles/literate.html}{R Markdown and Quarto}.
 \subsection{Write and read R}{
 \itemize{
 \item \href{https://reditorsupport.github.io/languageserver/articles/writing-r.html}{Complete a name, argument, value, or member} and
@@ -35,6 +38,8 @@ across a file, after edits, or in a range. \code{textDocument/semanticTokens/ful
 }
 
 \subsection{Explore a file or project}{
+
+\if{html}{\out{<a id="development-providers"></a>}}
 \itemize{
 \item \href{https://reditorsupport.github.io/languageserver/articles/reading-code.html#navigate-the-outline}{Open the outline and jump to a section or declaration}.
 \code{textDocument/documentSymbol}.
@@ -42,6 +47,10 @@ across a file, after edits, or in a range. \code{textDocument/semanticTokens/ful
 \code{workspace/symbol}.
 \item \href{https://reditorsupport.github.io/languageserver/articles/navigation.html#follow-a-function-into-another-file}{Go to a source definition}.
 \code{textDocument/definition}.
+\item \href{https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html#open-the-type-or-implementation}{Go to the source class of an object}.
+\code{textDocument/typeDefinition}.
+\item \href{https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html#open-the-type-or-implementation}{Go to the selected implementation of a generic}.
+\code{textDocument/implementation}.
 \item \href{https://reditorsupport.github.io/languageserver/articles/navigation.html#generated-package-definitions}{Inspect a generated definition for an installed package function}.
 \code{workspace/textDocumentContent}. The server can request
 \code{workspace/textDocumentContent/refresh} when the content changes.
@@ -87,26 +96,10 @@ The server sends \code{textDocument/publishDiagnostics} to the editor.
 \code{textDocument/onTypeFormatting}.
 }
 }
-
-\subsection{Development providers}{
-\itemize{
-\item \href{https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html#open-the-type-or-implementation}{Go to the source class of an object}.
-\code{textDocument/typeDefinition}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html#open-the-type-or-implementation}{Go to the selected implementation of a generic}.
-\code{textDocument/implementation}.
-}
-
-For features built on these providers, see the guides to \href{https://reditorsupport.github.io/languageserver/articles/data-analysis.html}{data frames and Polars},
-\href{https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html}{classes and methods},
-\href{https://reditorsupport.github.io/languageserver/articles/roxygen-type-hints.html}{roxygen type hints (development)},
-and \href{https://reditorsupport.github.io/languageserver/articles/literate.html}{R Markdown and Quarto}. The
-\href{https://reditorsupport.github.io/languageserver/articles/development.html}{development guide}
-describes additions to the released providers.
-}
 }
 
 \section{Which features can an embedded host use?}{
-\strong{Development.} A host such as a dedicated webR worker starts \code{\link[=run_embedded]{run_embedded()}}
+A host such as a dedicated webR worker starts \code{\link[=run_embedded]{run_embedded()}}
 and exchanges JSON-RPC strings with its editor. The host reads the response to
 \code{initialize} to discover which capabilities this server advertises.
 \itemize{
@@ -165,7 +158,7 @@ available modes when it starts. For that client, set the formatting backend in t
 server's R profile and restart it. \href{https://reditorsupport.github.io/languageserver/articles/diagnostics-formatting.html}{Available formatting modes}
 \item \strong{Refactoring help.} Editors supporting both code-action documentation and opening a
 URL can show a documentation link in the refactoring menu. \href{https://reditorsupport.github.io/languageserver/articles/navigation.html}{Navigation and refactoring}
-\item \strong{Glue highlighting (development).} An editor that supports
+\item \strong{Glue highlighting.} An editor that supports
 \code{workspace/semanticTokens/refresh} can recolor already-open documents when you change
 glue highlighting settings. \href{https://reditorsupport.github.io/languageserver/articles/development.html#edit-r-inside-a-glue-string}{Glue templates}
 }
@@ -181,8 +174,7 @@ provider, add this to \code{.Rprofile} and restart the server.
 ))
 }\if{html}{\out{</div>}}
 
-See the capability definitions for the CRAN release and the development branch. \href{https://github.com/REditorSupport/languageserver/blob/v0.3.22/R/capabilities.R}{CRAN 0.3.22 capabilities}
-and \href{https://github.com/REditorSupport/languageserver/blob/master/R/capabilities.R}{Development capabilities}
+The server's response to \code{initialize} shows the capabilities enabled for that client.
 }
 
 \seealso{

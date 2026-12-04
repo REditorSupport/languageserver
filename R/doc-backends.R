@@ -101,9 +101,9 @@
 #'
 #' Use R options for descriptors containing functions. Workspace JSON configuration can
 #' select the built-in backends by name. [Adapter
-#' implementation](https://github.com/REditorSupport/languageserver/blob/v0.3.22/R/backends.R)
+#' implementation](https://github.com/REditorSupport/languageserver/blob/master/R/backends.R)
 #' and [Adapter examples in the test
-#' suite](https://github.com/REditorSupport/languageserver/blob/v0.3.22/tests/testthat/test-backends.R)
+#' suite](https://github.com/REditorSupport/languageserver/blob/master/tests/testthat/test-backends.R)
 #'
 #' @seealso [languageserver-settings], [run()]
 #' @name languageserver-backends

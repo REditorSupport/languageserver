@@ -32,6 +32,7 @@ center(</code></pre>
 | Diagnose and format | [Read a lint finding](articles/diagnostics-formatting.html) and format a selection with your project's style. |
 | Work in R Markdown and Quarto | [Complete a name inside an executable R chunk](articles/literate.html) in a document that mixes code and prose. |
 | Configure the server | [Look up a setting](reference/languageserver-settings.html) or [supply a custom formatting style or backend](reference/languageserver-backends.html). |
-| Try development features | [Use a roxygen type hint to complete a member](articles/roxygen-type-hints.html) or [connect a notebook editor to an embedded R server](articles/embedded.html). |
+| Document R types | [Use roxygen type hints](articles/roxygen-type-hints.html) to complete members and inspect method signatures. |
+| Integrate an editor | [Connect a notebook editor to an embedded R server](articles/embedded.html). |
 
-For the launch options in your installed version, open `?languageserver::run` in R. CRAN 0.3.22 predates these guides, so use the links above for its walkthrough and settings. Package builds that include the guides also provide `vignette("quick-start", package = "languageserver")` and `help("languageserver-settings", package = "languageserver")` offline.
+To check which features are available in an older installation, use the [release compatibility guide](articles/development.html#compare-feature-availability). For help matching a package that ships these guides, open `vignette("quick-start", package = "languageserver")` or `help("languageserver-settings", package = "languageserver")` in R.

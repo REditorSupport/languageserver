@@ -98,8 +98,8 @@ UTF-16 \code{character} offsets, and include \code{newText} for each formatting 
 handles publication and replies.
 
 Use R options for descriptors containing functions. Workspace JSON configuration can
-select the built-in backends by name. \href{https://github.com/REditorSupport/languageserver/blob/v0.3.22/R/backends.R}{Adapter implementation}
-and \href{https://github.com/REditorSupport/languageserver/blob/v0.3.22/tests/testthat/test-backends.R}{Adapter examples in the test suite}
+select the built-in backends by name. \href{https://github.com/REditorSupport/languageserver/blob/master/R/backends.R}{Adapter implementation}
+and \href{https://github.com/REditorSupport/languageserver/blob/master/tests/testthat/test-backends.R}{Adapter examples in the test suite}
 }
 
 \seealso{

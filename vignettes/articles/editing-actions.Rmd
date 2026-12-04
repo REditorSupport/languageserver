@@ -40,7 +40,7 @@ total <- function(values) {
 
 The new nested function takes `values`. Its result is assigned to `scaled` at the call site, so the subsequent `sum(scaled)` still works. The server can return one local binding used after the selection. When the editor supports snippet workspace edits, type `adjust_values` over the suggested `extracted_function` name to change the declaration and call together. Otherwise use **Rename Symbol** after extraction. The same linked-name behavior is available when extracting a variable.
 
-**Development.** Extract and Inline use the syntax already indexed for the current R code. A selection can include an ordinary `=` assignment. For example, inside `function(x) { ... }`, select the complete block `{ value = x + 1; print(value) }` and choose **Extract selection to function**. The new function takes `x` and keeps the assignment in its body.
+Extract and Inline use the syntax already indexed for the current R code. A selection can include an ordinary `=` assignment. For example, inside `function(x) { ... }`, select the complete block `{ value = x + 1; print(value) }` and choose **Extract selection to function**. The new function takes `x` and keeps the assignment in its body.
 
 ## Inline a local variable
 
@@ -53,8 +53,8 @@ double_total <- function() {
 
 Place the cursor on the last `total` and choose **Inline local variable `total`**. The edit removes the assignment and replaces the last line with `(1 + 2) * 2`. Parentheses keep the original order of operations. A binding with multiple reads or multiple assignments is ineligible.
 
-**Development builds** also check intervening operations and the context in which a saved value would be evaluated. For example, if `saved <- x` is followed by `x <- 0`, inlining `saved` at a later use could change the result. The development server declines that edit. Extract and Inline can also recognize statements grouped in standalone braces and eligible selections in intact scopes elsewhere in a partially typed file. [Development build installation](development.html)
+Before offering an inline edit, the server checks intervening operations and the context in which a saved value would be evaluated. For example, if `saved <- x` is followed by `x <- 0`, inlining `saved` at a later use could change the result. The server declines that edit. Extract and Inline can also recognize statements grouped in standalone braces and eligible selections in intact scopes elsewhere in a partially typed file.
 
 ## Open refactoring help
 
-In clients that support documentation links in code actions and opening external documents, choose **Learn about R refactorings** from the Extract or Inline menu. The editor runs the server-provided command and opens the refactoring documentation. [More examples from the released package](https://github.com/REditorSupport/languageserver/blob/v0.3.22/inst/examples/lsp-3-18.R)
+In clients that support documentation links in code actions and opening external documents, choose **Learn about R refactorings** from the Extract or Inline menu. The editor runs the server-provided command and opens the refactoring documentation. [Refactoring examples](https://github.com/REditorSupport/languageserver/blob/v0.3.22/inst/examples/lsp-3-18.R)

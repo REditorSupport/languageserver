@@ -18,7 +18,7 @@ Install the CRAN release in the R library your editor uses.
 install.packages("languageserver")
 ```
 
-For the default diagnostics and formatting tools, also install `lintr` and `styler`. Linux users building from source may need system libraries. Development builds are available on r-universe. [Linux build prerequisites](https://reditorsupport.github.io/languageserver/articles/editors.html#linux-source-installation) · [Development installation](https://reditorsupport.github.io/languageserver/articles/development.html)
+For the default diagnostics and formatting tools, also install `lintr` and `styler`. Linux users building from source may need system libraries. The guides describe the source version they accompany. If you installed an earlier release, compare its features or try a development build from r-universe. [Release compatibility](https://reditorsupport.github.io/languageserver/articles/development.html#compare-feature-availability) · [Linux build prerequisites](https://reditorsupport.github.io/languageserver/articles/editors.html#linux-source-installation) · [Development installation](https://reditorsupport.github.io/languageserver/articles/development.html#install-a-development-build)
 
 ## Language Clients
 
@@ -26,20 +26,20 @@ Open an R file in VS Code, Neovim, Emacs, or another LSP client. The setup guide
 
 ### Embedded hosts and webR
 
-Development builds also export `run_embedded()`. A notebook or browser editor can run it in a dedicated R worker and exchange JSON-RPC messages directly. Navigation uses open buffers in the same workspace folder. Hosts can supply their session's package search order. [Embed the server](https://reditorsupport.github.io/languageserver/articles/embedded.html) · [R API](https://reditorsupport.github.io/languageserver/reference/run_embedded.html)
+A notebook or browser editor can use `run_embedded()` in a dedicated R worker and exchange JSON-RPC messages directly. Navigation uses open buffers in the same workspace folder. Hosts can supply their session's package search order. [Embed the server](https://reditorsupport.github.io/languageserver/articles/embedded.html) · [R API](https://reditorsupport.github.io/languageserver/reference/run_embedded.html)
 
 ## Services Implemented
 
 - Complete package functions and members, read hover help, and see argument suggestions. [Write and understand R](https://reditorsupport.github.io/languageserver/articles/writing-r.html)
 - Follow a call into another file, find references, and rename a parameter. [Navigate and refactor a project](https://reditorsupport.github.io/languageserver/articles/navigation.html)
 - Edit and format executable R chunks in a mixed-language document. [R Markdown and Quarto](https://reditorsupport.github.io/languageserver/articles/literate.html)
-- Browse every editor provider, its availability in CRAN or development builds, and an example of using it. [Feature index](https://reditorsupport.github.io/languageserver/reference/languageserver-capabilities.html) · [Release history](https://reditorsupport.github.io/languageserver/news/index.html)
+- Browse the editor providers, the commands that use them, and worked examples. [Feature index](https://reditorsupport.github.io/languageserver/reference/languageserver-capabilities.html) · [Release history](https://reditorsupport.github.io/languageserver/news/index.html)
 
-Development builds use incremental tree-sitter parsing for responsive completion, selections, outlines, and folding while you type. The server uses its usual analysis when a syntax tree cannot answer reliably. [Read code while you type](https://reditorsupport.github.io/languageserver/articles/reading-code.html#read-code-while-you-type)
+The server uses incremental tree-sitter parsing for responsive completion, selections, outlines, and folding while you type. The server uses its usual analysis when a syntax tree cannot answer reliably. [Read code while you type](https://reditorsupport.github.io/languageserver/articles/reading-code.html#read-code-while-you-type)
 
 ### Documenting argument, return, and member types
 
-Development builds can use explicit roxygen type annotations for member completion, signature help, navigation, and S3 dispatch. A parameter or return value can name a source class, and `@inheritParams` can share parameter descriptions across functions. [Try roxygen type hints](https://reditorsupport.github.io/languageserver/articles/roxygen-type-hints.html)
+The server can use explicit roxygen type annotations for member completion, signature help, navigation, and S3 dispatch. A parameter or return value can name a source class, and `@inheritParams` can share parameter descriptions across functions. [Try roxygen type hints](https://reditorsupport.github.io/languageserver/articles/roxygen-type-hints.html)
 
 ### S3 method information
 
@@ -51,11 +51,11 @@ Select an expression to extract a variable, select statements to extract a funct
 
 ### Go to Definition for S4 methods
 
-Development builds can open a source generic and its registered methods. [Explore S4 declarations](https://reditorsupport.github.io/languageserver/articles/development.html#go-to-definition-for-s4-methods)
+Use Go to Definition on an S4 generic to open its source declaration and registered methods. [Explore S4 declarations](https://reditorsupport.github.io/languageserver/articles/development.html#go-to-definition-for-s4-methods)
 
 ### Go to Definition for project helpers
 
-Development builds can find helpers loaded by a test runner from a project-specific file mapping. [Configure project helpers](https://reditorsupport.github.io/languageserver/articles/development.html#find-a-helper-loaded-by-your-test-runner)
+Map a test file to its project helpers so Go to Definition can find them while they are closed. [Configure project helpers](https://reditorsupport.github.io/languageserver/articles/development.html#find-a-helper-loaded-by-your-test-runner)
 
 ### Generated package definitions
 
@@ -63,7 +63,7 @@ Inspect the generated body of an installed function when its original source fil
 
 ## Settings
 
-Configure the server through the editor or the R profile that its R process reads. For CRAN 0.3.22, consult the online settings reference. Builds that include these guides also provide the reference through `help("languageserver-settings", package = "languageserver")` and the walkthrough through `vignette("quick-start", package = "languageserver")` in R. [Server settings](https://reditorsupport.github.io/languageserver/reference/languageserver-settings.html) · [Server launch options](https://reditorsupport.github.io/languageserver/reference/run.html)
+Configure the server through the editor or the R profile that its R process reads. Packages that include these guides provide the settings reference through `help("languageserver-settings", package = "languageserver")` and the walkthrough through `vignette("quick-start", package = "languageserver")` in R. [Server settings](https://reditorsupport.github.io/languageserver/reference/languageserver-settings.html) · [Server launch options](https://reditorsupport.github.io/languageserver/reference/run.html)
 
 ## FAQ
 

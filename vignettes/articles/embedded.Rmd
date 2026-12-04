@@ -3,11 +3,11 @@ title: "Embedded hosts and webR"
 description: "Use a message-based R language server for open files and notebook cells in a dedicated webR worker or another embedded host."
 ---
 
-**Development.** An editor with its own R runtime can use `languageserver::run_embedded()` to analyze open files and notebook cells. In webR, the host keeps a dedicated analysis worker so editor requests can be served separately from the user's code. For an editor that launches a local R process, use the workspace server described in the [editor setup guide](editors.html).
+An editor with its own R runtime can use `languageserver::run_embedded()` to analyze open files and notebook cells. In webR, the host keeps a dedicated analysis worker so editor requests can be served separately from the user's code. For an editor that launches a local R process, use the workspace server described in the [editor setup guide](editors.html).
 
 ## Follow a definition from an unsaved buffer
 
-Try this exchange in an R session with the [development build](development.html). It demonstrates what an editor host sends its analysis worker. The document has an `untitled:` URI and the only copy of its source is the text in the message.
+Try this exchange in an R session with `languageserver` installed. It demonstrates what an editor host sends its analysis worker. The document has an `untitled:` URI and the only copy of its source is the text in the message.
 
 ```r
 dispatch <- languageserver::run_embedded()

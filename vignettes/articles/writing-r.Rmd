@@ -77,9 +77,11 @@ Put the cursor after the comma in each call and request **Signature Help**. With
 
 Add `describe <- function(input) present(input)` and request Signature Help inside `present(input)`. Here the caller supplies the class of `input`, so the editor shows the generic’s `present(x, ...)` signature. The package includes a longer example covering aliases, pipes, and installed generics. [S3 dispatch example](https://github.com/REditorSupport/languageserver/blob/v0.3.22/inst/examples/s3-dispatch.R)
 
-## Completion in development builds
+<a id="completion-in-development-builds"></a>
 
-With **MASS** installed, open this script and request completion immediately after `Cars93$`. Look for the dataset's `MPG.city` and `MPG.highway` columns. The development server follows the package attachment inside `suppressPackageStartupMessages()` before the script runs.
+## Complete names from package and source context
+
+With **MASS** installed, open this script and request completion immediately after `Cars93$`. Look for the dataset's `MPG.city` and `MPG.highway` columns. The server follows the package attachment inside `suppressPackageStartupMessages()` before the script runs.
 
 ```r
 suppressPackageStartupMessages(library(MASS))
@@ -91,5 +93,5 @@ The server also recognizes `library()` and `require()` in the evaluated expressi
 - **Source paths.** Save `helpers.R` beside your current script. Type `source("hel` and request completion inside the quotes. Choose `helpers.R` to insert the file name. The server also offers directories for nested paths and recognizes the file argument of `sys.source()`.
 - **Documented types.** A leading type marker on a source parameter or return value can supply the fields of a class or the signature of an S3 method while you edit. [Use roxygen types in the editor](roxygen-type-hints.html)
 - **Incomplete code.** While you finish a call, the server can keep using complete expressions elsewhere in the buffer. In an R Markdown or Quarto document it recovers each R cell independently.
-- **Methods added after construction.** After `tools <- list()` and `tools$score <- function(values) sum(values)`, try `tools$sc` and inspect the signature inside `tools$score(`. The development server follows the new declaration, including a member written with a literal `[[` name. It also recognizes more extracted or quoted method calls and S7 1.0 declarations.
-- **Glue strings.** Inside the braces of a supported glue template, request completion, Hover, or Signature Help on the embedded R expression. [Development build and glue example](development.html#edit-r-inside-a-glue-string)
+- **Methods added after construction.** After `tools <- list()` and `tools$score <- function(values) sum(values)`, try `tools$sc` and inspect the signature inside `tools$score(`. The server follows the new declaration, including a member written with a literal `[[` name. It also recognizes more extracted or quoted method calls and S7 1.0 declarations.
+- **Glue strings.** Inside the braces of a supported glue template, request completion, Hover, or Signature Help on the embedded R expression. [Edit R inside a glue string](development.html#edit-r-inside-a-glue-string)

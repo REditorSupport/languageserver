@@ -67,7 +67,7 @@ R --no-echo -e "languageserver::run()"
 
 Open an R file in that editor and repeat the connection check. [Server launch options](../reference/run.html)
 
-For a host that embeds R, such as a notebook editor running a dedicated webR worker, development builds also accept complete JSON-RPC messages through `run_embedded()`. [Embedded hosts and webR](embedded.html)
+A host that embeds R, such as a notebook editor running a dedicated webR worker, can send complete JSON-RPC messages through `run_embedded()`. [Embedded hosts and webR](embedded.html)
 
 ## Linux source installation
 

@@ -1,13 +1,20 @@
 #' Editor features and language server providers
 #'
-#' Choose an editor action below to see an R example. The actions below apply to the
-#' workspace server started by [run()]. Actions are available in **CRAN 0.3.22**
-#' unless marked **Development**. The development build adds navigation providers and
-#' an [embedded server][run_embedded] for open documents. [Development
-#' examples](https://reditorsupport.github.io/languageserver/articles/development.html) and
-#' [Release history](https://reditorsupport.github.io/languageserver/news/index.html)
+#' Choose an editor action below to see an R example. The workspace server started by
+#' [run()] uses the capabilities negotiated with your editor. For open documents in an
+#' embedded host, see the features of [run_embedded()] below. To check a different
+#' package version, [compare feature
+#' availability](https://reditorsupport.github.io/languageserver/articles/development.html#compare-feature-availability).
 #'
 #' # Which editor features can I use?
+#'
+#' For features built on these providers, see the guides to [data frames and
+#' Polars](https://reditorsupport.github.io/languageserver/articles/data-analysis.html),
+#' [classes and
+#' methods](https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html),
+#' [roxygen type hints](https://reditorsupport.github.io/languageserver/articles/roxygen-type-hints.html),
+#' and [R Markdown and
+#' Quarto](https://reditorsupport.github.io/languageserver/articles/literate.html).
 #'
 #' ## Write and read R
 #'
@@ -41,6 +48,8 @@
 #'
 #' ## Explore a file or project
 #'
+#' \if{html}{\out{<a id="development-providers"></a>}}
+#'
 #' - [Open the outline and jump to a section or
 #'   declaration](https://reditorsupport.github.io/languageserver/articles/reading-code.html#navigate-the-outline).
 #'   `textDocument/documentSymbol`.
@@ -50,6 +59,12 @@
 #' - [Go to a source
 #'   definition](https://reditorsupport.github.io/languageserver/articles/navigation.html#follow-a-function-into-another-file).
 #'   `textDocument/definition`.
+#' - [Go to the source class of an
+#'   object](https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html#open-the-type-or-implementation).
+#'   `textDocument/typeDefinition`.
+#' - [Go to the selected implementation of a
+#'   generic](https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html#open-the-type-or-implementation).
+#'   `textDocument/implementation`.
 #' - [Inspect a generated definition for an installed package
 #'   function](https://reditorsupport.github.io/languageserver/articles/navigation.html#generated-package-definitions).
 #'   `workspace/textDocumentContent`. The server can request
@@ -105,29 +120,9 @@
 #'   typing](https://reditorsupport.github.io/languageserver/articles/diagnostics-formatting.html#format-as-you-type).
 #'   `textDocument/onTypeFormatting`.
 #'
-#' ## Development providers
-#'
-#' - [Go to the source class of an
-#'   object](https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html#open-the-type-or-implementation).
-#'   `textDocument/typeDefinition`.
-#' - [Go to the selected implementation of a
-#'   generic](https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html#open-the-type-or-implementation).
-#'   `textDocument/implementation`.
-#'
-#' For features built on these providers, see the guides to [data frames and
-#' Polars](https://reditorsupport.github.io/languageserver/articles/data-analysis.html),
-#' [classes and
-#' methods](https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html),
-#' [roxygen type hints (development)](https://reditorsupport.github.io/languageserver/articles/roxygen-type-hints.html),
-#' and [R Markdown and
-#' Quarto](https://reditorsupport.github.io/languageserver/articles/literate.html). The
-#' [development
-#' guide](https://reditorsupport.github.io/languageserver/articles/development.html)
-#' describes additions to the released providers.
-#'
 #' # Which features can an embedded host use?
 #'
-#' **Development.** A host such as a dedicated webR worker starts [run_embedded()]
+#' A host such as a dedicated webR worker starts [run_embedded()]
 #' and exchanges JSON-RPC strings with its editor. The host reads the response to
 #' `initialize` to discover which capabilities this server advertises.
 #'
@@ -186,7 +181,7 @@
 #' - **Refactoring help.** Editors supporting both code-action documentation and opening a
 #'   URL can show a documentation link in the refactoring menu. [Navigation and
 #'   refactoring](https://reditorsupport.github.io/languageserver/articles/navigation.html)
-#' - **Glue highlighting (development).** An editor that supports
+#' - **Glue highlighting.** An editor that supports
 #'   `workspace/semanticTokens/refresh` can recolor already-open documents when you change
 #'   glue highlighting settings. [Glue
 #'   templates](https://reditorsupport.github.io/languageserver/articles/development.html#edit-r-inside-a-glue-string)
@@ -203,11 +198,7 @@
 #' ))
 #' ```
 #'
-#' See the capability definitions for the CRAN release and the development branch. [CRAN
-#' 0.3.22
-#' capabilities](https://github.com/REditorSupport/languageserver/blob/v0.3.22/R/capabilities.R)
-#' and [Development
-#' capabilities](https://github.com/REditorSupport/languageserver/blob/master/R/capabilities.R)
+#' The server's response to `initialize` shows the capabilities enabled for that client.
 #'
 #' @seealso [run()], [run_embedded()], [languageserver-settings], [languageserver-backends]
 #' @name languageserver-capabilities

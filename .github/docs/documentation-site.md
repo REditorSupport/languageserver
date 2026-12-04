@@ -23,14 +23,20 @@ Rscript .github/build-site.R
 Rscript .github/check-site-links.R docs
 ```
 
-The build helper installs the source in a temporary R library and checks the canonical help against that package’s settings and registered methods before rendering. To preview the output locally, serve `docs/` at the `/languageserver/` path used by Pages.
+The build helper installs each source into its own temporary R library and checks its help against the installed package before rendering. For a local preview, set the site URL before running **both** commands above and serve the output at that URL. For example, to use a server on loopback port 4174:
+
+```sh
+export PKGDOWN_SITE_URL=http://127.0.0.1:4174/languageserver/
+```
+
+Leaving the variable unset builds for the URL in `_pkgdown.yml`. pkgdown uses the chosen origin for search results, redirects, and the 404 page. The installed help and vignette use public URLs for online guides. Only those authored links need to be made relative in a preview or development build so they open the matching guide.
 
 To test the installed walkthrough, build and install the source tarball with `R CMD build .` and `R CMD INSTALL <tarball>`. Check `help("languageserver-settings", package = "languageserver")` and the walkthrough in the resulting installation. The other articles are built for the website.
 
 ## Release and development builds
 
-At launch the current release tag predates the guides. The root site covers the CRAN release and labels features that require a development build. A package's installed help always follows the version that shipped it.
+While the latest release tag predates the guides, publish the current source at the site root in pkgdown’s unreleased mode. The navigation links to a single release compatibility article. It records what readers of the pre-site CRAN release can use and how to try a newer build.
 
-Once the latest published release includes a pkgdown configuration, Pages builds the root site from that exact tag and publishes a second build of `master` under `/dev/`. Both are deployed in one artifact. The build selects these modes explicitly because `DESCRIPTION` can report the same version on the release and development branches. When a feature ships, update the availability notes in its guide and the feature index.
+Once the latest published release includes a pkgdown configuration, Pages builds the root site from that exact tag and publishes a second build of `master` under `/dev/`. Both are deployed in one artifact. The build selects these modes explicitly because `DESCRIPTION` can report the same version on the release and development branches. Write help and guides for the behavior in their checkout, and record version-specific changes in `NEWS.md`. The compatibility article records the historical baseline.
 
 To exercise both versions locally, pass the output directory and a checkout of the release tag to `Rscript .github/build-site.R <destination> <release-source>`. A successful Release workflow refreshes the published site after the new tag is available.

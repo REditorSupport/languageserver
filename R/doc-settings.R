@@ -29,10 +29,11 @@
 #'
 #' An explicit `languageserver.*` R option takes precedence over the corresponding workspace
 #' setting. The entries below give the key after `r.lsp.` or `languageserver.`, its default
-#' as an R value, and its effect. Settings added after CRAN 0.3.22 are marked
-#' **Development**.
+#' as an R value, and its effect.
 #'
 #' # Completion, help, and the outline
+#'
+#' \if{html}{\out{<a id="development-settings"></a>}}
 #'
 #' \describe{
 #' \item{\code{member_completion}}{\code{TRUE}.
@@ -41,6 +42,14 @@
 #' \item{\code{s3_dispatch}}{\code{TRUE}.
 #' Use inferred S3 methods for argument suggestions, signature help, and hover. Can be set
 #' independently of member completion.}
+#' \item{\code{roxygen_type_hints}}{\code{TRUE}.
+#' Use leading type markers in source roxygen comments to infer members and S3 dispatch.
+#' Changing this setting leaves ordinary inference from code available.}
+#' \item{\code{roxygen_advisory_type_hints}}{\code{FALSE}.
+#' When roxygen type hints are enabled, also use verified Markdown class links and
+#' recognized class descriptions to suggest members. S3 dispatch and annotation Rename
+#' require explicit markers. See the [roxygen type hints
+#' guide](https://reditorsupport.github.io/languageserver/articles/roxygen-type-hints.html).}
 #' \item{\code{snippet_support}}{\code{TRUE}.
 #' Insert supported completions as snippets in clients that accept them.}
 #' \item{\code{completion_label_details}}{\code{FALSE}.
@@ -58,6 +67,12 @@
 #' \item{\code{nline_to_break_succession}}{\code{2L}.
 #' Number of consecutive blank lines that separate section groups in the outline and folding
 #' ranges.}
+#' \item{\code{glue_highlighting}}{\code{TRUE}.
+#' Use semantic tokens to color embedded R in recognized glue templates.}
+#' \item{\code{glue_highlight_functions}}{\code{list()}.
+#' Customize highlighting by exact call spelling. Set its value to the position of an
+#' unnamed template argument (starting at 1), a named argument, or `FALSE` to disable
+#' highlighting for that spelling.}
 #' \item{\code{link_file_size_limit}}{\code{16777216}.
 #' Maximum size in bytes (16 MiB) of the target file when resolving a document link.}
 #' }
@@ -103,6 +118,9 @@
 #' `auto` selects `full` in a package and `lazy` in a script folder. `full` discovers files
 #' across the workspace. `lazy` starts with open files and their static source dependencies.
 #' `off` disables workspace indexing and uses the legacy package-loading behavior.}
+#' \item{\code{project_helpers}}{\code{list()}.
+#' Map caller globs to workspace-relative helper filenames for Go to Definition. Requires an
+#' active workspace index.}
 #' \item{\code{index_include}}{\code{"**/*.R"}.
 #' Workspace-relative glob or list of globs to include. Matching ignores case.}
 #' \item{\code{index_exclude}}{\code{c("**/.git/**", "**/.svn/**", "**/.hg/**",
@@ -125,7 +143,8 @@
 #' `tools::R_user_dir("languageserver", "cache")`. Set the R option
 #' `languageserver.package_cache_dir` to a directory or to `FALSE` to disable this cache.
 #' The environment variable `R_LANGSVR_PACKAGE_CACHE_DIR` can set the directory when the R
-#' option is absent.
+#' option is absent. If metadata workers time out on a slow machine, set
+#' `R_LANGSVR_TIMEOUT_SCALE` to a multiplier such as `3` to give them more time.
 #'
 #' # Logging and client capabilities
 #'
@@ -140,35 +159,6 @@
 #' Override individual entries in the capabilities advertised to the client. See [Client
 #' capabilities][languageserver-capabilities].}
 #' }
-#'
-#' # Development settings
-#'
-#' **Development.** These keys are available in [development
-#' builds](https://reditorsupport.github.io/languageserver/articles/development.html).
-#'
-#' \describe{
-#' \item{\code{glue_highlighting}}{\code{TRUE}.
-#' Use semantic tokens to color embedded R in recognized glue templates.}
-#' \item{\code{glue_highlight_functions}}{\code{list()}.
-#' Customize highlighting by exact call spelling. Set its value to the position of an
-#' unnamed template argument (starting at 1), a named argument, or `FALSE` to disable
-#' highlighting for that spelling.}
-#' \item{\code{project_helpers}}{\code{list()}.
-#' Map caller globs to workspace-relative helper filenames for Go to Definition. Requires an
-#' active workspace index.}
-#' \item{\code{roxygen_type_hints}}{\code{TRUE}.
-#' Use leading type markers in source roxygen comments to infer members and S3 dispatch.
-#' Changing this setting leaves ordinary inference from code available.}
-#' \item{\code{roxygen_advisory_type_hints}}{\code{FALSE}.
-#' When roxygen type hints are enabled, also use verified Markdown class links and
-#' recognized class descriptions to suggest members. S3 dispatch and annotation Rename
-#' require explicit markers. See the [roxygen type hints
-#' guide](https://reditorsupport.github.io/languageserver/articles/roxygen-type-hints.html).}
-#' }
-#'
-#' For slow metadata workers, development builds also accept the `R_LANGSVR_TIMEOUT_SCALE`
-#' environment variable. A value of `3` gives those workers three times their usual time
-#' limit.
 #'
 #' @seealso [languageserver-backends], [languageserver-capabilities], [run()]
 #' @name languageserver-settings

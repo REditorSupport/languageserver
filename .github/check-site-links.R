@@ -6,7 +6,7 @@ root <- if (length(args)) args[[1L]] else "docs"
 files <- list.files(root, recursive = TRUE, all.files = TRUE)
 if (!"index.html" %in% files) stop("Build the site before checking its links.", call. = FALSE)
 
-site <- sub("/*$", "/", yaml::read_yaml("_pkgdown.yml")$url)
+site <- sub("/*$", "/", Sys.getenv("PKGDOWN_SITE_URL", unset = yaml::read_yaml("_pkgdown.yml")$url))
 base <- xml2::url_parse(site)
 pages <- grep("\\.html?$", files, value = TRUE)
 read_page <- function(path) {

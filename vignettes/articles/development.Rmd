@@ -1,11 +1,31 @@
 ---
-title: "Try development features"
-description: "Install the development build and try features added since CRAN 0.3.22."
+title: "Feature availability in languageserver 0.3.22"
+description: "Compare the editor features available in CRAN 0.3.22 with the additions in the first documentation site, and choose a package build."
 ---
 
 <a id="try-development-features"></a>
 
-These examples cover changes merged into `master` since CRAN 0.3.22. To try them, install the development build from r-universe into the R library used by your editor, then restart its language server.
+These guides first appeared after the CRAN release of languageserver 0.3.22. If you use that release, the [five-minute walkthrough](quick-start.html) works as written. Use the comparison below when an example elsewhere on the site behaves differently in your editor. For another release, consult its installed help and [release notes](../news/index.html).
+
+<a id="try-the-latest-changes"></a>
+<a id="more-changes-to-released-features"></a>
+
+## Compare feature availability
+
+| Available in 0.3.22 | Additions since 0.3.22 illustrated in these guides |
+| --- | --- |
+| Complete ordinary R calls, inspect argument values, and see signatures for statically inferred S3 methods. | Complete quoted source paths and members from supported wrapped package attachments, functions assigned to members, and [roxygen type hints](roxygen-type-hints.html). Complete and navigate embedded R expressions in [glue templates](#edit-r-inside-a-glue-string). |
+| Use incremental text synchronization, semantic highlighting, outlines, folds, selections, and hints. Edit R chunks in R Markdown and Quarto. | Incremental tree-sitter syntax helps with [edits in progress](reading-code.html#read-code-while-you-type). Newer behavior includes nested function outlines, class-member and glue highlighting, multiline `[[` folds, mixed R/prose selections, compound source-path links, and more color-literal spellings. Inlay hints recognize resolved member calls, linked editing covers documented method parameters, and debugger inline values can identify the receiver of a field access. |
+| Follow definitions and literal `source()` dependencies, search a workspace, use Find References or Rename, and inspect call counts and incoming or outgoing calls. | [Go to Type Definition and Go to Implementation](classes-and-methods.html#open-the-type-or-implementation) are additional providers. Go to Definition can find a [closed test helper](#find-a-helper-loaded-by-your-test-runner), S4 method registrations, and generated installed member functions. References and Rename can follow the owner of a sourced name, named call arguments, and verified type annotations. Member highlights, hierarchy results, and call counts distinguish same-named methods on different objects. |
+| Complete R6 members, S4 slots, S7 properties, dataset columns, and supported Polars methods. Browse type hierarchies for R6, reference classes, and S4. | The [classes and methods guide](classes-and-methods.html) covers S4 constructor and initializer arguments, S7 1.0 method dispatch and inherited properties, S7 type hierarchy, R6 clones, and reference-class methods. In [data-masked expressions](data-analysis.html#find-the-source-of-a-column), the server can find a column’s source declaration and distinguish it from an enclosing variable. |
+| Use lintr and styler, choose Jarl or Air, apply Quick Fix or Fix All, and extract or inline code. | [Extraction and inlining](editing-actions.html) can use intact scopes in a partially typed file and handle standalone braces, saved reads, and list updates. |
+| Start the server with `run()` over stdio or TCP. Package workspaces are indexed in the background. | [Embedded hosts and webR](embedded.html) can use `run_embedded()`, exchange JSON-RPC messages directly, share an execution session’s package context, and request diagnostics for open buffers. The workspace server also reports [package metadata progress](navigation.html#track-package-indexing) and can find named callers before indexing finishes. |
+
+Settings added after 0.3.22 include `glue_highlighting`, `glue_highlight_functions`, `project_helpers`, `roxygen_type_hints`, and `roxygen_advisory_type_hints`. That release also predates the installed quick-start vignette and the dedicated settings, backends, and capabilities help topics. [Server settings](../reference/languageserver-settings.html)
+
+## Install a development build
+
+To try changes on `master`, install from r-universe into the R library used by your editor and restart its language server. Check the installation’s repository and commit if it shares a version number with a released build. [Identify the installed build](troubleshooting.html#an-example-is-missing-from-my-installation)
 
 ```r
 install.packages("languageserver", repos = c(
@@ -14,15 +34,9 @@ install.packages("languageserver", repos = c(
 ))
 ```
 
-To return to the CRAN release, run `install.packages("languageserver", repos = "https://cloud.r-project.org")` and restart the server. [Development builds](https://reditorsupport.r-universe.dev/languageserver) · [Release notes](https://github.com/REditorSupport/languageserver/blob/master/NEWS.md)
+To install the current CRAN release, run `install.packages("languageserver", repos = "https://cloud.r-project.org")` and restart the server. [Development builds](https://reditorsupport.r-universe.dev/languageserver) · [Release notes](../news/index.html)
 
-For a minimal development installation, add `roxygen2` if you want structured help from local `#'` comments, and `stringi` for ICU-based Unicode matching and detection of legacy-encoded files. The server reads UTF-8 and byte-order-marked UTF-16 and UTF-32 source files with base R. CRAN 0.3.22 installs both packages as dependencies.
-
-## Try the latest changes
-
-- **Use documented types in your editor.** Mark a parameter or return value with an R class and request member completion on it. Use Go to Type Definition on the annotated parameter to open its class, or rename the generator from its declaration to update verified annotations. Local topics can share parameter descriptions through `@inheritParams`. [Roxygen type hints](roxygen-type-hints.html)
-- **Keep editing while the project is analyzed.** Try completion after `stats::med` or a member prefix in an open R file or executable cell. A current tree-sitter syntax tree can serve eligible edits while R analysis continues. Package indexing now reports pending metadata jobs separately and can reuse validated metadata when files share imports. [Read code while you type](reading-code.html#read-code-while-you-type) · [Track package indexing](navigation.html#track-package-indexing)
-- **Embed the server in a notebook or webR worker.** A host can exchange JSON-RPC messages directly with `run_embedded()`, supply the execution session’s package search order, and request diagnostics for its open R buffers. [Embedded hosts and webR](embedded.html) · [Embedded API](../reference/run_embedded.html)
+Version 0.3.22 installed `roxygen2` and `stringi` as dependencies. They later became optional. In a minimal installation, add `roxygen2` for structured help from local `#'` comments, and `stringi` for ICU-based Unicode matching and detection of legacy-encoded files. The server reads UTF-8 and byte-order-marked UTF-16 and UTF-32 source files with base R.
 
 ## Edit R inside a glue string
 
@@ -138,15 +152,6 @@ report_score <- function(x) double_score(x)
 
 Recovery depends on the enclosing R syntax. An unfinished string or unmatched delimiter can obscure a scope. Rename and refactoring are available where the server can identify which code an edit would affect. In an R Markdown or Quarto file, R chunks recover independently. [Mixed-language documents](literate.html)
 
-## More changes to released features
+## What changed in large workspaces?
 
-| Where you work | What changes in development |
-| --- | --- |
-| [Writing calls](writing-r.html#completion-in-development-builds) | Complete paths in quoted `source()` calls and follow functions assigned to list or environment members. Extracted or quoted member functions can supply argument help. |
-| [Reading code](reading-code.html) | Find nested functions and class members in the outline. Fold multiline `[[`, follow a compound source path, and see parameter-name hints for resolved member calls. Documented method parameters support linked editing, and a debugger can request the receiver of a field access. |
-| [Classes and methods](classes-and-methods.html) | Follow R6 clones and reference-class methods. S7 1.0 class and generic declarations using `:=` support property navigation, method-specific arguments, and hints. Installed member functions can open a generated body when their source file is unavailable. |
-| [References and navigation](navigation.html) | Matching a source member uses its declaration, including for call counts and named-argument references. Package-source search also recognizes chained assignment aliases and quoted operators. Find References can locate a package parameter’s declaration, body uses, and named callers before the whole package finishes indexing. |
-| [Data-frame columns](data-analysis.html#find-the-source-of-a-column) | Navigate to a named constructor column in supported data.table, dplyr, and base R expressions. References and Rename distinguish it from a same-named enclosing variable. |
-| [Refactoring](editing-actions.html) | Standalone brace blocks preserve the surrounding bindings for extraction and inlining. Proposed edits account for saved reads and list updates. |
-
-Large-file parsing, bulk lint fixes, and edits in literate documents can finish sooner. S3 method information becomes available sooner after startup on R versions before 4.6. Closing external Quarto documents releases their temporary state, and shutting down the server stops background work while the editor finishes the protocol handshake. On a slow machine, `R_LANGSVR_TIMEOUT_SCALE` can give metadata workers more time. [Server settings](../reference/languageserver-settings.html#development-settings)
+Changes after 0.3.22 speed up large-file parsing, bulk lint fixes, and edits in literate documents. S3 method information becomes available sooner after startup on R versions before 4.6. Closing external Quarto documents releases their temporary state, and shutting down the server stops background work while the editor finishes the protocol handshake. On a slow machine, `R_LANGSVR_TIMEOUT_SCALE` can give metadata workers more time. [Server settings](../reference/languageserver-settings.html)

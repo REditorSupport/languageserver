@@ -38,9 +38,9 @@ spread(c(2, 5))
 
 Place the cursor on `readings` in `function(readings)` and run **Find References**. The two uses inside the body belong to this parameter. Your editor may include the declaration in the results. Now run **Rename Symbol** and enter `values`. The declaration, both body uses, and the attached `@param` name change together. An editor that supports **Prepare Rename** first asks the server which text can be renamed. You can also rename a backticked R identifier, and the server supplies quoting when the new name needs it.
 
-**Development.** Change the call to `spread(readings = c(2, 5))` before starting the rename. Its named argument is included when the server can resolve the call to this function. If another function also takes `readings`, its own argument belongs to a different declaration. A proposed name that would capture an existing binding can cause Rename to decline the edit. For renames inside interpolated strings and data-masked expressions, see the [development examples](development.html).
+Change the call to `spread(readings = c(2, 5))` before starting the rename. Its named argument is included when the server can resolve the call to this function. If another function also takes `readings`, its own argument belongs to a different declaration. A proposed name that would capture an existing binding can cause Rename to decline the edit. See the worked examples for [interpolated strings](development.html#edit-r-inside-a-glue-string) and [data-masked expressions](data-analysis.html#find-the-source-of-a-column).
 
-**Development.** If two sourced files both define `Maker`, a top-level use after `source("a.R")` can refer to a different declaration from a use after a later `source("b.R")`. Find References and Rename follow the declaration visible at each use, including in verified roxygen type markers. If the same helper is sourced more than once with different bindings, Rename can decline an ambiguous edit. [Class references in documentation](roxygen-type-hints.html#follow-a-class-name-through-rename)
+If two sourced files both define `Maker`, a top-level use after `source("a.R")` can refer to a different declaration from a use after a later `source("b.R")`. Find References and Rename follow the declaration visible at each use, including in verified roxygen type markers. If the same helper is sourced more than once with different bindings, Rename can decline an ambiguous edit. [Class references in documentation](roxygen-type-hints.html#follow-a-class-name-through-rename)
 
 ## Inspect incoming and outgoing calls
 
@@ -61,7 +61,7 @@ The tree follows calls the server can identify in source. **Find References** al
 
 In the same example, enable **CodeLens** in an editor that displays it. Look above `normalize` for **2 calls** and above `score` for **1 call**. The client can request the count as the lens comes into view. In VS Code, click a nonzero count to peek at the call locations. Distinct call sites count separately, even if they are in one function. The server recognizes calls to a workspace function at bare magrittr pipe stages such as `x %>% normalize`.
 
-**Development.** Call hierarchy and lenses also distinguish source methods on different objects. [Follow a specific member or method](classes-and-methods.html#follow-a-specific-member-or-method)
+Call hierarchy and lenses also distinguish source methods on different objects. [Follow a specific member or method](classes-and-methods.html#follow-a-specific-member-or-method)
 
 ## Find symbols across a workspace
 
@@ -73,11 +73,11 @@ A workspace symbol query can start a broader background scan. An editor that dis
 
 Open the directory containing the package’s `DESCRIPTION`, `NAMESPACE`, and `R/` sources. With automatic indexing, a call in `R/report.R` can lead to a function in `R/helpers.R` even when the helper file is closed. The server reads package imports from `NAMESPACE` and packages listed in `Depends` when it determines which names are available. This also gives the linter information about imported names.
 
-**Development.** On a formal parameter of a top-level package function, **Find References** can return its declaration, body uses, and matching named callers while other package files are still being indexed. A quoted operator name or a function assigned to chained aliases can also appear in package symbol searches.
+On a formal parameter of a top-level package function, **Find References** can return its declaration, body uses, and matching named callers while other package files are still being indexed. A quoted operator name or a function assigned to chained aliases can also appear in package symbol searches.
 
 ## Track package indexing
 
-**Development.** When you open a package project, the server prioritizes indexing its source files. In a client that displays work-done progress, **Indexing R workspace** tracks files. A separate **R package metadata** indicator can show a count such as **3 left** while the server prepares information about imported packages. That count can change as new imports are found and can remain visible after source indexing finishes. Short metadata jobs usually finish before the indicator appears.
+When you open a package project, the server prioritizes indexing its source files. In a client that displays work-done progress, **Indexing R workspace** tracks files. A separate **R package metadata** indicator can show a count such as **3 left** while the server prepares information about imported packages. That count can change as new imports are found and can remain visible after source indexing finishes. Short metadata jobs usually finish before the indicator appears.
 
 In an open file, hover over a call whose function is documented in another, closed R source file of the package. The server renders its documentation when you first ask for it. Opening another file with the same imports can reuse successful package metadata for up to ten minutes in the same server session. Existing on-disk workspace indexes rebuild once after updating to this version. [Indexing settings](../reference/languageserver-settings.html#workspace-indexing)
 
@@ -85,7 +85,7 @@ In an open file, hover over a call whose function is documented in another, clos
 
 Put the cursor on `print` in `base::print` and invoke **Go to Definition**. When an installed function has no source-file location, the server generates a document containing its function body. Clients that support LSP text document content open a read-only view. Other clients open a temporary file. To change a package function, edit the package’s own source. Request its definition again to see an updated body.
 
-**Development.** An installed method such as `pl$scan_csv()` can also open a generated definition when the server identifies the method but its original source is unavailable. [Classes and methods](classes-and-methods.html)
+An installed method such as `pl$scan_csv()` can also open a generated definition when the server identifies the method but its original source is unavailable. [Classes and methods](classes-and-methods.html)
 
 ## Extract an expression
 

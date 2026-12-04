@@ -5,7 +5,7 @@ description: "Inspect R6, S3, S4, reference-class, and S7 declarations in your e
 
 <a id="explore-r-classes-and-methods"></a>
 
-With CRAN 0.3.22, you can inspect the members an object exposes and the classes it inherits from before running your script.
+You can inspect the members an object exposes and the classes it inherits from before running your script.
 
 ## Inspect class members
 
@@ -38,7 +38,7 @@ For reference classes, use the class name in `setRefClass("Sample", contains = "
 
 ## Work with S4 slots and S7 properties
 
-**Development.** Roxygen comments can describe the type stored in an R6 field, an S4 slot declared as `ANY`, or a computed S7 property. For a worked example, see [Describe fields, slots, and properties](roxygen-type-hints.html#describe-fields-slots-and-properties).
+Roxygen comments can describe the type stored in an R6 field, an S4 slot declared as `ANY`, or a computed S7 property. For a worked example, see [Describe fields, slots, and properties](roxygen-type-hints.html#describe-fields-slots-and-properties).
 
 With the S4 declarations above, add `sample <- methods::new("Sample", value = 2)`. Request completion after `sample@` for the inherited slot `value`. Hover on `value` in `sample@value`. The server can follow the supplied constructor argument and shows `2` in this example.
 
@@ -54,7 +54,7 @@ Request argument completion inside `Pet(` to see `name`, then request member com
 
 ### Discover S4 constructor arguments
 
-**Development.** Enter the following example in a new R file. In the first call to `Swatch()`, request argument completion immediately after the opening parenthesis to see the declared slot `shade`. In `methods::slot(paint, "shade")`, completion inside the quoted name also offers `shade`.
+Enter the following example in a new R file. In the first call to `Swatch()`, request argument completion immediately after the opening parenthesis to see the declared slot `shade`. In `methods::slot(paint, "shade")`, completion inside the quoted name also offers `shade`.
 
 ```r
 Swatch <- methods::setClass("Swatch", slots = c(shade = "character"))
@@ -72,7 +72,7 @@ Request **Signature Help** inside the last call. The source-defined initializer 
 
 ### Follow an S7 property through a change
 
-**Development.** Continue the `Pet` example above with S7 1.0. Hover over `name` in each of the last two lines. The server shows `"Ada"` on `pet` and `"Rex"` on the earlier copy.
+Continue the `Pet` example above with S7 1.0. Hover over `name` in each of the last two lines. The server shows `"Ada"` on `pet` and `"Rex"` on the earlier copy.
 
 ```r
 original <- pet
@@ -94,7 +94,7 @@ tagged@tag
 
 ## Follow a specific member or method
 
-**Development.** Add the following to an R file and run **Find References** on `run` in `first$run(1)`.
+Add the following to an R file and run **Find References** on `run` in `first$run(1)`.
 
 ```r
 first <- list(run = function(input) input)
@@ -108,11 +108,11 @@ The declaration in `first`, the literal `[["run"]]` access, and the `first$run(1
 
 Call hierarchy uses the same member identity. On the first method, inspect **Incoming Calls** to find `use_first`. With CodeLens enabled, its lens counts the two call sites. The server can also follow inherited R6 methods to the class that declares them, and distinguishes overrides in subclasses. Dynamic keys or a receiver with competing declarations can leave a target unresolved.
 
-The development build also follows R6 `$clone()` results and source-defined reference-class methods. For example, a method declared with `methods = list(read = function(scale = 1) value * scale)` in `setRefClass()` supplies the `scale` parameter for completion, hover, and Signature Help on an instance’s `$read(` call.
+The server also follows R6 `$clone()` results and source-defined reference-class methods. For example, a method declared with `methods = list(read = function(scale = 1) value * scale)` in `setRefClass()` supplies the `scale` parameter for completion, hover, and Signature Help on an instance’s `$read(` call.
 
 ## Open the type or implementation
 
-**Development.** To inspect which class created `book` in the R6 example, place the cursor on `book` in `book$label(...)` and run **Go to Type Definition**. It opens the `Book` declaration. The same operation supports a uniquely identified source class for reference-class, S4, and S7 objects.
+To inspect which class created `book` in the R6 example, place the cursor on `book` in `book$label(...)` and run **Go to Type Definition**. It opens the `Book` declaration. The same operation supports a uniquely identified source class for reference-class, S4, and S7 objects.
 
 For an S3 generic such as `present(frame, ...)`, **Go to Definition** opens the generic. **Go to Implementation** opens the selected method when the server can infer the dispatch class. With S4, **Go to Definition** on a generic can list the source generic and its visible method registrations even if the class of the argument is unknown. Find References can include its registrations and calls. [Try S3 implementation lookup](development.html#open-an-s3-implementation-or-a-class-declaration) · [Try S4 method navigation](development.html#go-to-definition-for-s4-methods)
 
@@ -128,4 +128,4 @@ dog <- Dog(name = "Rex")
 speak(dog)
 ```
 
-On `Dog` in its declaration, **Type Hierarchy → Supertypes** shows `Pet`. **Subtypes** on `Pet` leads back to `Dog`. On `speak` in the final call, **Go to Implementation** opens the `method(speak, Dog)` registration. Inside that method, **Go to Definition** on `name` in `x@name` opens the inherited property on `Pet`. S7 class, property, generic, and registration declarations can also appear in the outline and workspace symbol search. [Install a development build](development.html)
+On `Dog` in its declaration, **Type Hierarchy → Supertypes** shows `Pet`. **Subtypes** on `Pet` leads back to `Dog`. On `speak` in the final call, **Go to Implementation** opens the `method(speak, Dog)` registration. Inside that method, **Go to Definition** on `name` in `x@name` opens the inherited property on `Pet`. S7 class, property, generic, and registration declarations can also appear in the outline and workspace symbol search.

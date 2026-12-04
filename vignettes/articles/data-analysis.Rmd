@@ -7,7 +7,7 @@ description: "Complete dataset columns and Polars methods, and navigate the sour
 
 ## Complete the columns of a dataset
 
-Enter this example in an R file. The built-in `iris` dataset works with the CRAN release.
+Enter this example in an R file using the built-in `iris` dataset.
 
 ```r
 flowers <- datasets::iris
@@ -32,11 +32,11 @@ result <- query$collect()
 - After `query$`, the receiver is a lazy frame and offers `collect`. After `result$`, the receiver is a data frame again.
 - After `pl$`, look for Polars constructors and functions such as `DataFrame` and `col`. Inside a recognized method call, request Signature Help to see its arguments.
 
-These features are in CRAN 0.3.22. They use the installed package’s metadata, so the suggestions follow that version’s API. On the first request the server may still be reading that metadata. Give it a moment and request completion again. The editor can follow the query without collecting its data. [Member completion and uncertain receivers](writing-r.html#complete-members-from-your-script)
+Suggestions use the installed Polars package’s metadata and follow that version’s API. On the first request the server may still be reading that metadata. Give it a moment and request completion again. The editor can follow the query without collecting its data. [Member completion and uncertain receivers](writing-r.html#complete-members-from-your-script)
 
 ## Find the source of a column
 
-**Development.** A bare name inside a data.table query can belong to the table even when the script defines a variable with the same name. Try this with **Go to Definition**.
+A bare name inside a data.table query can belong to the table even when the script defines a variable with the same name. Try this with **Go to Definition**.
 
 ```r
 value <- 99L

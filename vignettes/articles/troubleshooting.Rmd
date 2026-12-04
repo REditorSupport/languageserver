@@ -19,7 +19,7 @@ find.package("languageserver")
 
 If the package lookup fails, run `install.packages("languageserver")` in this R installation. A project that uses renv may give the editor a different library from a standalone R session. Restart the language server after installing and retry the local completion.
 
-If local names complete but results from an imported package are missing, check for **R package metadata** progress in a development build. A count such as **1 left** means the server is still preparing package information. Try the completion again when that work finishes. [Track package indexing](navigation.html#track-package-indexing)
+If local names complete but results from an imported package are missing, check for **R package metadata** progress in an editor that shows indexing progress. A count such as **1 left** means the server is still preparing package information. Try the completion again when that work finishes. [Track package indexing](navigation.html#track-package-indexing)
 
 ## Go to Definition misses another file
 
@@ -30,7 +30,7 @@ source("helpers.R")
 twice(3)
 ```
 
-The literal path gives the server a dependency it can follow without running the script. Immediately after opening the file, allow a moment for indexing and try the jump again. A filename chosen at runtime can leave the target unknown. If this example works, check how your original file finds the helper, the selected workspace root, and your index settings. Package projects are recognized by a `DESCRIPTION` with a `Package` field and an `R/` directory. A development build also supports an explicit mapping for helpers loaded by a test runner. [Project navigation](navigation.html) · [Development features](development.html)
+The literal path gives the server a dependency it can follow without running the script. Immediately after opening the file, allow a moment for indexing and try the jump again. A filename chosen at runtime can leave the target unknown. If this example works, check how your original file finds the helper, the selected workspace root, and your index settings. Package projects are recognized by a `DESCRIPTION` with a `Package` field and an `R/` directory. For helpers loaded by a test runner, configure the mapping between the calling files and their helpers. [Project navigation](navigation.html) · [Configure helper files](development.html#find-a-helper-loaded-by-your-test-runner)
 
 ## Formatting is missing or lint findings never appear
 
@@ -38,7 +38,9 @@ Open a saved `.R` file and try the `score <- 1+2` example with **Format Document
 
 If formatting works on an entire R file but no command appears for a selection, check the backend's supported modes. If lint findings are missing, check the project's lint rules, exclusions, and `r.lsp.diagnostics`. An explicit R option in the server process takes precedence over the matching editor setting. [Backend support](diagnostics-formatting.html) · [Settings](../reference/languageserver-settings.html)
 
-## A development example is missing
+<a id="a-development-example-is-missing"></a>
+
+## An example is missing from my installation
 
 Run this in the R environment your editor uses.
 
@@ -46,7 +48,7 @@ Run this in the R environment your editor uses.
 packageDescription("languageserver")[c("Version", "Repository", "RemoteSha")]
 ```
 
-The development build can share a version number with CRAN. Use the repository and commit fields, when recorded, to identify the build. After installing an update, restart the server so it loads the new package. [Development build installation](development.html)
+A development build can share a version number with a CRAN release. Use the repository and commit fields, when recorded, to identify which source your editor uses. After installing an update, restart the server so it loads the new package. [Compare feature availability](development.html#compare-feature-availability)
 
 ## Capture a server log
 
