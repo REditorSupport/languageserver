@@ -167,6 +167,16 @@ summaries for those 512 prose-only functions across 32 files took 102 ms on
 workloads as unavailable on older installations and still measures the direct
 completion and shallow indexing on `9e0c2ea`.
 
+The package completion rows compare one R6 parameter documented directly with
+the same parameter inherited from a named `NULL` topic. The class, shared topic
+and consumer live in separate files so both variants resolve the class across
+files. Both must return the same members and completion details. The first
+request uses a fresh consumer document after the class, donor, and 4 or 512
+additional prose topics have been indexed. In a five-sample run on R 4.6.1
+(macOS arm64) with 512 prose topics, first completion took 1.88 ms for the
+direct hint and 2.51 ms for the shared topic. Repeated completion took 0.51 ms
+for both.
+
 ## Completion label details
 
 See the [completion label-details benchmark](completion-label-details.md) for
