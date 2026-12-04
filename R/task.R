@@ -630,6 +630,7 @@ TaskManager <- R6::R6Class("TaskManager",
             private$pending_tasks$size() > 0L ||
                 private$running_tasks$size() > 0L
         },
+        running_count = function() private$running_tasks$size(),
         work_counts = function() {
             # A superseded task can still occupy a worker during its cancellation grace.
             c(queued = private$pending_tasks$size(),

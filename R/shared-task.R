@@ -332,6 +332,7 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
             private$scheduler$wait_timeout(max_timeout)
         },
         has_work = function() private$scheduler$has_work(),
+        running_count = function() private$scheduler$running_count(),
         work_counts = function() {
             counts <- private$scheduler$work_counts()
             counts[["queued"]] <- counts[["queued"]] + private$successors$size()
