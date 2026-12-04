@@ -900,6 +900,34 @@ can supply their R expressions directly. Ordinary functions retain R expression
 objects and source references for S3 lookup, with their declaration coordinates
 checked against Tree-sitter.
 
+For assignments fully described by the native tree, the worker groups
+chronological S3 records by interned target and allocates each history once.
+The statement and history records share physical start and end positions.
+Repeated writes to one target therefore take linear work to group.
+The second optional argument to `native-source-index.R` sets the number of
+repeated assignments per file, for example `native-source-index.R 3 8000`.
+
+Historical measurements used the longer provider stack at `e3269108` for
+comparison. Two matched macOS arm64 runs per build (R 4.6.1, three timed
+batches per run) took 269–274 versus 180–184 ms for 12 files
+with 1,000 repeated bindings each. Three 8,000-binding files took 863–919
+versus 381–385 ms. R allocations of at least 256 bytes in this latter batch
+totaled about 993 versus 260 MiB. Twelve package implementation sources took
+153–164 versus 151–159 ms. All batches compared their definitions and S3
+items and histories with the conventional shallow index.
+
+To compare the standalone experiment, install the grouped-record commit and
+its immediate #928 parent into separate libraries. From the grouped revision,
+`git rev-parse HEAD^` identifies the parent. Use the same source directory and
+trial count for both runs. The rebuild control is available on the grouped revision.
+
+```sh
+LS_INDEX_BENCH_MODES=native/2 R_LIBS=/path/to/928/lib \
+    Rscript --vanilla inst/benchmarks/native-source-coverage.R 5 /src/languageserver
+LS_INDEX_BENCH_MODES=native/2,native/2-rebuild-history R_LIBS=/path/to/937/lib \
+    Rscript --vanilla inst/benchmarks/native-source-coverage.R 5 /src/languageserver
+```
+
 Real-package coverage, separate lane and expression timings, S3 history
 comparisons and sanitizer reproduction are in the
 [native source-index validation](native-source-validation.md).

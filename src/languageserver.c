@@ -90,6 +90,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"member_accessor_registrations_c", (DL_FUNC) &member_accessor_registrations_c, 1},
     {"ls_source_index_batch", (DL_FUNC) &ls_source_index_batch, 2},
     {"ls_source_index_agrees", (DL_FUNC) &ls_source_index_agrees, 3},
+    {"ls_source_index_items", (DL_FUNC) &ls_source_index_items, 3},
     {"index_indirect_call_tags_c", (DL_FUNC) &index_indirect_call_tags_c, 3},
     {"top_level_statements_c", (DL_FUNC) &top_level_statements_c, 2},
     {"syntax_xml_c", (DL_FUNC) &syntax_xml_c, 1},
