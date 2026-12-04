@@ -667,11 +667,7 @@ parse_expr <- function(content, expr, env, srcref = attr(expr, "srcref")) {
                             inherits = FALSE)) {
                             env$documentation_names$push(symbol)
                         }
-                        assign(
-                            symbol,
-                            analysis_documentation(NULL, comment),
-                            envir = env$documentation_store
-                        )
+                        assign(symbol, comment, envir = env$documentation_store)
                     }
 
                     if (type == "function") {
@@ -741,7 +737,7 @@ parse_cache_content <- function(content, normalized = normalize_parse_content(co
 
 parse_document <- function(uri, content, is_rmarkdown = FALSE,
     content_hash = NULL, include_xml = TRUE, attachment_exclusions = NULL, tree_gap = NULL,
-    recovery_tree = tree_sitter_new) {
+    defer_documentation = FALSE, recovery_tree = tree_sitter_new) {
     # Provider indexes need R's token table even if the worker's startup
     # profile disabled parse data for ordinary user code.
     if (!isTRUE(getOption("keep.parse.data"))) {
@@ -845,10 +841,12 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
     env$nonfuncts <- names_vector(env$nonfuncts)
     env$definitions <- materialize(
         env$definitions_store, env$definition_names)
-    env$documentation <- materialize(
-        env$documentation_store,
-        env$documentation_names
-    )
+    comments <- materialize(env$documentation_store, env$documentation_names)
+    if (defer_documentation) {
+        env$documentation_comments <- comments
+    } else {
+        env$documentation <- lapply(comments, function(block) analysis_documentation(NULL, block))
+    }
     env$functions <- materialize(
         env$functions_store, env$function_names)
     env$signatures <- materialize(
@@ -1340,7 +1338,8 @@ parse_task <- function(self, uri, document, delay = 0, retry = TRUE) {
             is_rmarkdown = document$is_rmarkdown,
             content_hash = content_hash,
             include_xml = FALSE, attachment_exclusions = document$attachment_exclusions,
-            tree_gap = if (!document$is_rmarkdown && !is.null(document$tree_cache)) document_tree_edit_gap(document)
+            tree_gap = if (!document$is_rmarkdown && !is.null(document$tree_cache)) document_tree_edit_gap(document),
+            defer_documentation = !was_open
         ),
         callback = function(result) parse_callback(self, uri, version, result, source_content),
         error = function(e) {
@@ -1596,7 +1595,8 @@ resolve_task <- function(self, uri, document, packages, delay = 0, namespace_pac
             # Running work finishes once, then one fresh worker validates all
             # saves received during preparation without repeating that work.
             if (is.null(previous$execution_started_at)) {
-                if (is.function(manager$promote)) manager$promote(uri)
+                if (shared_members && isTRUE(document$member_refresh)) manager$promote(uri, refresh = TRUE)
+                else if (is.function(manager$promote)) manager$promote(uri)
             } else {
                 previous$context$refresh_pending <- TRUE
             }
@@ -1614,8 +1614,19 @@ resolve_task <- function(self, uri, document, packages, delay = 0, namespace_pac
             s3_wake_hint_dependents(self, self$get_workspace(uri), uri, forget = TRUE)
         }
     }
+    # S3 loads every startup namespace first, regardless of the attached
+    # search path. Explicit startup qualifiers cannot change its registry
+    # context. Member workers model the requested names themselves and keep
+    # their original request; preserve all attachment and other namespace order.
+    resolve_namespaces <- namespace_packages
+    if (shared_resolve && isTRUE(installations$complete) && prepare_s3 && (split_members || !prepare_members)) {
+        resolve_namespaces <- setdiff(namespace_packages, startup_packages)
+    }
     callback <- function(result) {
         on.exit(settle_combined(), add = TRUE)
+        if (!identical(resolve_namespaces, namespace_packages) && is.list(result) && is.list(result$requested)) {
+            result$requested$namespace_packages <- normalize_package_request(unique(namespace_packages))
+        }
         resolve_callback(self, uri, version, result)
     }
     error <- function(e) {
@@ -1627,12 +1638,12 @@ resolve_task <- function(self, uri, document, packages, delay = 0, namespace_pac
             list(schema = 1L, package = package, generation = "", functions = list(), objects = list(), methods = list(), dependencies = character(), error = conditionMessage(e)))
     }
     sharing <- if (shared_resolve) package_task_sharing(self, uri, document,
-        package_resolution_request(packages, namespace_packages, prepare_members && !split_members, prepare_s3,
+        package_resolution_request(packages, resolve_namespaces, prepare_members && !split_members, prepare_s3,
             installations = installations, member_packages = if (!split_members) member_packages),
         callback, error, refresh = isTRUE(document$member_refresh))
     task <- create_task(
         target = package_call(member_resolve_packages),
-        args = list(pkgs = packages, lib_paths = .libPaths(), namespace_packages = namespace_packages,
+        args = list(pkgs = packages, lib_paths = .libPaths(), namespace_packages = resolve_namespaces,
             prepare = prepare_members && !split_members,
             prepare_s3 = prepare_s3, cache_dir = package_metadata_cache_root(),
             member_packages = if (!split_members) member_packages),
