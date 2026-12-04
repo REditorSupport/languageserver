@@ -310,6 +310,55 @@ test_that("embedded package qualifiers respect the session in quoted names and g
     check(utils::packageDescription("jsonlite", fields = "Title"), available = TRUE)
 })
 
+test_that("escaped namespace spellings keep their source ranges and session visibility", {
+    skip_if_not_installed("glue")
+    ctx <- list(installed = c("base", "glue"), attached = c("base", "glue"))
+    client <- embedded_client(package_context = function() ctx)
+    uri <- "untitled:escaped-package"
+    other <- "untitled:ambient"
+    client$open(other, "fromJ_local <- 1")
+    client$open(uri, paste(c(
+        '"\U0001f600"; `json\\x6cite` :: `fromJSON`(1)',
+        'glue::glue("\U0001f600 {`json\\\\x6cite` :: fromJ}")',
+        'glue::glue("{jsonlite :: for}")',
+        "jsonlite :: fromJ"
+    ), collapse = "\n"))
+
+    check <- function(message, visible) {
+        for (col in c(9L, 16L)) {
+            reply <- client$ask("hover", uri, 0L, col)$result
+            expect_match(reply$contents, message, fixed = TRUE)
+            expect_identical(reply$range$start, list(line = 0L, character = 7L))
+            expect_identical(reply$range$end, list(line = 0L, character = 18L))
+        }
+        hover <- client$ask("hover", uri, 0L, 28L)$result
+        expect_identical(!is.null(hover), visible)
+        glued <- client$ask("completion", uri, 1L, 39L)$result$items
+        ordinary <- client$ask("completion", uri, 3L, 16L)$result$items
+        if (visible) {
+            for (items in list(glued, ordinary)) {
+                item <- Filter(function(x) identical(x$label, "fromJSON"), items)[[1L]]
+                expect_identical(item$data$package, "jsonlite")
+                expect_equal(item$kind, CompletionItemKind$Function)
+            }
+            edit <- glued[[1L]]$textEdit
+            expect_identical(edit$range$start, list(line = 1L, character = 34L))
+            expect_identical(edit$range$end, list(line = 1L, character = 39L))
+        } else {
+            expect_length(glued, 0L)
+            expect_length(ordinary, 0L)
+        }
+        items <- client$ask("completion", uri, 2L, 27L)$result$items
+        expect_false("formals" %in% vapply(items, "[[", "", "label"))
+    }
+    check("not installed", FALSE)
+    ctx$installed <- c(ctx$installed, "jsonlite")
+    ctx$unavailable <- "jsonlite"
+    check("metadata is unavailable", FALSE)
+    ctx$unavailable <- character()
+    check(utils::packageDescription("jsonlite", fields = "Title"), TRUE)
+})
+
 test_that("attachment order survives unavailable namespace metadata", {
     packages <- c("graphics", "base")
     workspace <- function(order, unavailable = character()) {

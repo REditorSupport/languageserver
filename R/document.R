@@ -242,12 +242,12 @@ Document <- R6::R6Class(
             # row and col are 0-indexed
             text <- self$line0(row)
             matches <- scan_token(text, col, forward)
-            if (!nzchar(matches$accessor) && grepl("`", text, fixed = TRUE)) {
-                # The scanner stops at the closing backtick of a quoted package
-                # name. Keep its source spelling for ranges and decode it for lookup.
+            if (!nzchar(matches$accessor) && grepl("::", text, fixed = TRUE)) {
+                # Spaces and quoted package names can separate the scanner word
+                # from its receiver. Keep the original spelling for source ranges.
                 start <- col + nchar(matches$right_token) - nchar(matches$full_token)
                 before <- substr(text, 1L, start)
-                pattern <- r"{(`(?:\\.|[^`\\])+`)[[:blank:]]*(:::?)[[:blank:]]*$}"
+                pattern <- r"{(?<![[:alnum:]_.])(`(?:\\.|[^`\\])+`|[[:alpha:]][[:alnum:].]+)[[:blank:]]*(:::?)[[:blank:]]*$}"
                 spelling <- regmatches(before, regexec(pattern, before, perl = TRUE))[[1L]]
                 if (length(spelling)) {
                     matches$package <- reference_symbol_names(spelling[[2L]])
@@ -316,6 +316,10 @@ Document <- R6::R6Class(
         detect_token = function(point, forward = TRUE) {
             row <- point$row
             col <- point$col
+            if (forward && grepl("`", self$line0(row), fixed = TRUE) && identical(self$parse_data$version, self$version)) {
+                quoted <- document_quoted_namespace_token(self, point)
+                if (!is.null(quoted)) return(quoted)
+            }
             result <- self$find_token(row, col, forward = forward)
 
             logger$info("token:", result)
@@ -356,6 +360,30 @@ Document <- R6::R6Class(
 )
 
 
+
+# Backslash escapes can split a single quoted name into several scanner words.
+# Use the current parser token for both the lookup name and its source range.
+document_quoted_namespace_token <- function(document, point) {
+    parsed <- document$parse_data
+    row <- member_navigation_token(parsed, point)
+    s <- parsed$syntax_data
+    if (!row || !startsWith(s$text[[row]], "`")) return(NULL)
+    kind <- s$token[[row]]
+    accessor <- ""
+    package <- NULL
+    if (kind != "SYMBOL_PACKAGE") {
+        if (!kind %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL")) return(NULL)
+        siblings <- syntax_children(s, s$parent_row[[row]])
+        if (length(siblings) != 3L || siblings[[3L]] != row || s$token[[siblings[[1L]]]] != "SYMBOL_PACKAGE") return(NULL)
+        accessor <- s$text[[siblings[[2L]]]]
+        package <- reference_symbol_names(s$text[[siblings[[1L]]]])
+    }
+    spelling <- s$text[[row]]
+    list(range = list(start = list(row = s$line1[[row]] - 1L, col = s$col1[[row]]),
+            end = list(row = s$line2[[row]] - 1L, col = s$col2[[row]] - 1L)),
+        full_token = substr(spelling, 2L, nchar(spelling) - 1L), package = package, accessor = accessor,
+        token = reference_symbol_names(spelling))
+}
 
 document_tail_edit_line <- function(document) {
     row <- document$single_edit_line

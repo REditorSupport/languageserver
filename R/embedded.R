@@ -351,6 +351,9 @@ embedded_hidden_package <- function(workspace, document, point) {
     token <- document$detect_token(point)
     row <- member_navigation_token(document$parse_data, point)
     syntax <- document$parse_data$syntax_data
+    # A string's physical escapes differ from a decoded glue expression. Its
+    # providers perform namespace lookups against the projected workspace.
+    if (row && syntax$token[[row]] == "STR_CONST") return(NULL)
     if (row && syntax$token[[row]] == "SYMBOL_PACKAGE") {
         name <- reference_symbol_names(syntax$text[[row]])
         if (name %in% visible) return(NULL)
