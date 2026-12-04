@@ -889,3 +889,28 @@ from eight to six. Source indexing took 3.14 and 2.98 s respectively. Median
 time to drain every queue rose from 13.93 to 25.14 s. Both builds returned
 all 48 symbols and the open-file outline. The RAM value models admission;
 it does not constrain system memory. Summed RSS can count the same shared pages in multiple processes.
+
+### Structural queries on a retained syntax tree
+
+Run `Rscript --vanilla inst/benchmarks/retained-structure.R` with `R_LIBS`
+pointing at the installed revision. It measures a current Tree-sitter walk,
+projection to 375 FoldingRange records and a declaration rename followed by
+Folding. In two alternating macOS arm64 launches per revision, the native
+walk took 0.95–1.05 ms on the preceding stack and 0.50 ms with numeric
+symbol and field dispatch for arithmetic bodies. With ordinary call bodies
+it took 0.80 and 0.25 ms. Rename plus Folding took 6.40–6.70 and 3.40 ms
+for arithmetic bodies, and 10.45–10.95 and 4.20–4.35 ms for call bodies.
+
+`python3 inst/benchmarks/typing.py /path/to/library --structure-edits --rounds 7`
+replays whole declaration-name edits over stdio in a 3,900-line file with
+260 functions. It requests Selection and Folding together, checks the
+selected identifier and compares every fold to the accepted semantic
+version before sending the next edit. Across two launches per revision,
+median edit-to-decoded Folding was 349.4 ms on the preceding stack and
+7.3 ms when the structural provider reused the current tree. Selection
+was 1.65 and 1.59 ms. All four launches transferred 1,140,600 bytes.
+
+The larger-document path requires an already-current tree, a grammar shape
+the native walker can certify, plain ranges and bounded output. Larger
+files requiring R grammar validation or a new foreground parse continue
+through semantic analysis.
