@@ -68,3 +68,17 @@ test_that("local Definition uses current Unicode spans and rejects obsolete sour
     doc$apply_content_changes(3L, list(list(range = range(position(0L, 0L), position(0L, 1L)), text = "new")))
     expect_null(at(8L))
 })
+test_that("embedded Definition resolves a current formal without parsing dirty peers", {
+    client <- embedded_client()
+    uri <- "untitled:formal"
+    peer <- "untitled:other"
+    client$open(uri, "f <- function(arg) {\n  first + 1L\n}")
+    client$ask("hover", uri, 0L, 15L)
+    client$open(peer, "another <- 0")
+    client$change(uri, 2L, list(list(range = range(position(1L, 2L), position(1L, 7L)), text = "arg")))
+    local_mocked_bindings(parse_document = function(...) stop("unnecessary semantic parse"))
+    reply <- client$ask("definition", uri, 1L, 3L)
+    expect_null(reply$error)
+    expect_identical(reply$result$uri, uri)
+    expect_equal(reply$result$range$start, list(line = 0L, character = 14L))
+})
