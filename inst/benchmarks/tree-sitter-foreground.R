@@ -26,8 +26,9 @@ fixtures <- list(
 )
 for (name in names(fixtures)) {
     values <- replicate(5L, probe(fixtures[[name]]))
-    cat(sprintf("%-12s %8d bytes  first median %6.1f ms  max %6.1f ms  repeat median %.3f ms  answered %d/5\n",
+    summary <- sprintf("%-12s %8d bytes  first median %6.1f ms  max %6.1f ms  repeat median %.3f ms  answered %d/5\n",
         name, sum(nchar(fixtures[[name]], type = "bytes")) + length(fixtures[[name]]) - 1,
         median(values["first_ms", ]), max(values["first_ms", ]),
-        median(values["repeat_ms", ]), sum(values["answered", ])))
+        median(values["repeat_ms", ]), sum(values["answered", ]))
+    cat(summary)
 }
