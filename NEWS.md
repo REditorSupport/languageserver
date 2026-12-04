@@ -1,5 +1,9 @@
 # languageserver (development version)
 
+- Return folding ranges and ordinary document symbols from current plain R
+  source during edits and startup. In large files, edits to an isolated
+  arithmetic expression can reuse previously requested folds and outlines.
+
 - Speed up package workspace indexing by prioritizing source files over
   background metadata jobs, sharing equivalent S3 lookups and storing smaller
   disk summaries. The server renders documentation for closed-file functions

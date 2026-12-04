@@ -121,9 +121,10 @@ get_rmd_document_sections_and_blocks <- function(content, xdoc, outline = NULL) 
 #' @noRd
 document_folding_range_reply <- function(id, uri, workspace, document) {
     parse_data <- workspace$get_parse_data(uri)
-    if (is.null(parse_data) || (!is.null(parse_data$version) && parse_data$version != document$version &&
-                !outline_after_single_access(document, parse_data))) {
-        return(NULL)
+    pending <- is.null(parse_data) || (!is.null(parse_data$version) && parse_data$version != document$version)
+    if (pending && (is.null(parse_data) || !outline_after_single_read(document, parse_data))) {
+        parse_data <- current_tree_structure(document)
+        if (is.null(parse_data)) return(NULL)
     }
 
     succession <- lsp_settings$get("nline_to_break_succession")
@@ -134,6 +135,7 @@ document_folding_range_reply <- function(id, uri, workspace, document) {
         return(Response$new(id, result = cached$result))
     }
 
+    if (pending && document$nline > 2048L) return(NULL)
     outline <- parse_data$outline_data
     xdoc <- if (is.null(outline)) parse_data_xml(parse_data) else NULL
     comment_ranges <- NULL
