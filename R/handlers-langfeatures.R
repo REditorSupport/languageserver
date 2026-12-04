@@ -274,14 +274,38 @@ text_document_completion  <- function(self, id, params) {
             return(self$deliver(Response$new(id, result = list(isIncomplete = FALSE, items = list()))))
         }
     }
+    current <- identical(document$version, document$parse_data$version)
+    namespace <- NULL
+    if (isTRUE(document$is_open) &&
+            grepl("::[[:blank:]]*[[:alnum:]_.]*$", substr(document$line0(point$row), 1L, point$col))) {
+        access <- document_tree_access(document, point)
+        if (isTRUE(access$operator %in% c("::", ":::")) && !identical(access$receiver, WORKSPACE)) {
+            namespace <- access
+            # Qualified candidates belong to this package regardless of changes
+            # to the document's lexical bindings. Reuse an available namespace
+            # while the semantic worker is still analyzing this version.
+            if (!current && !is.null(workspace$namespaces) && workspace$namespaces$has(access$receiver)) {
+                reply <- completion_reply(id, uri, workspace, document, point,
+                    self$ClientCapabilities$textDocument$completion, namespace = namespace)
+                return(self$deliver(reply))
+            }
+        }
+    }
     if ((isTRUE(lsp_settings$get("member_completion")) || isTRUE(lsp_settings$get("s3_dispatch"))) &&
-            !identical(document$version, document$parse_data$version) &&
+            !current &&
             !member_ordinary_request(workspace, document)) {
+        capabilities <- self$ClientCapabilities$textDocument$completion
+        members <- tryCatch(pending_member_completion(self, id, uri, workspace, document, point, capabilities),
+            error = function(e) {
+                logger$info("pending member completion:", e)
+                NULL
+            })
+        if (!is.null(members)) return(self$deliver(members))
         basic <- basic_name_completion_reply(id, workspace, document, point,
             self$ClientCapabilities$textDocument$completion)
         if (!is.null(basic)) return(self$deliver(basic))
     }
-    if (identical(document$version, document$parse_data$version) &&
+    if (current &&
             (index_context_waiting(self, workspace, document, point) ||
                     member_metadata_waiting(self, uri, document, point, call = document$detect_call(point), request_id = id) ||
                     s3_metadata_waiting(self, uri, document, point, hover = FALSE, request_id = id))) {
@@ -294,7 +318,7 @@ text_document_completion  <- function(self, id, params) {
     # completion need current syntax; an immediate reply would omit new
     # context bindings and leave the client with that list until retriggered.
     if ((isTRUE(lsp_settings$get("member_completion")) || isTRUE(lsp_settings$get("s3_dispatch"))) &&
-            !identical(document$version, document$parse_data$version) &&
+            !current &&
             !member_ordinary_request(workspace, document) &&
             ((check_scope(uri, document, point) &&
                         identical(completion_token(document, point)$accessor, "")) ||
@@ -306,7 +330,7 @@ text_document_completion  <- function(self, id, params) {
         return(invisible(NULL))
     }
     self$deliver(completion_reply(id, uri, workspace, document, point,
-            self$ClientCapabilities$textDocument$completion))
+            self$ClientCapabilities$textDocument$completion, namespace = namespace))
 }
 
 #' `completionItem/resolve` request handler

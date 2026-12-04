@@ -6,16 +6,32 @@ selection_range_reply <- function(id, uri, workspace, document, points) {
     result <- NULL
 
     parse_data <- workspace$get_parse_data(uri)
-    if (is.null(parse_data) ||
-            (!is.null(parse_data$version) && parse_data$version != document$version)) {
-        return(Response$new(id))
-    }
-
-    syntax <- parse_data$syntax_data
     cursor_range <- function(point) {
         pos <- document$to_lsp_position(point$row, point$col)
         list(range = range(pos, pos), parent = NULL)
     }
+    if (is.null(parse_data) ||
+            (!is.null(parse_data$version) && parse_data$version != document$version)) {
+        if (!isTRUE(document$is_open)) return(Response$new(id))
+        result <- lapply(points, function(point) {
+            session <- document_tree_session(document, point$row)
+            if (is.null(session)) return(cursor_range(point))
+            where <- tree_byte_point(list(row = session$row, col = point$col), document$line0(point$row))
+            spans <- .Call("ls_tree_selection", session$tree, where, PACKAGE = "languageserver")
+            if (is.null(spans)) return(cursor_range(point))
+            offset <- point$row - session$row
+            parent <- NULL
+            for (i in rev(seq_len(ncol(spans)))) {
+                start <- position(offset + spans[1L, i], spans[2L, i])
+                end <- position(offset + spans[3L, i], spans[4L, i])
+                parent <- list(range = range(start, end), parent = parent)
+            }
+            parent
+        })
+        return(Response$new(id, result = result))
+    }
+
+    syntax <- parse_data$syntax_data
     if (!is.null(syntax)) {
         result <- lapply(points, function(point) {
             if (!check_r_region(document, point)) return(cursor_range(point))

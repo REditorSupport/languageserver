@@ -96,7 +96,8 @@ semantic_legacy_interpolation <- function(workspace, document, parsed, request_r
     source <- document$parse_data
     if (is.null(source$semantic_data) || !identical(document$content, document$parsed_content)) {
         if (!is.null(parsed$version) && !identical(parsed$version, document$version)) return(NULL)
-        source <- parse_document(document$uri, document$content, isTRUE(document$is_rmarkdown), include_xml = FALSE)
+        source <- parse_document(document$uri, document$content, isTRUE(document$is_rmarkdown), include_xml = FALSE,
+            recovery_tree = tree_sitter_foreground)
         document <- document$clone(deep = FALSE)
         source$version <- document$version
         document$update_parse_data(source)

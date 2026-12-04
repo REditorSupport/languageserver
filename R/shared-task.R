@@ -4,9 +4,14 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
     private = list(
         scheduler = NULL,
         entries = NULL,
+        # Refreshes waiting for their predecessor to finish before scheduling.
+        successors = NULL,
+        # Running workers made obsolete by a refresh of an equivalent request.
+        refreshed_peers = list(),
         aliases = NULL,
         cache = NULL,
         cache_ttl = NULL,
+        serialize_cache = FALSE,
         serial = 0L,
         stopping = FALSE,
         valid = function(alias) {
@@ -16,6 +21,22 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
         current = function(task) {
             validator <- task$sharing$current
             !is.function(validator) || isTRUE(tryCatch(validator(), error = function(e) FALSE))
+        },
+        completed_key = function(sharing) {
+            if (is.null(sharing$cache_key)) sharing$key else sharing$cache_key
+        },
+        invalidate_completed = function(key, cache_key) {
+            private$cache$remove(cache_key)
+            # A save also invalidates equivalent results from workers already
+            # running with different explicit namespace requests.
+            for (other in private$entries$values()) {
+                if (!identical(other$key, key) && !is.null(other$worker$execution_started_at) &&
+                        identical(private$completed_key(other$worker$sharing), cache_key)) {
+                    other$refresh_requested <- TRUE
+                    private$refreshed_peers[[other$id]] <- other
+                }
+            }
+            invisible(NULL)
         },
         log_error = function(e) {
             tryCatch(logger$info("shared task callback error: ", e), error = function(e) NULL)
@@ -42,7 +63,6 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
             entry$scheduled <- FALSE
             entry$refresh_requested <- FALSE
             entry$predecessor <- predecessor
-            entry$successor <- NULL
             entry$delay <- task$delay
             entry
         },
@@ -56,9 +76,8 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
             invisible(NULL)
         },
         launch_successor = function(entry) {
-            successor <- entry$successor
+            successor <- private$successors$pop(entry$id, NULL)
             if (is.null(successor)) return(invisible(NULL))
-            entry$successor <- NULL
             successor$predecessor <- NULL
             if (private$stopping || !successor$subscribers$size()) return(invisible(NULL))
             aliases <- successor$subscribers$values()
@@ -79,20 +98,21 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
         },
         retire = function(entry) {
             entry$finished <- TRUE
+            private$refreshed_peers[[entry$id]] <- NULL
             if (identical(private$entries$get(entry$key, NULL), entry)) {
                 private$entries$remove(entry$key)
             }
             if (isTRUE(entry$scheduled)) private$scheduler$cancel(entry$id)
             predecessor <- entry$predecessor
-            if (!is.null(predecessor) && identical(predecessor$successor, entry)) {
-                predecessor$successor <- NULL
+            if (!is.null(predecessor) && identical(private$successors$get(predecessor$id, NULL), entry)) {
+                private$successors$remove(predecessor$id)
                 if (!predecessor$subscribers$size() && !isTRUE(predecessor$finished)) {
                     private$retire(predecessor)
                 }
             }
             invisible(NULL)
         },
-        deliver = function(alias, value, failed = FALSE, context_current = TRUE) {
+        deliver = function(alias, value, failed = FALSE, context_current = TRUE, cached = FALSE, retry = FALSE) {
             # Member callbacks inspect their active task context. Keep the alias
             # visible throughout delivery, including synchronous cache hits.
             obsolete <- FALSE
@@ -100,23 +120,30 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
                 owned <- identical(private$aliases$get(alias$id, NULL), alias)
                 private$remove_alias(alias)
                 invalidated <- alias$task$sharing$invalidated
+                if (retry && context_current && is.function(alias$task$sharing$retry)) {
+                    invalidated <- alias$task$sharing$retry
+                }
                 if (obsolete && owned && !private$stopping && is.function(invalidated)) {
                     tryCatch(invalidated(), error = private$log_error)
                 }
                 settled <- alias$task$sharing$settled
                 if (is.function(settled)) tryCatch(settled(), error = private$log_error)
             }, add = TRUE)
-            if (!context_current || !private$valid(alias)) {
+            if (retry || !context_current || !private$valid(alias)) {
                 obsolete <- TRUE
                 return(invisible(NULL))
             }
             handler <- if (failed) alias$task$sharing$error else alias$task$sharing$callback
-            if (is.function(handler)) tryCatch(handler(value), error = private$log_error)
+            if (is.function(handler)) tryCatch({
+                if (cached && is.function(alias$task$sharing$cached)) value <- alias$task$sharing$cached(value)
+                handler(value)
+            }, error = private$log_error)
             invisible(NULL)
         },
         finish = function(entry, value, failed = FALSE) {
             if (isTRUE(entry$finished)) return(invisible(NULL))
             entry$finished <- TRUE
+            private$refreshed_peers[[entry$id]] <- NULL
             if (identical(private$entries$get(entry$key, NULL), entry)) {
                 private$entries$remove(entry$key)
             }
@@ -125,17 +152,41 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
             # Avoid repeating its filesystem work for a virtual-document burst.
             context_current <- private$current(entry$worker)
             valid <- if (context_current) Filter(private$valid, aliases) else list()
-            cacheable <- !failed && !isTRUE(entry$refresh_requested) &&
-                length(valid) > 0L && all(vapply(valid, function(alias) {
+            fresh <- !failed && !isTRUE(entry$refresh_requested) && length(valid) > 0L && !private$stopping
+            if (fresh && length(private$refreshed_peers)) {
+                cache_key <- private$completed_key(entry$worker$sharing)
+                # A partial result can supersede earlier catalogs even if the
+                # next document needs a new worker. Failed attachments can
+                # make explicit namespace requests differ; retry those exactly.
+                can_replace <- entry$worker$sharing$can_replace
+                equivalent <- !is.function(can_replace) || isTRUE(tryCatch(can_replace(value), error = function(e) FALSE))
+                replacement <- if (equivalent) list(value = value) else list(retry = TRUE)
+                for (peer in private$refreshed_peers) {
+                    if (identical(private$completed_key(peer$worker$sharing), cache_key)) {
+                        peer$replacement <- replacement
+                    }
+                }
+            }
+            cacheable <- fresh && all(vapply(valid, function(alias) {
                 isTRUE(tryCatch(alias$task$sharing$cacheable(value), error = function(e) FALSE))
             }, logical(1L)))
             if (cacheable && !private$stopping) {
                 # Reentrant requests from callbacks can use this result or queue
                 # an explicitly refreshed successor without joining finished work.
-                private$cache$set(entry$key, list(value = value, time = proc.time()[[3L]]))
+                # Package snapshots contain many small syntax objects. Their
+                # serialized size permits several import contexts in the same
+                # byte budget. Subscribers of the worker share its live value.
+                tryCatch({
+                    stored <- if (private$serialize_cache) serialize(value, NULL, xdr = FALSE) else value
+                    private$cache$set(private$completed_key(entry$worker$sharing),
+                        list(value = stored, time = proc.time()[[3L]]))
+                }, error = private$log_error)
             }
             private$launch_successor(entry)
-            for (alias in aliases) private$deliver(alias, value, failed, context_current)
+            replaced <- !is.null(entry$replacement)
+            if (replaced) value <- entry$replacement$value
+            for (alias in aliases) private$deliver(alias, value, failed && !replaced, context_current,
+                cached = replaced, retry = isTRUE(entry$replacement$retry))
             invisible(NULL)
         },
         synchronize = function() {
@@ -168,12 +219,14 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
     ),
     public = list(
         initialize = function(name, ..., max_cache_bytes = 32 * 1024^2,
-            max_cache_entries = 32L, cache_ttl = 60) {
+            max_cache_entries = 32L, cache_ttl = 60, serialize_cache = FALSE) {
             private$scheduler <- TaskManager$new(name, ...)
             private$entries <- collections::dict()
+            private$successors <- collections::dict()
             private$aliases <- collections::dict()
             private$cache <- ByteLruCache$new(max_cache_bytes, max_cache_entries)
             private$cache_ttl <- max(as.numeric(cache_ttl), 0)
+            private$serialize_cache <- isTRUE(serialize_cache)
         },
         #' @param task (`Task | NULL`) Work requested by this subscriber. Passing
         #'   `NULL` cancels its previous request for `id`.
@@ -187,17 +240,19 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
                 return(invisible(NULL))
             }
             key <- sharing$key
-            if (isTRUE(sharing$refresh)) private$cache$remove(key)
-            cached <- private$cache$get(key)
+            cache_key <- private$completed_key(sharing)
+            if (isTRUE(sharing$refresh)) private$invalidate_completed(key, cache_key)
+            cached <- private$cache$get(cache_key)
             if (!is.null(cached) && proc.time()[[3L]] - cached$time > private$cache_ttl) {
-                private$cache$remove(key)
+                private$cache$remove(cache_key)
                 cached <- NULL
             }
             if (!is.null(cached)) {
                 entry <- private$new_entry(key, task)
                 entry$finished <- TRUE
                 alias <- private$subscribe(id, task, entry)
-                private$deliver(alias, cached$value, context_current = private$current(task))
+                private$deliver(alias, if (private$serialize_cache) unserialize(cached$value) else cached$value,
+                    context_current = private$current(task), cached = TRUE)
                 return(invisible(NULL))
             }
             entry <- private$entries$get(key, NULL)
@@ -205,10 +260,12 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
                 if (!is.null(entry$worker$execution_started_at) &&
                         (isTRUE(sharing$refresh) || isTRUE(entry$refresh_requested))) {
                     entry$refresh_requested <- TRUE
-                    if (is.null(entry$successor)) {
-                        entry$successor <- private$new_entry(key, task, predecessor = entry)
+                    successor <- private$successors$get(entry$id, NULL)
+                    if (is.null(successor)) {
+                        successor <- private$new_entry(key, task, predecessor = entry)
+                        private$successors$set(entry$id, successor)
                     }
-                    entry <- entry$successor
+                    entry <- successor
                 }
                 private$subscribe(id, task, entry)
                 if (task$delay < entry$worker$delay) {
@@ -234,10 +291,11 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
         has = function(id) {
             private$aliases$has(id) || private$scheduler$has(id)
         },
-        promote = function(id) {
+        promote = function(id, refresh = FALSE) {
             alias <- private$aliases$get(id, NULL)
             if (is.null(alias)) private$scheduler$promote(id)
             else if (!isTRUE(alias$entry$finished)) {
+                if (refresh) private$invalidate_completed(alias$entry$key, private$completed_key(alias$task$sharing))
                 alias$entry$delay <- 0
                 alias$entry$worker$delay <- 0
                 if (isTRUE(alias$entry$scheduled)) private$scheduler$promote(alias$entry$id)
@@ -253,14 +311,15 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
             entry <- alias$entry
             private$remove_alias(alias)
             if (!entry$subscribers$size() && !isTRUE(entry$finished)) {
-                if (is.null(entry$successor) || !entry$successor$subscribers$size()) {
+                successor <- private$successors$get(entry$id, NULL)
+                if (is.null(successor) || !successor$subscribers$size()) {
                     private$retire(entry)
                 }
             }
             invisible(NULL)
         },
-        run_tasks = function() {
-            private$scheduler$run_tasks()
+        run_tasks = function(background_limit = Inf) {
+            private$scheduler$run_tasks(background_limit)
             private$synchronize()
             invisible(NULL)
         },
@@ -273,11 +332,18 @@ SharedTaskManager <- R6::R6Class("SharedTaskManager",
             private$scheduler$wait_timeout(max_timeout)
         },
         has_work = function() private$scheduler$has_work(),
+        work_counts = function() {
+            counts <- private$scheduler$work_counts()
+            counts[["queued"]] <- counts[["queued"]] + private$successors$size()
+            counts
+        },
         stop = function() {
             if (private$stopping) return(invisible(NULL))
             private$stopping <- TRUE
             private$aliases$clear()
             private$entries$clear()
+            private$successors$clear()
+            private$refreshed_peers <- list()
             private$cache$clear()
             private$scheduler$stop()
             invisible(NULL)

@@ -1100,7 +1100,7 @@ semantic_tokens_full_reply <- function(id, uri, workspace, document) {
 #' @noRd
 semantic_tokens_after_tail_edit <- function(parsed, document, request_range = NULL, workspace = NULL,
     config = semantic_interpolation_config(parsed)) {
-    line <- document$semantic_edit_line
+    line <- document_tail_edit_line(document)
     syntax <- parsed$syntax_data
     if (is.null(line) || is.null(syntax) || is.null(parsed$semantic_data) || isTRUE(parsed$has_line_directive)) return(NULL)
     missing <- parsed$partial_incomplete_lines
@@ -1159,19 +1159,41 @@ semantic_tokens_after_tail_edit <- function(parsed, document, request_range = NU
     c(before, suffix)
 }
 
+semantic_read_tokens <- function(parsed, edit, request_range = NULL) {
+    if (is.null(edit)) return(NULL)
+    if (!edit$standalone && (length(parsed$class_data$declarations) || !is.null(parsed$semantic_result_id))) return(NULL)
+    data <- parsed$semantic_data
+    if (!length(data$lines)) return(NULL)
+    rows <- range_line_indices(data$lines, edit$row, edit$row)
+    i <- rows[data$cols[rows] == edit$col & data$lengths[rows] == edit$old_width]
+    if (length(i) != 1L || i != rows[[length(rows)]]) return(NULL)
+    if (is.null(request_range)) {
+        encoded <- data$encoded
+        if (edit$width != edit$old_width) encoded[(i - 1) * 5 + 3] <- edit$width
+        return(encoded)
+    }
+    .Call("semantic_read_range_c", data,
+        as.integer(c(request_range$start$line, request_range$start$character)),
+        as.integer(c(request_range$end$line, request_range$end$character)),
+        as.integer(c(i, edit$width)), PACKAGE = "languageserver")$encoded
+}
+
 #' @inheritParams server-objects document
 #' @inheritParams optional-server-objects workspace
 #' @noRd
 semantic_pending_full <- function(parsed, document, workspace = NULL) {
-    if (is.null(document$semantic_edit_line)) return(NULL)
+    edit <- document_read_edit(document, parsed)
+    if (is.null(edit) && is.null(document_tail_edit_line(document))) return(NULL)
+    if (!class_s7_exports_current(parsed$class_data$declarations)) return(NULL)
     pending <- document$pending_semantic_result
     config <- semantic_interpolation_config(parsed)
     context <- semantic_interpolation_context(workspace, document, config)
     if (!is.null(pending) && identical(pending$version, document$version) && identical(pending$context, context)) return(pending$result)
-    encoded <- semantic_tokens_after_tail_edit(parsed, document, workspace = workspace, config = config)
+    encoded <- if (is.null(config)) semantic_read_tokens(parsed, edit)
+    if (is.null(encoded)) encoded <- semantic_tokens_after_tail_edit(parsed, document, workspace = workspace, config = config)
     if (is.null(encoded)) return(NULL)
     id <- get_content_hash(parse_cache_content(document$content))
-    if (!is.null(config)) id <- digest::digest(list(id, encoded), algo = "xxhash64")
+    if (!is.null(config) || !is.null(parsed$semantic_result_id)) id <- digest::digest(list(id, encoded), algo = "xxhash64")
     result <- list(data = encoded, resultId = id)
     document$pending_semantic_result <- list(version = document$version, context = context, result = result)
     result
@@ -1188,7 +1210,12 @@ semantic_tokens_range_reply <- function(id, uri, workspace, document, range) {
     parse_data <- workspace$get_parse_data(uri)
     if (is.null(parse_data)) return(NULL)
     if (!is.null(parse_data$version) && parse_data$version != document$version) {
-        encoded <- semantic_tokens_after_tail_edit(parse_data, document, range, workspace)
+        if (!class_s7_exports_current(parse_data$class_data$declarations)) return(NULL)
+        config <- semantic_interpolation_config(parse_data)
+        encoded <- if (is.null(config)) {
+            semantic_read_tokens(parse_data, document_read_edit(document, parse_data), range)
+        }
+        if (is.null(encoded)) encoded <- semantic_tokens_after_tail_edit(parse_data, document, range, workspace, config)
         if (is.null(encoded)) return(NULL)
         return(Response$new(id, result = list(data = encoded)))
     }

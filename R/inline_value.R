@@ -17,7 +17,7 @@ position_is_in_lsp_range <- function(document, row, col, request_range) {
 #' @inheritParams server-objects
 #' @noRd
 inline_value_reply <- function(id, uri, workspace, document, request_range) {
-    parse_data <- current_parse_data(uri, workspace, document)
+    parse_data <- read_range_parse_data(uri, workspace, document)
     if (is.null(parse_data)) return(NULL)
     indexed <- parse_data$range_data$variables
     if (!is.null(indexed)) {

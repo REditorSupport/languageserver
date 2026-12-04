@@ -190,6 +190,7 @@ TaskManager <- R6::R6Class("TaskManager",
         sessions = NULL,
         process_recent_first = NULL,
         max_running_tasks = NULL,
+        background_limit = Inf,
         session_idle_timeout = NULL,
         min_idle_sessions = NULL,
         cancelled_tasks = NULL,
@@ -465,14 +466,27 @@ TaskManager <- R6::R6Class("TaskManager",
             }
             invisible(NULL)
         },
-        run_tasks = function() {
+        run_tasks = function(background_limit = Inf) {
             if (private$stopping) return(invisible(NULL))
-            n <- max(private$max_running_tasks - private$running_tasks$size(), 0)
+            private$background_limit <- background_limit
+            running <- private$running_tasks$size()
+            n <- max(private$max_running_tasks - running, 0)
             if (n == 0L) return(invisible(NULL))
 
             pending_ids <- private$schedule()$ids
             if (!length(pending_ids)) return(invisible(NULL))
 
+            if (background_limit < private$max_running_tasks) {
+                # schedule() puts promoted requests first. Let a provider
+                # waiting on metadata use any free slot in the normal pool.
+                promoted <- if (private$promoted_tasks$size()) {
+                    length(intersect(pending_ids, private$promoted_tasks$keys()))
+                } else {
+                    0L
+                }
+                n <- min(n, max(background_limit - running, promoted))
+                if (n <= 0L) return(invisible(NULL))
+            }
             if (length(pending_ids) > n) {
                 pending_ids <- pending_ids[seq_len(n)]
             }
@@ -598,6 +612,10 @@ TaskManager <- R6::R6Class("TaskManager",
             if (private$stopping ||
                     private$running_tasks$size() >= private$max_running_tasks) return(max_timeout)
             schedule <- private$schedule()
+            if (private$running_tasks$size() >= private$background_limit &&
+                    (!private$promoted_tasks$size() || !length(intersect(schedule$ids, private$promoted_tasks$keys())))) {
+                return(max_timeout)
+            }
             if (length(schedule$ids)) {
                 available <- !isTRUE(private$use_session) || any(vapply(private$sessions, function(session) {
                     identical(tryCatch(session$get_state(), error = function(e) NULL), "idle")
@@ -611,6 +629,11 @@ TaskManager <- R6::R6Class("TaskManager",
         has_work = function() {
             private$pending_tasks$size() > 0L ||
                 private$running_tasks$size() > 0L
+        },
+        work_counts = function() {
+            # A superseded task can still occupy a worker during its cancellation grace.
+            c(queued = private$pending_tasks$size(),
+                running = private$running_tasks$size() - private$superseded_tasks$size())
         },
         stop = function() {
             if (private$stopping) return(invisible(NULL))

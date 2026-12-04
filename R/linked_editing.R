@@ -56,7 +56,7 @@ roxygen_parameter_ranges <- function(document, definition_row) {
 
 #' Index definition and documentation intervals once per document version
 #' @inheritParams server-objects
-#' @param parse_data Parsed definitions and class declarations for this document version.
+#' @param parse_data Parsed definitions and class declarations whose ranges are valid for the current document.
 #' @noRd
 linked_editing_index <- function(parse_data, document) {
     cached <- parse_data$linked_editing_cache
@@ -114,8 +114,9 @@ linked_editing_range_reply <- function(id, uri, workspace, document, point) {
         return(Response$new(id, result = NULL))
     }
 
-    parse_data <- current_parse_data(uri, workspace, document)
-    if (is.null(parse_data)) return(NULL)
+    parse_data <- read_range_parse_data(uri, workspace, document, standalone = TRUE)
+    if (is.null(parse_data) || (!is.null(parse_data$version) && parse_data$version != document$version &&
+                !class_s7_exports_current(parse_data$class_data$declarations))) return(NULL)
     syntax <- parse_data$syntax_data
     indexed <- linked_editing_index(parse_data, document)
     candidates <- which(indexed$starts <= point$line & indexed$ends >= point$line)

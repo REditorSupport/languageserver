@@ -124,18 +124,29 @@ package_resolution_request <- function(packages, namespace_packages, prepare, pr
     request
 }
 
-package_resolution_cacheable <- function(result, request) {
+package_resolution_attached <- function(result, request) {
     requested <- list(packages = request$packages, namespace_packages = request$namespace_packages)
-    if (!isTRUE(request$installations$complete) || !is.list(result) ||
-            !identical(result$requested, requested) ||
-            !all(request$packages %in% result$packages)) return(FALSE)
+    is.list(result) && identical(result$requested, requested) && all(request$packages %in% result$packages)
+}
+
+package_resolution_cacheable <- function(result, request) {
+    if (!isTRUE(request$installations$complete) || !package_resolution_attached(result, request)) return(FALSE)
     # Hooks can attach additional packages beyond DESCRIPTION dependencies.
     # Such results remain useful, but need a new isolated worker next time.
     if (!all(result$packages %in% request$installations$packages)) return(FALSE)
     catalog_ok <- function(catalog, members = FALSE) {
-        is.list(catalog) && identical(catalog$schema, 1L) && is.null(catalog$error) &&
-            ((is.null(catalog$preparation_error) && !isTRUE(catalog$dataset_only)) ||
-                    (members && member_bounded_s7_snapshot(catalog, request$installations$packages)))
+        if (!is.list(catalog) || !identical(catalog$schema, 1L) || !is.null(catalog$error)) return(FALSE)
+        if (!is.null(catalog$identity) && !package_metadata_cache_allowed(catalog$identity)) return(FALSE)
+        # Load hooks can bring in namespaces without attaching them. Reusing
+        # their registrations or class descriptors requires tracking their files.
+        tracked <- request$installations$packages
+        contexts <- catalog$identity$context$packages
+        if (!all(vapply(contexts, function(entry) {
+            is.list(entry) && isTRUE(entry$package %in% tracked)
+        }, logical(1L)))) return(FALSE)
+        if (!all(c(names(catalog$s4_dependencies), names(catalog$s7_dependencies)) %in% tracked)) return(FALSE)
+        (is.null(catalog$preparation_error) && !isTRUE(catalog$dataset_only)) ||
+            (members && member_bounded_s7_snapshot(catalog, tracked))
     }
     if (isTRUE(request$prepare)) {
         required <- unique(c(setdiff(result$packages, startup_packages), request$namespace_packages))
@@ -166,6 +177,25 @@ package_task_sharing <- function(self, uri, document, request, callback, error, 
     }
     sharing <- new.env(parent = emptyenv())
     sharing$key <- digest::digest(request, algo = "xxhash64")
+    attached <- setdiff(request$packages, startup_packages)
+    if (length(attached)) {
+        # A cacheable result proves every requested attachment succeeded.
+        # Qualifying those same packages loads no new namespace or member
+        # model. Keep exact worker inputs until attachment has succeeded, and
+        # keep startup qualifiers because they can request extra member models.
+        namespaces <- setdiff(request$namespace_packages, attached)
+        if (!identical(namespaces, request$namespace_packages)) {
+            cache_request <- request
+            cache_request$namespace_packages <- namespaces
+            sharing$cache_key <- digest::digest(cache_request, algo = "xxhash64")
+        }
+        sharing$cached <- function(value) {
+            if (!identical(value$requested$namespace_packages, request$namespace_packages)) {
+                value$requested$namespace_packages <- request$namespace_packages
+            }
+            value
+        }
+    }
     sharing$refresh <- refresh
     sharing$valid <- function() {
         current_document() &&
@@ -183,12 +213,14 @@ package_task_sharing <- function(self, uri, document, request, callback, error, 
     sharing$error <- error
     sharing$complete <- callback
     sharing$fail <- error
+    sharing$can_replace <- function(result) package_resolution_attached(result, request)
     sharing$cacheable <- function(result) package_resolution_cacheable(result, request)
-    sharing$invalidated <- function() {
+    sharing$invalidated <- function(force = TRUE) {
         if (!current_document()) return(invisible(NULL))
         # An obsolete metadata result cannot satisfy an earlier save/refresh.
         # Retain that request through pending parses; current buffers can retry
         # immediately using their accepted imports and the new installations.
+        refresh <- force || isTRUE(document$member_refresh)
         document$member_refresh <- TRUE
         parsed <- document$parse_data
         if (is.null(parsed) || !identical(parsed$version, document$version) ||
@@ -197,11 +229,15 @@ package_task_sharing <- function(self, uri, document, request, callback, error, 
                 is.null(self$resolve_task_manager)) return(invisible(NULL))
         packages <- if (is.null(requested)) request$packages else requested$packages
         namespace_packages <- if (is.null(requested)) request$namespace_packages else requested$namespace_packages
+        document$member_refresh <- refresh
         self$resolve_task_manager$add_task(uri,
             resolve_task(self, uri, document, packages, namespace_packages = namespace_packages))
         document$member_refresh <- FALSE
         invisible(NULL)
     }
+    # An incompatible peer has already refreshed this group. Retry the exact
+    # input without invalidating any other workers that started after the save.
+    sharing$retry <- function() sharing$invalidated(force = FALSE)
     sharing$settled <- function() s3_queue_ready(self, uri)
     sharing
 }

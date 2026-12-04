@@ -1428,10 +1428,10 @@ basic_name_completion_reply <- function(id, workspace, document, point, capabili
 #' @param point Cursor position in `document` as a zero-based row and code-point column.
 #' @returns (`Response`) Completion items and an indication of whether the list is incomplete.
 #' @noRd
-completion_reply <- function(id, uri, workspace, document, point, capabilities, embedded = FALSE) {
-    context <- if (!embedded) glue_cursor_context(document, point, workspace)
+completion_reply <- function(id, uri, workspace, document, point, capabilities, embedded = FALSE, namespace = NULL) {
+    context <- if (!embedded && is.null(namespace)) glue_cursor_context(document, point, workspace)
     if (!is.null(context)) return(glue_completion_reply(id, uri, workspace, context, capabilities))
-    if (!check_scope(uri, document, point) &&
+    if (is.null(namespace) && !check_scope(uri, document, point) &&
             (!isTRUE(lsp_settings$get("member_completion")) || is.null(member_cursor(document, point)))) {
         paths <- source_path_completion(document, point, workspace)
         if (!is.null(paths)) return(Response$new(id, result = paths))
@@ -1451,20 +1451,22 @@ completion_reply <- function(id, uri, workspace, document, point, capabilities, 
     }
 
     t0 <- Sys.time()
-    snippet_support <- isTRUE(capabilities$completionItem$snippetSupport) &&
-        lsp_settings$get("snippet_support")
-    nmax <- lsp_settings$get("max_completions")
-    if (isTRUE(lsp_settings$get("member_completion"))) {
-        members <- tryCatch(member_completion(uri, workspace, document, point,
-                snippet_support, nmax, completion_label_details_enabled(capabilities)), error = function(e) {
+    if (is.null(namespace) && isTRUE(lsp_settings$get("member_completion"))) {
+        members <- tryCatch(member_completion_reply(id, uri, workspace, document, point, capabilities),
+            error = function(e) {
                 logger$info("static member completion:", e)
                 NULL
             })
-        if (!is.null(members)) return(Response$new(id, result = list(
-            isIncomplete = isTRUE(attr(members, "truncated")), items = unname(members))))
+        if (!is.null(members)) return(members)
     }
 
-    token_result <- completion_token(document, point)
+    snippet_support <- isTRUE(capabilities$completionItem$snippetSupport) &&
+        lsp_settings$get("snippet_support")
+    nmax <- lsp_settings$get("max_completions")
+    token_result <- if (is.null(namespace)) completion_token(document, point) else list(
+        package = namespace$receiver, accessor = namespace$operator, token = namespace$prefix,
+        full_token = paste0(namespace$receiver, namespace$operator, namespace$prefix),
+        range = list(start = list(row = point$row, col = point$col - nchar(namespace$prefix)), end = point))
 
     full_token <- token_result$full_token
     token <- token_result$token

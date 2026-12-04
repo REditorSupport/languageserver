@@ -1,5 +1,5 @@
-# Topic summaries record general inheritance references and their parameter sections.
-index_cache_version <- 26L
+# Rebuild the index with compact S3 summaries and roxygen inheritance references.
+index_cache_version <- 27L
 
 #' Recognize a package without recursively searching a workspace
 #' @noRd
@@ -430,7 +430,7 @@ index_shallow_summary <- function(path, content, workspace_root, metadata = NULL
     hint_names <- unique(attr(hints, "occurrences", exact = TRUE)$type)
     hint_uri <- attr(hints, "uri", exact = TRUE)
     uri <- path_to_uri(path)
-    list(
+    summary <- list(
         uri = uri,
         path = path,
         size = as.numeric(size),
@@ -453,7 +453,7 @@ index_shallow_summary <- function(path, content, workspace_root, metadata = NULL
         functions = functions,
         s4_declarations = if (is.null(parse_data)) s4_declarations(expressions, content, incomplete_lines) else
             parse_data$s4_declarations,
-        s3 = s3_index_summary(content, path_to_uri(path), if (length(incomplete_lines)) expressions else statements,
+        s3 = s3_index_summary(content, uri, if (length(incomplete_lines)) expressions else statements,
             parse_data, incomplete_lines = incomplete_lines, hints = hints, classes = classes),
         sources = sources,
         source_candidates = source_candidates,
@@ -461,6 +461,16 @@ index_shallow_summary <- function(path, content, workspace_root, metadata = NULL
         parse_error = parse_error,
         package_root = index_package_root(path, workspace_root)
     )
+    # Functions and nested expressions keep srcrefs to this shallow parse.
+    # Their physical source is used by S3, but the full token table is only
+    # needed while constructing the summary. Never mutate a caller's parse.
+    if (is.null(parse_data)) {
+        source <- attr(expressions, "srcfile", exact = TRUE)
+        if (inherits(source, "srcfilecopy") && exists("parseData", source, inherits = FALSE)) {
+            rm("parseData", envir = source)
+        }
+    }
+    summary
 }
 
 #' Check that cached source calls still resolve to the same files

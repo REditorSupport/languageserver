@@ -371,6 +371,22 @@ follow-up versus 2.42 MB on the base in a worker that also loaded data.table,
 dplyr and shiny. The additional dispatch metadata is still present after
 the lookup optimizations.
 
+## Class worker
+
+Measure class member and inheritance indexing with the same source checkout
+and saved output reference for both installations. The script checks the
+complete class maps, declarations, semantic tokens, definitions and reference
+positions. It includes shifted declarations, a changed member and a nested
+class that takes the XML fallback.
+
+```sh
+R_LIBS=/path/to/parent Rscript --vanilla inst/benchmarks/class-worker.R /path/to/source parent.csv class-facts.rds
+R_LIBS=/path/to/branch Rscript --vanilla inst/benchmarks/class-worker.R /path/to/source branch.csv class-facts.rds
+```
+
+`total_ms` measures the full worker parse, `class_ms` measures final class map
+assembly, and `xml` counts source XML encodings during the parse.
+
 ## Member metadata workers
 
 Run these against separately installed revisions, without concurrent tests or
@@ -690,6 +706,30 @@ distinct text. With `--wait-parse`, `elapsed_ms`, `full_ms`, and `outline_ms`
 measure time since the edit to the viewport, full tokens, and document symbols
 respectively, requested in that order.
 
+To measure namespace completion and the document outline after the same edit,
+open a real source file and type `stats::` through `stats::median` at EOF.
+Use the same source path with both installed revisions.
+
+```sh
+python3 inst/benchmarks/typing.py /path/to/library --namespace-edits R/completion.R --fresh-rounds --rounds 3 --pause .02
+```
+
+`elapsed_ms` measures the edit through the decoded completion reply.
+`outline_ms` measures the same edit through the subsequent outline reply.
+The probe checks completion labels and compares every outline, including
+symbol locations, with the accepted outline for that round.
+
+## Foreground syntax parsing
+
+Run `Rscript inst/benchmarks/tree-sitter-foreground.R` with `R_LIBS` pointing
+at the revision to measure. It times the first and repeated cursor requests
+on ordinary, dense, incomplete, deeply nested, and large sources. The server
+checks a 25 ms deadline during foreground parsing and input reads. Measured
+request time also includes input preparation and parser cleanup. Sources
+over 1 MiB or 65,536 source lines and expired parses use the ordinary provider
+fallback. A later edit can enable the fast path again.
+Background R analysis can still use a full syntax tree.
+
 ## Workspace startup
 
 `workspace-loading.py` generates 3,000 R files with 1,000 lines each and sends
@@ -764,3 +804,41 @@ returned completion items, reference locations or rename edits along with
 latency. On the 1,000-call dense reference and rename fixture, master at
 `d1d1e53` returns one location for the first query. With interpolation support
 the same query returns 45, including the declaration.
+
+### Package metadata under limited worker concurrency
+
+Run the same package fixture on Windows, macOS or Linux with an installed build.
+Use an empty fixture directory and a fresh cache directory outside the fixture.
+Run the command twice per revision to measure a cold launch and a warm launch.
+Point both revisions at the same fixture directory; use a separate cache for each.
+
+```sh
+python inst/benchmarks/workspace-loading.py /path/to/R/library --metadata-resources \
+  --root /path/to/fixture --cache-dir /path/to/cache-for-this-revision \
+  --cores 4 --heap-mib 768
+```
+
+The default 48 package sources exercise eight overlapping attachment orders
+using the server's existing package dependencies. The client opens a source,
+checks its outline and all 48 workspace symbols, and sends lightweight requests
+until source indexing and metadata processing are idle. The JSON result gives
+median and p95 response times during source indexing and during the remaining
+work, along with observed worker concurrency and memory peaks. The sampler uses
+the existing R dependency `ps` to measure the main server and descendant RSS
+(working sets on Windows) every 200 ms. Shared pages can appear in more than one
+process, and peaks between samples can be missed.
+
+`--cores` bounds each scheduler using its production CPU fraction and existing
+maximum. `--heap-mib` sets `R_MAX_VSIZE` for each R process. The report records
+the effective ceilings. These controls model a constrained launch; OS CPU
+affinity and total machine RAM depend on the host.
+
+At server startup, a third member worker requires at least 4 GiB of available
+system memory. Below that threshold, or when the OS cannot report available
+memory, the pool allows up to two. The CPU fraction can lower either ceiling.
+In six alternating warm runs of the 48-file fixture on macOS, allowing three
+member workers instead of two reduced median time to idle from 9.31 to 7.68 s
+and raised median peak process-family RSS from 2.65 to 3.14 GiB. The 4 GiB
+startup threshold provides a scheduling margin above the observed peaks.
+Actual memory use can exceed that threshold as packages and other processes
+allocate memory.

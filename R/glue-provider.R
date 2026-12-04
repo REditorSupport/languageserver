@@ -16,7 +16,8 @@ glue_fragment_document <- function(document, fragment) {
         # A .qmd host still contains an ordinary R expression at this point.
         inner <- Document$new("untitled:glue-expression.R", "r", document$version, fragment$content)
         inner$uri <- document$uri
-        data <- parse_document(document$uri, fragment$content, include_xml = FALSE)
+        data <- parse_document(document$uri, fragment$content, include_xml = FALSE,
+            recovery_tree = tree_sitter_foreground)
         data$version <- document$version
         inner$update_parse_data(data)
         cache$set(key, inner, additional_bytes = as.numeric(utils::object.size(as.list(data))))

@@ -14,6 +14,8 @@
 #include "json.h"
 #include "member.h"
 #include "parse_xml.h"
+#include "document-tree.h"
+#include <R_ext/Visibility.h>
 
 #ifdef _WIN32
 
@@ -36,6 +38,15 @@ SEXP process_is_detached(void) {
 #endif
 
 static const R_CallMethodDef CallEntries[] = {
+    {"ls_tree_new", (DL_FUNC) &ls_tree_new, 1},
+    {"ls_tree_new_bounded", (DL_FUNC) &ls_tree_new_bounded, 3},
+    {"ls_tree_release", (DL_FUNC) &ls_tree_release, 1},
+    {"ls_tree_edit", (DL_FUNC) &ls_tree_edit, 4},
+    {"ls_tree_cursor", (DL_FUNC) &ls_tree_cursor, 2},
+    {"ls_tree_selection", (DL_FUNC) &ls_tree_selection, 2},
+    {"ls_tree_gap", (DL_FUNC) &ls_tree_gap, 2},
+    {"ls_tree_plain_token", (DL_FUNC) &ls_tree_plain_token, 2},
+    {"ls_tree_read_name", (DL_FUNC) &ls_tree_read_name, 2},
     {"find_unbalanced_bracket", (DL_FUNC) &find_unbalanced_bracket, 4},
     {"new_bracket_scan_cache_c", (DL_FUNC) &new_bracket_scan_cache_c, 0},
     {"find_unbalanced_bracket_cached_c", (DL_FUNC) &find_unbalanced_bracket_cached_c, 5},
@@ -86,6 +97,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"signature_call_bracket_c", (DL_FUNC) &signature_call_bracket_c, 5},
     {"semantic_token_delta_c", (DL_FUNC) &semantic_token_delta_c, 2},
     {"semantic_token_range_c", (DL_FUNC) &semantic_token_range_c, 3},
+    {"semantic_read_range_c", (DL_FUNC) &semantic_read_range_c, 4},
     {"range_line_bounds_c", (DL_FUNC) &range_line_bounds_c, 3},
     {"symbol_assignment_rows_c", (DL_FUNC) &symbol_assignment_rows_c, 2},
     {"range_provider_index_c", (DL_FUNC) &range_provider_index_c, 2},
@@ -96,7 +108,7 @@ static const R_CallMethodDef CallEntries[] = {
     {NULL, NULL, 0}
 };
 
-void R_init_languageserver(DllInfo *dll) {
+void attribute_visible R_init_languageserver(DllInfo *dll) {
 #ifdef _WIN32
     _setmode(_fileno(stdout), _O_BINARY);
 #endif

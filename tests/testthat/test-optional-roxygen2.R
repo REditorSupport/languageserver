@@ -75,3 +75,52 @@ test_that("source documentation caches follow roxygen2 availability changes", {
     expect_false(identical(owner$analysis_caches[["source-documentation"]]$values, available_cache))
     expect_identical(state$parses, 1L)
 })
+
+test_that("closed file indexing renders only the requested source documentation", {
+    renders <- character()
+    original <- convert_comment_to_documentation
+    testthat::local_mocked_bindings(
+        roxygen2_namespace = function() NULL,
+        convert_comment_to_documentation = function(comment) {
+            renders <<- c(renders, comment[[1L]])
+            original(comment)
+        }, .package = "languageserver")
+    text <- c("#' Original documentation for indexed_target.", "indexed_target <- function(x) x",
+        "#' Current documentation for indexed_target.", "#' @param x The input.",
+        "indexed_target <- function(x) x + 1",
+        "indexed_target <- function(x) x + 2",
+        "# Other indexed topic.", "other <- 3")
+    doc <- Document$new("file:///indexed-docs.R", content = text)
+    workspace <- list(parse_cache = list(has = function(...) FALSE))
+    server <- list(get_workspace = function(...) workspace)
+    testthat::local_mocked_bindings(create_task = function(target, args, ...) args,
+        .package = "languageserver")
+    args <- parse_task(server, doc$uri, doc)
+    expect_true(args$defer_documentation)
+    parsed <- do.call(parse_document, args)
+    expect_length(renders, 0L)
+    doc$parse_data <- unserialize(serialize(parsed, NULL))
+    docs <- collections::dict()
+    docs$set(doc$uri, doc)
+    global <- GlobalEnv$new(docs)
+
+    expect_null(global$get_documentation("unknown"))
+    expect_length(renders, 0L)
+    help <- global$get_documentation("indexed_target")
+    expect_identical(help, "Current documentation for indexed_target.  \n@param x The input.")
+    expect_identical(global$get_documentation("indexed_target"), help)
+    expect_identical(renders, text[[3L]])
+    expect_identical(global$get_documentation("other"), "Other indexed topic.")
+    expect_identical(renders, text[c(3L, 7L)])
+
+    eager <- parse_document(doc$uri, text)
+    expect_identical(eager$documentation$indexed_target, help)
+    expect_identical(eager$documentation$other, global$get_documentation("other"))
+
+    doc$set_content(1L, c("#' After an edit.", "indexed_target <- function() 1"))
+    doc$did_open()
+    expect_false(parse_task(server, doc$uri, doc)$defer_documentation)
+    doc$parse_data <- parse_document(doc$uri, doc$content, defer_documentation = TRUE)
+    expect_identical(global$get_documentation("indexed_target"), "After an edit.")
+    expect_null(global$get_documentation("other"))
+})

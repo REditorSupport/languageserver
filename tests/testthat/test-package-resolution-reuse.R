@@ -202,6 +202,163 @@ test_that("Attachment order and namespace requests keep distinct resolution jobs
     expect_identical(third$requested_packages$namespace_packages, "processx")
 })
 
+test_that("Completed jobs serve redundant attached qualifiers with each document's exact request", {
+    fixture <- package_reuse_fixture(members = TRUE, s3 = TRUE)
+    received <- new.env(parent = emptyenv())
+    apply_result <- resolve_callback
+    testthat::local_mocked_bindings(resolve_callback = function(self, uri, version, packages) {
+        kind <- if (length(packages$s3)) "s3" else "members"
+        received[[paste(uri, kind)]] <- packages$requested
+        apply_result(self, uri, version, packages)
+    }, .package = "languageserver")
+
+    # Exercise both directions, starting a fresh context by reversing library order.
+    for (i in 1:2) {
+        packages <- if (i == 1L) c("callr", "ps", "stats") else c("ps", "callr", "stats")
+        namespaces <- list(c("R6", "processx"), c("callr", "R6", "ps", "processx"))
+        package_reuse_document(fixture, paste0("first", i), packages, namespaces[[i]])
+        package_reuse_start(fixture)
+        expect_length(fixture$state$processes, 2L * i)
+        package_reuse_finish(fixture, tail(fixture$state$processes, 2L))
+        cached <- package_reuse_document(fixture, paste0("cached", i), packages, namespaces[[3L - i]])
+        for (kind in c("s3", "members")) {
+            expect_identical(received[[paste(cached$uri, kind)]], cached$requested_packages)
+        }
+        package_reuse_start(fixture)
+        expect_length(fixture$state$processes, 2L * i)
+    }
+
+    # Explicitly qualifying an attached startup package needs its full member model.
+    package_reuse_document(fixture, "qualified-startup", packages, c("R6", "processx", "stats"))
+    package_reuse_start(fixture)
+    expect_length(fixture$state$processes, 5L)
+    expect_true(fixture$state$processes[[5L]]$args$prepare)
+})
+
+test_that("Unproven and failed attachments preserve qualified worker inputs", {
+    fixture <- package_reuse_fixture(members = TRUE, s3 = TRUE)
+    plain <- package_reuse_document(fixture, "plain")
+    qualified <- package_reuse_document(fixture, "qualified", namespace_packages = "callr")
+    package_reuse_start(fixture)
+    expect_length(fixture$state$processes, 4L)
+    for (prepare in c(FALSE, TRUE)) {
+        jobs <- Filter(function(p) identical(p$args$prepare, prepare), fixture$state$processes)
+        expect_identical(lapply(jobs, function(p) p$args$namespace_packages),
+            list(plain$requested_packages$namespace_packages, qualified$requested_packages$namespace_packages))
+    }
+    # library() can fail in an attachment hook even when asNamespace() succeeds.
+    package_reuse_finish(fixture, transform = function(result, process) {
+        result$packages <- setdiff(result$packages, "callr")
+        result
+    })
+    package_reuse_document(fixture, "retry", namespace_packages = "callr")
+    package_reuse_start(fixture)
+    expect_length(fixture$state$processes, 6L)
+})
+
+test_that("a late qualified worker uses the newest successful refresh even when it cannot be cached", {
+    fixture <- package_reuse_fixture(members = TRUE, s3 = TRUE)
+    qualified <- package_reuse_document(fixture, "qualified", namespace_packages = "callr")
+    package_reuse_start(fixture)
+    old <- fixture$state$processes
+    saved <- package_reuse_document(fixture, "saved")
+    for (generation in c("first refresh", "uncacheable refresh")) {
+        saved$member_refresh <- TRUE
+        package_reuse_parse(fixture, saved)
+        package_reuse_start(fixture)
+        fresh <- tail(fixture$state$processes, 2L)
+        package_reuse_finish(fixture, fresh, transform = function(result, process) {
+            catalogs <- if (process$args$prepare) "members" else "s3"
+            result[[catalogs]]$callr$generation <- generation
+            result[[catalogs]]$callr$identity$cacheable <- generation == "first refresh"
+            result
+        })
+        expect_identical(fixture$workspace$s3_metadata$catalog("callr")$generation, generation)
+        expect_identical(fixture$workspace$member_metadata$catalog("callr")$generation, generation)
+    }
+
+    package_reuse_finish(fixture, old)
+    expect_identical(qualified$loaded_packages, saved$loaded_packages)
+    expect_identical(fixture$workspace$s3_metadata$catalog("callr")$generation, "uncacheable refresh")
+    expect_identical(fixture$workspace$member_metadata$catalog("callr")$generation, "uncacheable refresh")
+    expect_false(fixture$server$resolve_task_manager$has_work())
+    package_reuse_document(fixture, "next")
+    package_reuse_start(fixture)
+    expect_length(fixture$state$processes, 8L)
+})
+
+test_that("a late qualified worker retries its exact request when a refresh failed to attach its package", {
+    fixture <- package_reuse_fixture(members = TRUE, s3 = TRUE)
+    qualified <- package_reuse_document(fixture, "qualified", namespace_packages = "callr")
+    package_reuse_start(fixture)
+    old <- fixture$state$processes
+    plain <- package_reuse_document(fixture, "plain")
+    plain$member_refresh <- TRUE
+    package_reuse_parse(fixture, plain)
+    package_reuse_start(fixture)
+    package_reuse_finish(fixture, fixture$state$processes[3:4], transform = function(result, process) {
+        result$packages <- setdiff(result$packages, "callr")
+        result$members$callr <- result$s3$callr <- NULL
+        if (process$args$prepare_s3) result$s3$base$generation <- "after refresh"
+        result
+    })
+    package_reuse_finish(fixture, old)
+    expect_identical(fixture$workspace$s3_metadata$catalog("base")$generation, "after refresh")
+    expect_null(fixture$workspace$s3_metadata$catalog("callr"))
+    expect_null(fixture$workspace$member_metadata$catalog("callr"))
+
+    package_reuse_start(fixture)
+    expect_length(fixture$state$processes, 6L)
+    retry <- fixture$state$processes[5:6]
+    for (process in retry) expect_identical(process$args$namespace_packages, "callr")
+    package_reuse_finish(fixture, retry, transform = function(result, process) {
+        result$packages <- setdiff(result$packages, "callr")
+        catalogs <- if (process$args$prepare) "members" else "s3"
+        result[[catalogs]]$callr$generation <- "qualified namespace"
+        result
+    })
+    expect_false("callr" %in% qualified$loaded_packages)
+    expect_identical(fixture$workspace$s3_metadata$catalog("callr")$generation, "qualified namespace")
+    expect_identical(fixture$workspace$member_metadata$catalog("callr")$generation, "qualified namespace")
+    expect_false(fixture$server$resolve_task_manager$has_work())
+    expect_false(fixture$server$member_task_manager$has_work())
+})
+
+test_that("S3-only workers share implicit startup namespaces with exact subscriber requests", {
+    fixture <- package_reuse_fixture(members = TRUE, s3 = TRUE)
+    received <- new.env(parent = emptyenv())
+    apply_result <- resolve_callback
+    testthat::local_mocked_bindings(resolve_callback = function(self, uri, version, packages) {
+        if (length(packages$s3)) received[[uri]] <- packages$requested
+        apply_result(self, uri, version, packages)
+    }, .package = "languageserver")
+    first <- package_reuse_document(fixture, "first", "callr", c("utils", "ps", "stats", "processx"))
+    second <- package_reuse_document(fixture, "second", "callr", c("base", "ps", "processx"))
+    reverse <- package_reuse_document(fixture, "reverse", "callr", c("processx", "utils", "ps"))
+    package_reuse_start(fixture)
+    jobs <- lapply(fixture$state$processes, function(proc) proc$args)
+    members <- vapply(jobs, `[[`, FALSE, "prepare")
+    expect_equal(sum(members), 3L)
+    expect_equal(sum(!members), 2L)
+    s3_names <- lapply(jobs[!members], `[[`, "namespace_packages")
+    expect_true(any(vapply(s3_names, identical, FALSE, c("ps", "processx"))))
+    expect_true(any(vapply(s3_names, identical, FALSE, c("processx", "ps"))))
+    for (doc in list(first, second, reverse)) {
+        expect_true(any(vapply(jobs[members], function(job) {
+            identical(job$namespace_packages, doc$requested_packages$namespace_packages)
+        }, FALSE)))
+    }
+    package_reuse_finish(fixture)
+    for (doc in list(first, second, reverse)) expect_identical(received[[doc$uri]], doc$requested_packages)
+
+    # The cached S3 result also carries the new subscriber's exact request.
+    cached <- package_reuse_document(fixture, "cached", "callr", c("stats", "ps", "processx", "methods"))
+    expect_identical(received[[cached$uri]], cached$requested_packages)
+    package_reuse_start(fixture)
+    expect_length(fixture$state$processes, 6L)
+    expect_true(fixture$state$processes[[6L]]$args$prepare)
+})
+
 test_that("Closing one subscriber preserves shared work and closing the last cancels it", {
     for (running in c(FALSE, TRUE)) {
         fixture <- package_reuse_fixture(members = TRUE, s3 = TRUE)

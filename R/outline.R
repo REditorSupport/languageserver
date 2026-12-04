@@ -26,6 +26,40 @@ outline_parse_data <- function(syntax) {
     )
 }
 
+# Editing one standalone read leaves declarations, comments and blocks in
+# place. Sections can end on this line, so recompute their ranges from the
+# current text. Incomplete middle statements can affect recovery of a suffix.
+#' @inheritParams server-objects
+#' @noRd
+outline_after_single_access <- function(document, parsed) {
+    row <- document$single_edit_line
+    if (is.null(row) || !isTRUE(document$is_open) || is.null(parsed$outline_data) ||
+            !identical(parsed, document$parse_data) || isTRUE(parsed$has_line_directive)) return(FALSE)
+    if (isTRUE(document_read_edit(document, parsed)$standalone)) return(TRUE)
+    tail <- !is.null(document_tail_edit_line(document))
+    if (isTRUE(parsed$parse_error) && (!tail || !identical(parsed$partial_incomplete_lines, row))) return(FALSE)
+    old <- trimws(document$parsed_content[[row + 1L]])
+    if (tail) {
+        if (nzchar(old) && !grepl("^[[:alpha:].][[:alnum:]_.]*((:{2,3}|[$@])[[:alnum:]_.]*)?$", old)) return(FALSE)
+    } else if (!grepl("^[[:alpha:].][[:alnum:]_.]*[[:blank:]]*(:{2,3}|[$@])[[:blank:]]*[[:alpha:].][[:alnum:]_.]*$", old)) {
+        return(FALSE)
+    }
+    syntax <- parsed$syntax_data
+    line_number <- row + 1L
+    roots <- syntax$roots[syntax$line1[syntax$roots] <= line_number & syntax$line2[syntax$roots] >= line_number]
+    if (!tail && length(roots) != 1L) return(FALSE)
+    if (any(syntax$line1[roots] != line_number | syntax$line2[roots] != line_number)) return(FALSE)
+    line <- trimws(document$line0(row), which = "right")
+    if (!grepl("::|[$@]", line)) return(FALSE)
+    access <- document_tree_access(document, list(row = row, col = nchar(line)))
+    if (!isTRUE(access$standalone)) return(FALSE)
+    if (tail) return(TRUE)
+    if (!nzchar(access$prefix)) return(FALSE)
+    # The editor grammar also recognizes some expressions rejected by R.
+    read <- tryCatch(str2lang(line), error = function(e) NULL)
+    is.call(read) && length(read) == 3L && is.symbol(read[[2L]]) && is.symbol(read[[3L]])
+}
+
 #' Group local function declarations by the visible function that contains them
 #' @noRd
 outline_nested_functions <- function(syntax, assignments) {

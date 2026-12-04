@@ -117,8 +117,9 @@ test_that("initialized queues discovery and handles requests before scanning fil
 })
 
 test_that("background discovery streams caches in bounded batches and honors settings", {
+    # Test the file-count limit independently of the runner's wall-clock speed.
     workspace_loading_settings(index_persistent_cache = TRUE, index_batch_size = 2L,
-        index_include = "**/*.R", index_max_files = 10000L)
+        index_time_budget_ms = Inf, index_include = "**/*.R", index_max_files = 10000L)
     root <- withr::local_tempdir()
     paths <- file.path(root, paste0(seq_len(5L), ".R"))
     for (path in paths) writeLines("cached <- function(x) x", path)

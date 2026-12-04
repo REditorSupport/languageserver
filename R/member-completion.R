@@ -294,13 +294,15 @@ member_index_bindings <- function(items) {
 # Start bounded member recovery at the first uncertain top-level statement.
 # Earlier expressions came from the original text. Retain the recovery
 # window's line/byte limits and never cut a semicolon-separated source line.
-member_recovery_start <- function(content, data, incomplete_lines, verified_blocks = FALSE) {
+member_recovery_start <- function(content, data, incomplete_lines, verified_blocks = FALSE, verified_restart = NULL) {
     if (!length(incomplete_lines) || !length(data$id)) return(1L)
     roots <- which(data$parent == 0L & data$token %in% c("expr", "expr_or_assign_or_help"))
     begin <- data$line1[roots]
     end <- data$line2[roots]
     stop_line <- incomplete_lines[[1L]] + 1L
     if (stop_line <= 1L) return(1L)
+    # Resume at the certified boundary; it may precede the edited line.
+    if (!is.null(verified_restart)) return(verified_restart)
     prefix <- which(begin < stop_line)
     bytes <- c(0, cumsum(as.double(nchar(content, type = "bytes"))))
     oversized <- end[prefix] - begin[prefix] > 128L | bytes[end[prefix] + 1L] - bytes[begin[prefix]] > 65536
@@ -387,13 +389,14 @@ member_merge_imports <- function(imports, recovered) {
 member_document_index <- function(content, parsed = NULL, syntax = NULL, incomplete_lines = NULL,
     defer_small_scopes = FALSE, value_source = NULL, verified = NULL,
     type_hints = member_roxygen_type_index(content, if (is.null(syntax)) utils::getParseData(parsed) else syntax),
-    recovered_imports = NULL, wrapper_syntax = syntax_parse_data(syntax)) {
+    recovered_imports = NULL, wrapper_syntax = syntax_parse_data(syntax), reuse_projection = FALSE, verified_restart = NULL) {
     parsed <- member_attach_type_hints(parsed, type_hints)
     verified <- member_attach_type_hints(verified, type_hints)
     complete <- !is.null(parsed) && is.null(incomplete_lines)
     recovery_start <- 1L
     if (!complete && !is.null(parsed)) {
-        recovery_start <- member_recovery_start(content, syntax, incomplete_lines, length(verified) > 0L)
+        recovery_start <- if (reuse_projection) length(content) + 1L else
+            member_recovery_start(content, syntax, incomplete_lines, length(verified) > 0L, verified_restart)
         if (recovery_start > 1L && length(verified)) {
             refs <- attr(verified, "srcref")
             later <- vapply(refs, `[[`, integer(1L), 8L) >= recovery_start
@@ -729,6 +732,15 @@ member_cursor <- function(document, point) {
         return(NULL)
     }
     line <- document$line0(point$row)
+    if (isTRUE(document$is_open) &&
+            grepl("[$@][[:blank:]]*[[:alnum:]_.]*$", substr(line, 1L, point$col))) {
+        access <- document_tree_access(document, point)
+        if (isTRUE(access$operator %in% c("$", "@"))) {
+            return(list(operator = access$operator_col + 1L, operator_row = point$row,
+                    start = access$name_start, end = access$name_end, token = access$prefix,
+                    accessor = access$operator, before = substr(line, 1L, access$name_start), quoted = FALSE))
+        }
+    }
     bracket <- member_bracket_cursor(document, point, bounds, line)
     if (!is.null(bracket)) return(bracket)
     if (grepl("['\"]", line)) {
@@ -2008,6 +2020,62 @@ member_completion_tip <- function(value) {
     list(summary = summary, certainty = "inferred", suffix = paste0(": ", summary))
 }
 
+# A changed key on a standalone top-level read cannot define its own receiver.
+# Recover that receiver at its original source coordinates. Render candidates
+# against the live cursor so prefixes and replacement ranges follow the edit.
+#' @inheritParams server-objects
+#' @noRd
+pending_member_completion <- function(self, id, uri, workspace, document, point, capabilities) {
+    if (!identical(document$single_edit_line, as.integer(point$row)) ||
+            !isTRUE(lsp_settings$get("member_completion"))) return(NULL)
+    edit <- document_read_edit(document, document$parse_data)
+    if (!isTRUE(edit$standalone)) return(NULL)
+    access <- document_tree_access(document, point)
+    if (!isTRUE(access$standalone) || !isTRUE(access$operator %in% c("$", "@")) ||
+            point$col < access$name_start || point$col > access$name_end) return(NULL)
+
+    # Inheritance resolves recipients and donors through current workspace
+    # documents. A file with no topics cannot supply either for this read.
+    hints <- document$parse_data$member_data$type_hints
+    if ((length(attr(hints, "topics", exact = TRUE)) || isTRUE(attr(hints, "has_inheritance", exact = TRUE))) &&
+            hint_package_inherits(workspace, document)) return(NULL)
+
+    # Current package attachments belong to the session. Cursor and receiver
+    # caches belong to these accepted source positions and stay request-local.
+    accepted <- Document$new(uri, language = document$language, version = document$parse_data$version,
+        content = document$parsed_content)
+    accepted$parse_data <- document$parse_data
+    accepted$parsed_content <- accepted$content
+    accepted$requested_packages <- document$requested_packages
+    accepted$loaded_packages <- document$loaded_packages
+    accepted$attachment_exclusions <- document$attachment_exclusions
+    old_point <- list(row = point$row, col = access$name_start)
+    old_cursor <- member_cursor(accepted, old_point)
+    if (is.null(old_cursor) || !identical(old_cursor$accessor, access$operator) ||
+            old_cursor$start != access$name_start) return(NULL)
+    if (index_context_waiting(self, workspace, accepted, old_point) ||
+            member_metadata_waiting(self, uri, accepted, old_point, cursor = old_cursor) ||
+            s3_metadata_waiting(self, uri, accepted, old_point, hover = FALSE)) return(NULL)
+    resolved <- member_resolve_cursor(uri, workspace, accepted, old_point, old_cursor)
+    if (is.null(resolved)) return(NULL)
+    cursor <- old_cursor
+    cursor$end <- access$name_end
+    cursor$token <- access$prefix
+    member_completion_reply(id, uri, workspace, document, point, capabilities, cursor, resolved)
+}
+
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
+member_completion_reply <- function(id, uri, workspace, document, point, capabilities,
+    cursor = member_cursor(document, point), resolved = member_resolve_cursor(uri, workspace, document, point, cursor)) {
+    snippets <- isTRUE(capabilities$completionItem$snippetSupport) && lsp_settings$get("snippet_support")
+    members <- member_completion(uri, workspace, document, point, snippets, lsp_settings$get("max_completions"),
+        completion_label_details_enabled(capabilities), cursor, resolved)
+    if (!is.null(members)) Response$new(id, result = list(
+        isIncomplete = isTRUE(attr(members, "truncated")), items = unname(members)))
+}
+
 #' Complete members of the receiver at the cursor
 #' @inheritParams server-objects document
 #' @inheritParams workspace-view
@@ -2015,10 +2083,9 @@ member_completion_tip <- function(value) {
 #'   or `NULL` to let the ordinary completion providers handle the request.
 #' @noRd
 member_completion <- function(uri, workspace, document, point, snippet_support, limit,
-    label_details_support = FALSE) {
-    cursor <- member_cursor(document, point)
+    label_details_support = FALSE, cursor = member_cursor(document, point),
+    resolved = member_resolve_cursor(uri, workspace, document, point, cursor)) {
     bracket <- identical(cursor$accessor, "[[")
-    resolved <- member_resolve_cursor(uri, workspace, document, point, cursor)
     if (is.null(resolved)) {
         return(if (bracket) list() else NULL)
     }
