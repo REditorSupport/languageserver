@@ -26,6 +26,8 @@ parser.add_argument('--metadata-resources', action='store_true',
 parser.add_argument('--cache-dir', type=Path, help='Dedicated cache for this revision in metadata resource runs')
 parser.add_argument('--cores', type=int, default=4, help='Model this many logical CPUs in the worker pools')
 parser.add_argument('--heap-mib', type=int, default=768, help='R vector heap limit per process in MiB')
+parser.add_argument('--available-mib', type=int, help='Model this much available RAM for background metadata admission')
+parser.add_argument('--index-mode', choices=('auto', 'full'), default='auto', help='Workspace mode for the resource replay')
 args = parser.parse_args()
 if args.files is None:
     args.files = 48 if args.metadata_resources else 3000
@@ -34,6 +36,8 @@ if args.lines is None:
 if min(args.files, args.lines, args.symbols, args.requests) < 1:
     parser.error('files, lines, symbols and requests must be positive')
 if args.metadata_resources:
+    if args.available_mib is not None and args.available_mib <= 0:
+        parser.error('--available-mib must be positive')
     if not args.root or not args.cache_dir or args.cached or min(args.cores, args.heap_mib) < 1:
         parser.error('--metadata-resources needs --root and --cache-dir, positive limits, and natural cache warmup')
     # The helper lives inside the R package source tree.

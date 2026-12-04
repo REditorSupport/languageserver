@@ -842,3 +842,21 @@ and raised median peak process-family RSS from 2.65 to 3.14 GiB. The 4 GiB
 startup threshold provides a scheduling margin above the observed peaks.
 Actual memory use can exceed that threshold as packages and other processes
 allocate memory.
+
+### Background package workers under memory pressure
+
+Ordinary namespace and member jobs share admission capacity. Below 2 GiB
+available at startup, one ordinary package job can run at a time. From 2 GiB
+to below 4 GiB, two can run. The existing per-pool limits continue to apply.
+The scheduler accounts for other active R workers and reserves a reported CPU
+for the request loop on multicore hosts. Explicit provider promotions can use
+available capacity in their normal pool.
+
+Add `--index-mode full --available-mib 1536 --cores 4` to the 48-file
+`--metadata-resources` replay to exercise competing package queues under
+the low-memory policy. In two matched warm launches per build on macOS arm64,
+median peak summed family RSS fell from 1,901 to 1,414 MiB and peak processes
+from eight to six. Source indexing took 3.14 and 2.98 s respectively. Median
+time to drain every queue rose from 13.93 to 25.14 s. Both builds returned
+all 48 symbols and the open-file outline. The RAM value models admission;
+it does not constrain system memory. Summed RSS can count the same shared pages in multiple processes.
