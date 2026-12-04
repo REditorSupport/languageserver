@@ -26,6 +26,30 @@ reference_package_formal <- function(document, formal, name) {
     query
 }
 
+# A nested function's parameter and its argument tags are confined to this
+# document. A top-level formal may already have a more specific caller proof
+# in queue_index_request; defer to it instead of waiting for package metadata.
+#' @inheritParams server-objects
+#' @noRd
+package_reference_formal_scope <- function(document, position) {
+    parsed <- document$parse_data
+    if (is.null(parsed) || isTRUE(parsed$parse_error) || document$is_rmarkdown ||
+            !identical(document$version, parsed$version)) return(NULL)
+    point <- document$from_lsp_position(position)
+    row <- member_navigation_token(parsed, point)
+    if (!row || !parsed$syntax_data$token[[row]] %in% c("SYMBOL_FORMALS", "SYMBOL") ||
+            !is.null(data_mask_site(parsed, point)) || !is.null(member_hover_location(document, point))) return(NULL)
+    name <- reference_symbol_names(parsed$syntax_data$text[[row]])
+    idx <- parsed$reference_index
+    i <- reference_index_at(idx, point, name)
+    if (!i || !identical(idx$definition_kind[[i]], "formal") || !startsWith(idx$definition_key[[i]], "local:")) return(NULL)
+    formal <- member_navigation_formal_owner(parsed, document$uri, name, idx$definition_key[[i]])
+    if (is.null(formal)) return(NULL)
+    scope <- reference_formal_call_scope(parsed, document, formal)
+    if (!identical(scope, "workspace")) return("document")
+    if (!is.null(reference_package_formal(document, formal, name))) "package"
+}
+
 index_buffer_reference_tags <- function(contents) {
     lapply(contents, function(content) {
         expr <- tryCatch(parse(text = content, keep.source = FALSE), error = function(e) NULL)

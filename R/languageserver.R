@@ -143,6 +143,22 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 return(TRUE)
             }
             if (request$method %in% c("textDocument/references", "textDocument/rename", "codeLens/resolve")) {
+                if (request$method != "codeLens/resolve" && !is.null(document) && !is.null(request$params$position)) {
+                    if (is.null(document$parse_failure) && !identical(document$version, document$parse_data$version)) return(FALSE)
+                    formal <- package_reference_formal_scope(document, request$params$position)
+                    if (identical(formal, "document")) return(TRUE)
+                    if (identical(formal, "package") && request$method == "textDocument/references") {
+                        if (!index$catalog_complete()) return(FALSE)
+                        # The existing package-formal handler verifies indirect
+                        # tags across every source and can finish before unrelated
+                        # full parses. It falls back to complete source on ambiguity.
+                        root <- index$package_root_for_uri(document$uri)
+                        if (!is.null(root)) {
+                            for (peer in index$package_source_uris(root)) private$queue_workspace_document(workspace, peer)
+                            return(TRUE)
+                        }
+                    }
+                }
                 if (!index$catalog_complete()) return(FALSE)
                 # Avoid rescanning the catalog on every poll. Once the queued
                 # sources settle, recompute from current overlays and summaries
