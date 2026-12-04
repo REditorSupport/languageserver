@@ -741,3 +741,88 @@ test_that("reference prefilters are bounded and leave special forms available fo
     expect_null(names_for(paste0("f <- function() {", paste0("v", seq_len(2200L), collapse = ";"), "}")))
     expect_null(index_reference_names(expression(x), rep("", 65537L)))
 })
+
+test_that("ordinary package Hover and Signature Help return while unrelated metadata is queued", {
+    policy_settings(diagnostics = FALSE)
+    for (signature in c(FALSE, TRUE)) {
+        root <- withr::local_tempdir()
+        dir.create(file.path(root, "R"))
+        writeLines("Package: localfixture", file.path(root, "DESCRIPTION"))
+        paths <- file.path(root, "R", c("caller.R", "peer.R"))
+        lines <- if (signature) {
+            c("helper <- function(a, b = 2L) a + b", "helper(1L, 3L)")
+        } else {
+            c("#' @param arg input", "helper <- function(arg) {", "  local <- 1L", "  arg + local", "}")
+        }
+        writeLines(lines, paths[[1L]])
+        writeLines("peer <- function(x) x", paths[[2L]])
+        w <- policy_workspace(root)
+        server <- PolicyServer$new(w)
+        server$register_handlers()
+        server$load_workspace(w)
+        doc <- policy_open(server, paths[[1L]])
+        policy_drain(server)
+        peer <- path_to_uri(paths[[2L]])
+        server$member_task_manager <- policy_manager()
+        for (manager in list(server$resolve_task_manager, server$member_task_manager)) {
+            manager$has_work <- function() TRUE
+            manager$tasks$set(peer, TRUE)
+        }
+        method <- if (signature) "textDocument/signatureHelp" else "textDocument/hover"
+        positions <- if (signature) list(position(1L, 11L)) else list(position(1L, 20L),
+            position(3L, 3L), position(3L, 9L))
+        query <- function(id, point) {
+            server$handle_request(list(id = id, method = method, params = list(
+                textDocument = list(uri = doc$uri), position = point)))
+            reply <- server$replies[[length(server$replies)]]
+            expect_identical(reply$id, id)
+            expect_null(reply$error)
+            reply$result
+        }
+        initial <- lapply(seq_along(positions), function(i) query(i, positions[[i]]))
+        expect_identical(w$index$package_documents, "catalog")
+        expect_false(w$documents$has(peer))
+        expect_true(server$resolve_task_manager$has(peer))
+        expect_true(server$member_task_manager$has(peer))
+        if (signature) {
+            expect_match(initial[[1L]]$signatures[[1L]]$label, "helper(a, b = 2L)", fixed = TRUE)
+            expect_equal(initial[[1L]]$activeParameter, 1L)
+        } else {
+            expect_match(paste(initial[[2L]]$contents, collapse = " "), "function(arg)", fixed = TRUE)
+            expect_match(paste(initial[[3L]]$contents, collapse = " "), "local <- 1L", fixed = TRUE)
+        }
+        server$resolve_task_manager$tasks$remove(peer)
+        server$member_task_manager$tasks$remove(peer)
+        w$index$package_documents <- "full"
+        server$load_index_document(w, peer)
+        policy_drain(server)
+        for (i in seq_along(positions)) expect_identical(query(i + 10L, positions[[i]]), initial[[i]])
+    }
+})
+
+test_that("package local provider shortcuts preserve ambiguous and metadata-dependent cases", {
+    workspace <- list(index = list(catalog_complete = function() TRUE, multiple_definition_files = function(...) FALSE,
+        package_has_type_hints = function(...) FALSE, package_has_hint_inheritance = function(...) FALSE,
+        package_has_r6 = function(...) FALSE))
+    check <- function(content, method, row, col, ws = workspace) {
+        doc <- provider_fixture(content)$document
+        package_local_provider(paste0("textDocument/", method), doc, position(row, col), ws)
+    }
+    signature <- function(content, ws = workspace) check(c(content, "helper(1L, 2L)"), "signatureHelp",
+        length(content), 11L, ws)
+    helper <- "helper <- function(a, b) a + b"
+    for (prefix in list(c(helper, "remove(helper)"), c(helper, "another <- assign('helper', 2L)"),
+            c(helper, "helper <- function(a) a"), "helper <- function(a, b) UseMethod('helper')", "helper <- other")) {
+        expect_false(signature(prefix))
+    }
+    other <- workspace
+    other$index$multiple_definition_files <- function(...) TRUE
+    expect_false(signature(helper, other))
+    other$index$multiple_definition_files <- function(...) FALSE
+    other$index$package_has_r6 <- function(...) TRUE
+    expect_false(signature(helper, other))
+    expect_false(check(c("f <- function(arg) {", "  with(data, arg)", "}"), "hover", 1L, 15L))
+    expect_false(check(c("f <- function(arg) {", "  arg <- 2L", "  arg", "}"), "hover", 2L, 3L))
+    expect_false(check(c("state <- 1L", "state"), "hover", 1L, 2L))
+    expect_false(check(c("f <- function(arg) {", "  obj$arg", "}"), "hover", 1L, 7L))
+})

@@ -38,12 +38,13 @@ package_context_methods <- c(
 
 #' @inheritParams server-objects
 #' @noRd
-package_request_uses_context <- function(request, document, capabilities) {
+package_request_uses_context <- function(request, document, capabilities, workspace) {
     method <- request$method
     if (identical(method, "textDocument/completion") && !is.null(document) && !is.null(request$params$position)) {
         point <- document$from_lsp_position(request$params$position)
         if (!is.null(completion_namespace_access(document, point))) return(FALSE)
     }
+    if (package_local_provider(method, document, request$params$position, workspace)) return(FALSE)
     if (method %in% c("textDocument/definition", "textDocument/references", "textDocument/rename",
             "textDocument/documentHighlight", "textDocument/prepareRename") && !is.null(document) &&
             !is.null(request$params$position) && !is.null(document$parse_data) &&

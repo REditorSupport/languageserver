@@ -136,7 +136,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 return(FALSE)
             }
             if (!request$method %in% package_context_methods) return(TRUE)
-            context <- package_request_uses_context(request, document, self$ClientCapabilities)
+            context <- package_request_uses_context(request, document, self$ClientCapabilities, workspace)
             if (is.na(context)) {
                 if (is.null(document$parse_failure)) return(FALSE)
             } else if (!context) {
