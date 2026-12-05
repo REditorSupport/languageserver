@@ -118,3 +118,48 @@ test_that("exact symbol search reads current class, member and definition record
     idx$update_path(b)
     check()
 })
+
+test_that("candidate order matches a linear scan across alias overlays and certificate changes", {
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: aliasfixture", file.path(root, "DESCRIPTION"))
+    idx <- WorkspaceIndex$new(root)
+    root <- idx$root
+    files <- file.path(root, "R", c("owner.R", "peer.R", "extra.R"))
+    uris <- unname(vapply(files, path_to_uri, ""))
+    writeLines("needle <- function() 1L", files[[1L]])
+    writeLines("peer <- function() needle()", files[[2L]])
+    writeLines("extra <- function() needle()", files[[3L]])
+    for (path in files[1:2]) idx$update_path(path)
+    docs <- collections::dict()
+    ws <- list(index = idx, documents = docs)
+    owner <- list(uri = uris[[1L]])
+    alias <- sub("peer.R$", "p%65er.R", uris[[2L]])
+    compare <- function() {
+        scope <- as.character(unlist(idx$package_source_uris(root), use.names = FALSE))
+        expected <- Filter(function(uri) {
+            s <- idx$summaries$get(uri)
+            identical(uri, owner$uri) || !isTRUE(s$catalog_declarations) ||
+                !is.character(s$reference_names$names) || "needle" %in% s$reference_names$names
+        }, scope)
+        if (docs$has(alias)) expected <- setdiff(expected, uris[[2L]])
+        expect_identical(package_lexical_source_candidates(ws, owner, root, "needle"), expected)
+    }
+    compare()
+    overlay <- Document$new(alias, version = 1L, content = "peer <- function() 2L")
+    overlay$did_open()
+    parsed <- parse_document(alias, overlay$content, include_xml = FALSE)
+    parsed$version <- overlay$version
+    overlay$update_parse_data(parsed)
+    docs$set(alias, overlay)
+    compare()
+    docs$remove(alias)
+    idx$update_path(files[[3L]])
+    compare()
+    idx$update_content(uris[[2L]], "peer <- other(value)")
+    compare()
+    idx$update_content(uris[[2L]], "peer <- function() 2L")
+    compare()
+    idx$remove(uris[[3L]])
+    compare()
+})

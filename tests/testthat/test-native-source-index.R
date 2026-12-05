@@ -50,10 +50,43 @@ test_that("independent native parser lanes agree and can release their scratch s
     outcome <- scan(c(crowded, a), 2L)
     expect_null(outcome[[1L]])
     expect_identical(outcome[[2L]], expected[[1L]])
-    # A subsequent ordinary foreground tree uses its regular lifetime and
-    # allocator, including after a lane has declined a large tree.
+})
+
+test_that("actual arena exhaustion releases each lane and preserves ordinary trees", {
+    # One valid top-level function, below the input size and statement limits.
+    # Its many body nodes consume the production arena while parsing the tree.
+    large <- paste0("f <- function() {\n", strrep("1\n", 60000L), "}")
+    # Keep the recovery pair above the two-lane scheduling threshold too.
+    small <- paste0("f <- function() {\n1\n}\n#", strrep(" ", 4096L))
+    direct <- "ordinary <- sum(1, 2)"
+    scan <- function(text, lanes) .Call("ls_source_index_batch", text, lanes, PACKAGE = "languageserver")
+    expected <- scan(c(small, direct), 1L)
+    expect_identical(expected[[1L]][[1L]], "f")
+    expect_length(expected[[2L]][[3L]], 1L)
+    expect_length(parse(text = large, keep.source = FALSE), 1L)
+    retained <- tree_sitter_new("old::name")
+    withr::defer(tree_sitter_release(list(retained)))
+    cursor <- function(tree) .Call("ls_tree_cursor", tree, c(0L, 7L), PACKAGE = "languageserver")
+    old <- cursor(retained)
+    expect_false(is.null(old))
+    for (lanes in c(1L, 2L)) {
+        for (i in 1:2) {
+            pair <- c(small, direct)
+            pair[[i]] <- large
+            res <- scan(pair, lanes)
+            expect_identical(attr(res, "arena_exhausted", exact = TRUE), seq_along(pair) == i)
+            expect_null(res[[i]])
+            expect_identical(res[[3L - i]], expected[[3L - i]])
+            expect_identical(scan(c(small, direct), lanes), expected)
+        }
+        failed <- scan(c(large, large), lanes)
+        expect_identical(attr(failed, "arena_exhausted", exact = TRUE), c(TRUE, TRUE))
+        expect_true(all(vapply(failed, is.null, logical(1L))))
+        expect_identical(scan(c(small, direct), lanes), expected)
+        expect_identical(cursor(retained), old)
+    }
     tree <- tree_sitter_new("pkg::name")
-    expect_false(is.null(.Call("ls_tree_cursor", tree, c(0L, 7L), PACKAGE = "languageserver")))
+    expect_false(is.null(cursor(tree)))
     tree_sitter_release(list(tree))
 })
 
