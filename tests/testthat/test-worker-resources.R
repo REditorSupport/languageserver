@@ -1,5 +1,8 @@
 resource_fixture <- function(groups, mounts, status = character()) {
     root <- withr::local_tempdir(.local_envir = parent.frame())
+    # Linux mountinfo uses slash-rooted paths. On Windows these resolve from
+    # the current drive, which can differ between the checkout and tempdir().
+    if (.Platform$OS.type == "windows") withr::local_dir(root, .local_envir = parent.frame())
     proc <- file.path(root, "proc")
     dir.create(file.path(proc, "self"), recursive = TRUE)
     writeLines(groups, file.path(proc, "self", "cgroup"))
@@ -8,6 +11,7 @@ resource_fixture <- function(groups, mounts, status = character()) {
         m <- mounts[[i]]
         point <- file.path(root, m[[1L]])
         dir.create(point)
+        point <- sub("^[A-Za-z]:/", "/", normalizePath(point, winslash = "/", mustWork = TRUE))
         point <- gsub(" ", "\\040", point, fixed = TRUE)
         paste("31 25 0:27", m[[2L]], point, "rw,nosuid -", m[[3L]], "cgroup", m[[4L]])
     })
