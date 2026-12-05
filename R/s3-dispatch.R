@@ -993,6 +993,60 @@ s3_source_binding <- function(workspace, document, at, token) {
     FALSE
 }
 
+# A direct call in a function body can use an earlier literal function in this
+# file. Inspect the accepted syntax up to the call for lexical or dynamic writes.
+# Keep ambiguous sources on the normal scope-recovery and metadata path.
+#' @inheritParams server-objects
+#' @noRd
+s3_nested_ordinary_call <- function(document, location, item_id) {
+    parsed <- document$parse_data
+    data <- parsed$member_data
+    name <- location$call$token
+    history <- data$s3$histories[[name]]
+    if (!is.null(location$call$package) || !identical(document$version, parsed$version) ||
+            isTRUE(parsed$parse_error) || isTRUE(parsed$has_line_directive) || length(history) != 1L ||
+            !identical(history[[1L]]$kind, "binding") || is.null(location$cursor$start)) return(FALSE)
+    binding <- history[[1L]]$item
+    if (binding >= item_id || item_id - binding > 64L) return(FALSE)
+    expr <- data$items[[binding]]$expr
+    if (length(expr) != 3L || !(member_head(expr, "<-") || member_head(expr, "="))) return(FALSE)
+    fn <- expr[[3L]]
+    if (!member_head(fn, "function") || !is.null(s3_generic_descriptor(fn))) return(FALSE)
+    # Opaque top-level evaluations can replace the binding between the two
+    # declarations, including from a sourced file or an assignment RHS.
+    items <- data$items[seq.int(binding + 1L, item_id)]
+    if (!catalog_declaration_file(lapply(items, `[[`, "expr"))) return(FALSE)
+    syntax <- parsed$syntax_data
+    token <- navigation_token(parsed, location$point$row + 1L, location$cursor$start + 1L, prefer_start = TRUE)
+    if (!length(token) || !token || !identical(syntax$token[[token]], "SYMBOL_FUNCTION_CALL") ||
+            !identical(syntax$text[[token]], name)) return(FALSE)
+    call <- syntax$parent_row[[syntax$parent_row[[token]]]]
+    scope <- syntax$parent_row[[call]]
+    if (scope && !syntax$function_close[[scope]]) {
+        first_child <- syntax$children[[syntax$child_start[[scope]]]]
+        if (!identical(syntax$token[[first_child]], "'{'")) return(FALSE)
+        scope <- syntax$parent_row[[scope]]
+    }
+    if (!scope || !syntax$function_close[[scope]]) return(FALSE)
+    assignment <- syntax$parent_row[[scope]]
+    if (!assignment || syntax$parent_row[[assignment]]) return(FALSE)
+    first <- syntax_token_index(syntax, syntax$line1[[scope]], syntax$col1[[scope]])
+    last <- syntax_token_index(syntax, syntax$line1[[token]], syntax$col1[[token]])
+    if (!first || !last) return(FALSE)
+    if (syntax$terminals[[last]] == token) last <- last - 1L
+    if (last < first || last - first > 1024L) return(FALSE)
+    rows <- syntax$terminals[seq.int(first, last)]
+    # A preceding bare call can itself be an alias for a reflective operation.
+    heads <- rows[syntax$token[rows] == "SYMBOL_FUNCTION_CALL"]
+    owners <- syntax$parent_row[heads]
+    if (any(syntax$child_start[owners] == syntax$child_end[owners])) return(FALSE)
+    # Reject possible references to the name, including quoted formals and
+    # replacement targets. Qualified reflection can also bind it by string.
+    labels <- reference_symbol_names(syntax$text[rows])
+    !any(labels %in% c(name, "<<-", "->>", "%<>%", "assign", "eval", "evalq", "source", "sys.source",
+            "rm", "remove", "load", "makeActiveBinding", "delayedAssign", "list2env", "do.call"))
+}
+
 #' @inheritParams server-objects document
 #' @inheritParams workspace-view
 #' @noRd
@@ -1023,7 +1077,7 @@ s3_may_dispatch <- function(workspace, document, location, packages = NULL) {
     if (lo <= length(data$items)) {
         item <- data$items[[lo]]
         if (member_before(item$start, at) && !is.null(member_item_source(document, data, lo))) {
-            return(TRUE)
+            return(!s3_nested_ordinary_call(document, location, lo))
         }
     }
     if (is.null(location$call$package)) {

@@ -855,6 +855,22 @@ latency. On the 1,000-call dense reference and rename fixture, master at
 `d1d1e53` returns one location for the first query. With interpolation support
 the same query returns 45, including the declaration.
 
+### Parser scheduling during sustained editing
+
+The parser normally starts ready editor buffers first, followed by closed
+sources needed by a live request and then speculative disk files. With two or
+more workers, at most one fewer than the pool size may parse disk files.
+An urgent request may displace a running speculative file after its cancellation
+grace. The retry keeps the original queue age and may finish without a second
+scheduling interruption. A replacement or cancellation of the file still wins.
+
+Eight starts that bypass the oldest eligible disk file give it the next
+available background turn. The same bound is applied separately when installing
+completed results so a stream of editor callbacks cannot hide a finished disk
+parse. On a single worker a protected disk attempt can delay a new editor parse
+for the remainder of that file. These bounds count scheduling opportunities;
+they do not impose a wall-clock deadline on an individual parse.
+
 ### Package metadata under limited worker concurrency
 
 Run the same package fixture on Windows, macOS or Linux with an installed build.
@@ -1030,3 +1046,32 @@ References took 570 and 391 ms and repeat medians were 77 and 5.6 ms.
 All requests returned the same eight complete locations. Each revision had
 one cold and one warm launch with the same fixture. The source inventory
 still took about 8–9 s cold and 5–6 s warm.
+
+### Editing while a package workspace is loading
+
+Run the following from the source checkout using the installation under test.
+
+```sh
+python3 inst/benchmarks/workspace-loading.py /path/to/library --provider-edits \
+  --root /tmp/rls-edit-fixture --cache-dir /tmp/rls-edit-cache --require-early
+```
+
+The default replay generates 48 package files in a dedicated directory. To
+exercise an existing UTF-8 package, use its root and add
+`--source R/completion.R` (or another source). The existing-source mode reads
+the disk files and changes only the text supplied over JSON-RPC. Keep the
+cache outside the workspace. Use separate caches per revision and the same
+fixture path when comparing installations.
+
+A peer document requests package-wide type hierarchy preparation. Once the
+observer sees a running namespace or member worker, the client submits two
+incremental edits and concurrent full and viewport tokens, completion, Hover
+and Signature Help for each version. Distinct callee names, formals, UTF-16
+positions and numeric literals check successful replies; older requests can
+also return explicit cancellation. A mixed completion prefix checks both a
+local formal and a known closed function, including completeness and the
+settled result. Frame-arrival timestamps record each provider separately.
+`--require-early` additionally checks that the latest edit returns all five
+responses while workspace preparation is still busy. The JSON includes
+per-provider latencies, observed worker activity, effective limits and the
+time of the competing request. Each worker sample spans about 100 ms.

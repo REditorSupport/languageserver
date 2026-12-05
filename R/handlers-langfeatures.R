@@ -321,8 +321,13 @@ text_document_completion  <- function(self, id, params) {
         ))
         return(invisible(NULL))
     }
-    self$deliver(completion_reply(id, uri, workspace, document, point,
-            self$ClientCapabilities$textDocument$completion, namespace = namespace))
+    pending <- is.null(namespace) && (current || isTRUE(workspace$index$package_documents %in% c("catalog", "loading"))) &&
+        is.function(self$resolve_task_manager$has) && self$resolve_task_manager$has(uri) &&
+        check_scope(uri, document, point) && identical(completion_token(document, point)$accessor, "")
+    reply <- completion_reply(id, uri, workspace, document, point,
+        self$ClientCapabilities$textDocument$completion, namespace = namespace, pending_namespaces = current && pending)
+    if (pending && !isTRUE(reply$result$isIncomplete)) reply$result$isIncomplete <- TRUE
+    self$deliver(reply)
 }
 
 #' `completionItem/resolve` request handler
@@ -371,7 +376,10 @@ text_document_hover  <- function(self, id, params) {
         ))
         return(invisible(NULL))
     }
-    self$deliver(hover_reply(id, uri, workspace, document, point))
+    reply <- hover_reply(id, uri, workspace, document, point)
+    if (!length(reply$result$contents) && is.function(self$wait_missing_package_read) &&
+            self$wait_missing_package_read(id, "textDocument/hover", params, document)) return(invisible(NULL))
+    self$deliver(reply)
 }
 
 #' `textDocument/signatureHelp` request handler
@@ -406,7 +414,10 @@ text_document_signature_help  <- function(self, id, params) {
         ))
         return(invisible(NULL))
     }
-    self$deliver(signature_reply(id, uri, workspace, document, point, self$ClientCapabilities, call = call))
+    reply <- signature_reply(id, uri, workspace, document, point, self$ClientCapabilities, call = call)
+    if (!length(reply$result$signatures) && is.function(self$wait_missing_package_read) &&
+            self$wait_missing_package_read(id, "textDocument/signatureHelp", params, document)) return(invisible(NULL))
+    self$deliver(reply)
 }
 
 #' `textDocument/definition` request handler
@@ -959,7 +970,7 @@ text_document_semantic_tokens_full <- function(self, id, params) {
             params = params
         ))
     } else {
-        self$deliver(reply)
+        deliver_package_tokens(self, reply, workspace, document)
     }
 }
 
@@ -982,7 +993,7 @@ text_document_semantic_tokens_delta <- function(self, id, params) {
                 params = params
             ))
     } else {
-        self$deliver(reply)
+        deliver_package_tokens(self, reply, workspace, document)
     }
 }
 
@@ -1004,6 +1015,6 @@ text_document_semantic_tokens_range <- function(self, id, params) {
             params = params
         ))
     } else {
-        self$deliver(reply)
+        deliver_package_tokens(self, reply, workspace, document, full = FALSE)
     }
 }

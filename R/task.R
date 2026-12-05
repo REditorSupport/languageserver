@@ -34,6 +34,8 @@ Task <- R6::R6Class("Task",
         execution_started_at = NULL,
         context = NULL,
         sharing = NULL,
+        background_parse = FALSE,
+        protected_parse = FALSE,
         initialize = function(target, args, callback = NULL, error = NULL, delay = 0,
             profiles = TRUE, track_descendants = FALSE) {
             private$target <- target
@@ -148,6 +150,16 @@ Task <- R6::R6Class("Task",
             private$cancelled <- TRUE
             invisible(NULL)
         },
+        # A closed-file parse operates on immutable input and installs its
+        # result only in the callback. Keep its original generation guards
+        # when an editor request needs the sole worker.
+        retry_background_parse = function() {
+            if (!self$background_parse) return(NULL)
+            task <- Task$new(private$target, private$args, private$callback, private$error,
+                profiles = private$profiles, track_descendants = private$track_descendants)
+            task$background_parse <- TRUE
+            task
+        },
         kill = function() {
             private$cancelled <- TRUE
             # A completion callback may queue another task on this session.
@@ -181,6 +193,15 @@ Task <- R6::R6Class("Task",
     )
 )
 
+# Parse workers normally prefer the editor, then closed sources requested by a
+# client, then speculative indexing. An oldest eligible disk parse gets one
+# guaranteed turn after this many admissions bypass it. The same bound applies
+# to installing its result after other callbacks. The disk cap always reserves
+# an editor slot when there are multiple workers. With one worker the two
+# classes must take turns. A displaced attempt retains its age and runs to
+# completion on retry unless its document generation is explicitly superseded.
+parse_fairness_burst <- 8L
+
 TaskManager <- R6::R6Class("TaskManager",
     private = list(
         pending_tasks = NULL,
@@ -190,6 +211,13 @@ TaskManager <- R6::R6Class("TaskManager",
         sessions = NULL,
         process_recent_first = NULL,
         max_running_tasks = NULL,
+        reserve_editor = FALSE,
+        disk_bypasses = 0L,
+        callback_bypasses = 0L,
+        pending_editors = NULL,
+        source_waiters = NULL,
+        editor_deadline = NULL,
+        callback_budget_ms = NULL,
         background_limit = Inf,
         session_idle_timeout = NULL,
         min_idle_sessions = NULL,
@@ -200,27 +228,84 @@ TaskManager <- R6::R6Class("TaskManager",
         pending_schedule = NULL,
         session_init = NULL,
         stopping = FALSE,
+        demanded_sources = function() {
+            waiters <- private$source_waiters
+            if (is.null(waiters) || !waiters$size()) return(character())
+            for (id in waiters$keys()) {
+                by_request <- waiters$get(id)
+                for (request in by_request$keys()) {
+                    needed <- tryCatch(isTRUE(by_request$get(request)()), error = function(e) FALSE)
+                    if (!needed) by_request$remove(request)
+                }
+                if (!by_request$size()) {
+                    waiters$remove(id)
+                    private$pending_schedule <- NULL
+                }
+            }
+            waiters$keys()
+        },
+        preemptible_parses = function(demanded) {
+            ids <- private$running_tasks$keys()
+            disk <- ids[vapply(ids, function(id) isTRUE(private$running_tasks$get(id)$background_parse), logical(1L))]
+            if (!length(disk)) return(character())
+            editor <- private$max_running_tasks == 1L &&
+                any(vapply(private$pending_editors$keys(), private$promoted_tasks$has, logical(1L)))
+            if (!editor) {
+                if (length(ids) < private$max_running_tasks && length(disk) < max(1L, private$max_running_tasks - 1L))
+                    return(character())
+                pending <- setdiff(demanded, ids)
+                if (!any(vapply(pending, private$pending_tasks$has, logical(1L)))) return(character())
+                disk <- setdiff(disk, demanded)
+            }
+            Filter(function(id) {
+                !private$pending_tasks$has(id) && !private$superseded_tasks$has(id) && !isTRUE(private$running_tasks$get(id)$protected_parse)
+            }, disk)
+        },
         schedule = function() {
             # Queue mutations and the next debounce deadline invalidate this
             # snapshot. Worker polling alone must not rescan every pending URI.
             now <- proc.time()[[3L]]
+            demanded <- private$demanded_sources()
             cached <- private$pending_schedule
             if (!is.null(cached) && now < cached$deadline) return(cached)
 
-            ids <- private$pending_tasks$keys()
+            disk_slots <- Inf
+            if (private$reserve_editor) {
+                busy <- sum(vapply(private$running_tasks$values(), function(task) isTRUE(task$background_parse), logical(1L)))
+                disk_slots <- max(0L, max(1L, private$max_running_tasks - 1L) - busy)
+            }
+            # Adding another disk file invalidates the cached schedule. When
+            # disk capacity is full, only editor IDs can change the decision.
+            ids <- if (disk_slots == 0L) private$pending_editors$keys() else private$pending_tasks$keys()
             deadlines <- vapply(ids, function(id) {
                 if (private$running_tasks$has(id)) return(Inf)
                 task <- private$pending_tasks$get(id)
                 task$started_at + task$delay
             }, numeric(1L))
             ready <- ids[deadlines <= now]
+            oldest <- NULL
+            fair <- FALSE
             if (isTRUE(private$process_recent_first)) ready <- rev(ready)
-            if (private$promoted_tasks$size()) {
+            if (length(ready) && private$promoted_tasks$size()) {
                 promoted <- intersect(rev(private$promoted_tasks$keys()), ready)
                 ready <- c(promoted, setdiff(ready, promoted))
             }
+            if (private$reserve_editor && disk_slots > 0 && length(ready)) {
+                closed <- vapply(ready, function(id) isTRUE(private$pending_tasks$get(id)$background_parse), logical(1L))
+                disk <- ready[closed]
+                if (length(disk)) {
+                    ordered <- which(ids %in% disk)
+                    oldest <- ids[[ordered[[which.min(deadlines[ordered])]]]]
+                }
+                if (length(demanded)) disk <- c(intersect(disk, demanded), setdiff(disk, demanded))
+                fair <- !is.null(oldest) && private$disk_bypasses >= parse_fairness_burst &&
+                    private$background_limit > private$running_tasks$size()
+                if (fair) disk <- c(oldest, setdiff(disk, oldest))
+                ready <- c(ready[!closed], utils::head(disk, disk_slots))
+                if (fair) ready <- c(oldest, setdiff(ready, oldest))
+            }
             private$pending_schedule <- list(
-                ids = ready,
+                ids = ready, oldest = oldest, fair = fair,
                 deadline = min(c(Inf, deadlines[deadlines > now]))
             )
             private$pending_schedule
@@ -371,8 +456,8 @@ TaskManager <- R6::R6Class("TaskManager",
         initialize = function(name, use_session = FALSE,
             process_recent_first = FALSE, cpu_load = 0.5,
             max_running_tasks = 8, session_idle_timeout = 300,
-            min_idle_sessions = 1, cancellation_grace = 0, session_init = NULL,
-            worker_cores = suppressWarnings(parallel::detectCores())) {
+            min_idle_sessions = 1, cancellation_grace = 0, session_init = NULL, reserve_editor = FALSE,
+            callback_budget_ms = Inf, worker_cores = suppressWarnings(parallel::detectCores())) {
             private$pending_tasks <- collections::ordered_dict()
             private$running_tasks <- collections::ordered_dict()
             private$name <- name
@@ -382,6 +467,10 @@ TaskManager <- R6::R6Class("TaskManager",
             private$superseded_tasks <- collections::dict()
             private$promoted_tasks <- collections::ordered_dict()
             private$session_init <- session_init
+            private$reserve_editor <- isTRUE(reserve_editor)
+            private$callback_budget_ms <- callback_budget_ms
+            if (private$reserve_editor) private$pending_editors <- collections::ordered_dict()
+            if (private$reserve_editor) private$source_waiters <- collections::dict()
             private$cancellation_grace <- if (is.numeric(cancellation_grace) &&
                     length(cancellation_grace) == 1L &&
                     is.finite(cancellation_grace) && cancellation_grace > 0) {
@@ -422,9 +511,32 @@ TaskManager <- R6::R6Class("TaskManager",
             # NULL means the replacement was satisfied synchronously (a cache
             # hit or an empty request), so obsolete work must still be cancelled.
             self$cancel(id)
-            if (!is.null(task)) private$pending_tasks$set(id, task)
+            if (!is.null(task)) {
+                private$pending_tasks$set(id, task)
+                if (private$reserve_editor && !isTRUE(task$background_parse)) private$pending_editors$set(id, TRUE)
+            }
         },
         has = function(id) private$pending_tasks$has(id) || private$running_tasks$has(id),
+        # A client can demand a closed owner which is queued or already
+        # running. Its waiter becomes current once request admission finishes.
+        demand_source = function(id, request_key, still_needed) {
+            if (private$stopping) return(invisible(NULL))
+            if (!private$reserve_editor || !isTRUE(self$get_task(id)$background_parse)) return(self$promote(id))
+            by_request <- private$source_waiters$get(id, NULL)
+            if (is.null(by_request)) {
+                by_request <- collections::dict()
+                private$source_waiters$set(id, by_request)
+                private$pending_schedule <- NULL
+            }
+            by_request$set(request_key, still_needed)
+            task <- private$pending_tasks$get(id, NULL)
+            if (!is.null(task)) {
+                task$delay <- 0
+                if (is.null(private$editor_deadline) && private$running_tasks$size())
+                    private$editor_deadline <- proc.time()[[3L]] + private$cancellation_grace
+            }
+            invisible(NULL)
+        },
         promote = function(id) {
             if (private$pending_tasks$has(id)) {
                 task <- private$pending_tasks$get(id)
@@ -432,12 +544,18 @@ TaskManager <- R6::R6Class("TaskManager",
                 if (!private$promoted_tasks$has(id)) {
                     private$promoted_tasks$set(id, TRUE)
                 }
+                if (private$reserve_editor && private$max_running_tasks == 1L && !isTRUE(task$background_parse) &&
+                        is.null(private$editor_deadline) && private$running_tasks$size()) {
+                    private$editor_deadline <- proc.time()[[3L]] + private$cancellation_grace
+                }
                 private$pending_schedule <- NULL
             }
             invisible(NULL)
         },
         cancel = function(id) {
             private$pending_schedule <- NULL
+            if (private$reserve_editor) private$pending_editors$pop(id, NULL)
+            if (private$reserve_editor) private$source_waiters$pop(id, NULL)
             private$promoted_tasks$pop(id, NULL)
             if (private$pending_tasks$has(id)) {
                 private$pending_tasks$remove(id)
@@ -469,12 +587,14 @@ TaskManager <- R6::R6Class("TaskManager",
         },
         run_tasks = function(background_limit = Inf) {
             if (private$stopping) return(invisible(NULL))
+            if (private$reserve_editor && !identical(background_limit, private$background_limit)) private$pending_schedule <- NULL
             private$background_limit <- background_limit
             running <- private$running_tasks$size()
             n <- max(private$max_running_tasks - running, 0)
             if (n == 0L) return(invisible(NULL))
 
-            pending_ids <- private$schedule()$ids
+            schedule <- private$schedule()
+            pending_ids <- schedule$ids
             if (!length(pending_ids)) return(invisible(NULL))
 
             if (background_limit < private$max_running_tasks) {
@@ -512,6 +632,18 @@ TaskManager <- R6::R6Class("TaskManager",
                 if (!is.null(session)) attr(session, "idle_start") <- NULL
 
                 task <- private$pending_tasks$pop(id)
+                if (private$reserve_editor) {
+                    private$pending_editors$pop(id, NULL)
+                    if (!is.null(schedule$oldest)) {
+                        if (identical(id, schedule$oldest)) {
+                            if (schedule$fair) task$protected_parse <- TRUE
+                            private$disk_bypasses <- 0L
+                            schedule$oldest <- NULL
+                        } else {
+                            private$disk_bypasses <- min(parse_fairness_burst, private$disk_bypasses + 1L)
+                        }
+                    }
+                }
                 private$promoted_tasks$pop(id, NULL)
                 private$pending_schedule <- NULL
                 private$running_tasks$set(id, task)
@@ -524,6 +656,7 @@ TaskManager <- R6::R6Class("TaskManager",
                 )
                 if (!is.null(start_error)) {
                     private$running_tasks$remove(id)
+                    if (private$reserve_editor) private$source_waiters$pop(id, NULL)
                     if (!is.null(session)) {
                         private$retire_session(session)
                     }
@@ -534,13 +667,39 @@ TaskManager <- R6::R6Class("TaskManager",
                 }
             }
         },
-        check_tasks = function() {
+        check_tasks = function(time_budget_ms = private$callback_budget_ms) {
             running_tasks <- private$running_tasks
             keys <- private$running_tasks$keys()
+            demanded <- private$demanded_sources()
+            victims <- if (length(demanded) || !is.null(private$editor_deadline)) private$preemptible_parses(demanded)
+            if (!length(victims)) private$editor_deadline <- NULL
+            else if (is.null(private$editor_deadline)) private$editor_deadline <- proc.time()[[3L]] + private$cancellation_grace
+            oldest <- NULL
+            if (private$reserve_editor && length(keys) > 1L) {
+                closed <- vapply(keys, function(id) isTRUE(running_tasks$get(id)$background_parse), logical(1L))
+                disk <- keys[closed]
+                if (length(disk)) oldest <- disk[[1L]]
+                if (length(demanded)) disk <- c(intersect(disk, demanded), setdiff(disk, demanded))
+                keys <- c(keys[!closed], disk)
+                if (!is.null(oldest) && private$callback_bypasses >= parse_fairness_burst) keys <- c(oldest, setdiff(keys, oldest))
+            }
+            deadline <- proc.time()[[3L]] + time_budget_ms / 1000
             for (key in keys) {
                 task <- running_tasks$get(key, NULL)
                 if (is.null(task)) next
                 check_result <- tryCatch(task$check(), error = function(e) e)
+                if (isFALSE(check_result) && !is.null(private$editor_deadline) && key %in% victims &&
+                        proc.time()[[3L]] >= private$editor_deadline &&
+                        identical(running_tasks$get(key, NULL), task) &&
+                        key %in% private$preemptible_parses(private$demanded_sources())) {
+                    private$editor_deadline <- NULL
+                    retry <- task$retry_background_parse()
+                    retry$started_at <- task$started_at
+                    retry$protected_parse <- TRUE
+                    private$pending_tasks$set(key, retry)
+                    private$superseded_tasks$set(key, -Inf)
+                    private$pending_schedule <- NULL
+                }
                 if (isFALSE(check_result) &&
                         private$superseded_tasks$has(key) &&
                         proc.time()[[3L]] >= private$superseded_tasks$get(key)) {
@@ -572,6 +731,10 @@ TaskManager <- R6::R6Class("TaskManager",
                     check_result <- TRUE
                 }
                 if (isTRUE(check_result)) {
+                    if (private$reserve_editor) {
+                        if (is.null(oldest) || identical(key, oldest)) private$callback_bypasses <- 0L
+                        else private$callback_bypasses <- min(parse_fairness_burst, private$callback_bypasses + 1L)
+                    }
                     timing <- task$timings()
                     logger$info(private$name, "task timing:", timing[["total"]],
                         " queued:", timing[["queued"]], " running:", timing[["running"]], " ", key)
@@ -579,11 +742,17 @@ TaskManager <- R6::R6Class("TaskManager",
                     # different task with the same id. Only remove our own entry.
                     if (identical(running_tasks$get(key, NULL), task)) {
                         running_tasks$remove(key)
+                        if (private$reserve_editor && !private$pending_tasks$has(key)) private$source_waiters$pop(key, NULL)
+                        if (!is.null(private$editor_deadline) &&
+                                !length(private$preemptible_parses(private$demanded_sources()))) private$editor_deadline <- NULL
                         private$pending_schedule <- NULL
                         if (private$superseded_tasks$has(key)) {
                             private$superseded_tasks$remove(key)
                         }
                     }
+                    # Installing a completed snapshot runs its callback on
+                    # the server thread. Yield between expensive results.
+                    if (proc.time()[[3L]] >= deadline) break
                 }
             }
             if (length(private$cancelled_tasks)) {
@@ -642,6 +811,9 @@ TaskManager <- R6::R6Class("TaskManager",
             private$stopping <- TRUE
             private$pending_tasks$clear()
             private$promoted_tasks$clear()
+            if (private$reserve_editor) private$pending_editors$clear()
+            if (private$reserve_editor) private$source_waiters$clear()
+            private$editor_deadline <- NULL
             private$pending_schedule <- NULL
             for (id in private$running_tasks$keys()) {
                 task <- private$running_tasks$get(id)

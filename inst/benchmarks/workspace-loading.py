@@ -25,26 +25,40 @@ parser.add_argument('--metadata-resources', action='store_true',
                     help='Measure source indexing, metadata workers, peak memory and probe latency')
 parser.add_argument('--reference-postings', action='store_true',
                     help='Measure first and repeated exact References on a sparse package workspace')
+parser.add_argument('--provider-edits', action='store_true',
+                    help='Send interactive requests across document versions during package preparation')
+parser.add_argument('--source', type=Path, help='Existing package-relative R source for --provider-edits')
+parser.add_argument('--require-early', action='store_true',
+                    help='Require all final edit replies before unrelated workspace preparation ends')
 parser.add_argument('--cache-dir', type=Path, help='Dedicated cache for this revision in metadata or reference replays')
 parser.add_argument('--cores', type=int, default=4, help='Model this many logical CPUs in the worker pools')
 parser.add_argument('--heap-mib', type=int, default=768, help='R vector heap limit per process in MiB')
 parser.add_argument('--available-mib', type=int, help='Model this much available RAM for background metadata admission')
 parser.add_argument('--index-mode', choices=('auto', 'full'), default='auto', help='Workspace mode for the resource replay')
 args = parser.parse_args()
+observed = args.metadata_resources or args.provider_edits
+if args.provider_edits and (args.metadata_resources or args.reference_postings):
+    parser.error('--provider-edits runs separately from other fixture modes')
+if (args.source or args.require_early) and not args.provider_edits:
+    parser.error('--source and --require-early require --provider-edits')
+if args.provider_edits and args.index_mode != 'auto':
+    parser.error('--provider-edits measures automatic package loading')
 if args.files is None:
-    args.files = 48 if args.metadata_resources else 3000
+    args.files = 48 if observed else 3000
 if args.lines is None:
-    args.lines = 25 if args.metadata_resources else 1000
+    args.lines = 25 if observed else 1000
 if min(args.files, args.lines, args.symbols, args.requests) < 1:
     parser.error('files, lines, symbols and requests must be positive')
-if args.metadata_resources:
+if observed:
     if args.available_mib is not None and args.available_mib <= 0:
         parser.error('--available-mib must be positive')
     if not args.root or not args.cache_dir or args.cached or min(args.cores, args.heap_mib) < 1:
-        parser.error('--metadata-resources needs --root and --cache-dir, positive limits, and natural cache warmup')
+        parser.error('observed workspace replays need --root and --cache-dir, positive limits, and natural cache warmup')
     # The helper lives inside the R package source tree.
     sys.dont_write_bytecode = True
     import workspace_resources as resources
+    if args.provider_edits:
+        import workspace_provider_edits
 if args.reference_postings:
     if args.cached or args.metadata_resources or args.files < 2 or args.requests < 2:
         parser.error('--reference-postings needs an independent fixture, two files and two requests or more')
@@ -52,11 +66,24 @@ if args.reference_postings:
     import workspace_references
 
 root = args.root.resolve() if args.root else Path(tempfile.mkdtemp(prefix='workspace-loading-'))
+if args.source and (not (root / 'DESCRIPTION').is_file() or not (root / 'R').is_dir()):
+    parser.error('--source needs an existing package workspace')
 root.mkdir(parents=True, exist_ok=True)
-source_dir = root / 'R' if args.package or args.metadata_resources or args.reference_postings else root
+source_dir = root / 'R' if args.package or observed or args.reference_postings else root
 source_dir.mkdir(exist_ok=True)
-if args.metadata_resources:
+if args.provider_edits and args.source:
+    path = (root / args.source).resolve()
+    sources = sorted(p for p in source_dir.iterdir() if p.is_file() and p.suffix.lower() == '.r')
+    if path not in sources or len(sources) < 3:
+        parser.error('--source must be in the package R directory, with at least two peer sources')
+    args.files = len(sources)
+    peer = next(p for p in sources if p != path)
+elif observed:
+    if args.provider_edits and args.files < 3:
+        parser.error('--provider-edits needs at least three package files')
     resources.prepare_fixture(root, args.files, args.lines)
+    if args.provider_edits:
+        path, peer = source_dir / 'file-00000.R', source_dir / 'file-00001.R'
 elif args.reference_postings:
     reference_fixture = workspace_references.prepare(root, args.files)
 else:
@@ -100,7 +127,7 @@ program = ('options(languageserver.diagnostics=FALSE, '
            f'languageserver.index_persistent_cache={"TRUE" if args.cached else "FALSE"}); '
            'library(languageserver); Rprof("startup.Rprof", interval=0.001); '
            'languageserver::run(); Rprof(NULL)')
-if args.metadata_resources:
+if observed:
     # Keep worker logs and samples outside the workspace being indexed.
     state = tempfile.TemporaryDirectory(prefix='metadata-resources-')
     env.update(resources.server_env(args, Path(state.name)))
@@ -114,10 +141,11 @@ elif args.reference_postings:
     program = 'options(languageserver.diagnostics=FALSE, languageserver.index_mode="auto"); languageserver::run()'
 condition = threading.Condition()
 responses = {}
+seen_edit_responses = set() if args.provider_edits else None
 reader_errors = []
 reader_finished = False
 next_id = 0
-stderr_path = (Path(state.name) if args.metadata_resources or args.reference_postings else root) / 'stderr.log'
+stderr_path = (Path(state.name) if observed or args.reference_postings else root) / 'stderr.log'
 stderr = stderr_path.open('wb')
 started = time.time()
 process = subprocess.Popen(['Rscript', '--vanilla', '-e', program], env=env, cwd=root,
@@ -140,7 +168,11 @@ def read_responses():
             payload = json.loads(process.stdout.read(int(headers['content-length'])))
             if 'id' in payload and 'method' not in payload:
                 with condition:
-                    responses[payload['id']] = payload
+                    if seen_edit_responses is not None:
+                        if payload['id'] in seen_edit_responses:
+                            raise AssertionError(f"Multiple responses to request {payload['id']}")
+                        seen_edit_responses.add(payload['id'])
+                    responses[payload['id']] = (time.time(), payload)
                     condition.notify_all()
     except Exception as error:
         with condition:
@@ -163,7 +195,7 @@ def send(method, params=None, notification=False):
     return next_id
 
 
-def receive(request_id):
+def receive_packet(request_id):
     with condition:
         if not condition.wait_for(lambda: request_id in responses or reader_errors or reader_finished,
                                   timeout=120):
@@ -172,7 +204,11 @@ def receive(request_id):
             raise reader_errors[0]
         if request_id not in responses:
             raise RuntimeError('Server output closed: ' + stderr_path.read_text(errors='replace'))
-        response = responses.pop(request_id)
+        return responses.pop(request_id)
+
+
+def receive(request_id):
+    _, response = receive_packet(request_id)
     if 'error' in response:
         raise RuntimeError(response)
     return response.get('result')
@@ -186,6 +222,10 @@ try:
     send('initialized', notification=True)
     if args.metadata_resources:
         result = resources.measure(send, receive, args, root, Path(state.name), started)
+        print(json.dumps(result), flush=True)
+    elif args.provider_edits:
+        result = workspace_provider_edits.measure(send, receive_packet, path, peer, Path(state.name), started,
+                                                  generated=not args.source)
         print(json.dumps(result), flush=True)
     elif args.reference_postings:
         result = workspace_references.measure(send, receive, reference_fixture, args.requests)
@@ -209,6 +249,8 @@ try:
     process.wait(timeout=10)
     if process.returncode:
         raise RuntimeError(f'Server exited with status {process.returncode}')
+    if args.require_early and not result['final_version_finished_while_busy']:
+        raise AssertionError('The current edit did not receive all replies during workspace preparation')
 finally:
     if process.poll() is None:
         process.kill()
@@ -221,7 +263,9 @@ finally:
             sampler.kill()
             sampler.wait()
     stderr.close()
-    if args.metadata_resources or args.reference_postings:
+    if observed or args.reference_postings:
         state.cleanup()
     if args.root is None and not args.keep_fixture:
         shutil.rmtree(root)
+if args.provider_edits and reader_errors:
+    raise reader_errors[0]
