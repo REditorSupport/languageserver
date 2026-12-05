@@ -874,6 +874,10 @@ can supply their R expressions directly. Ordinary functions retain R expression
 objects and source references for S3 lookup, with their declaration coordinates
 checked against Tree-sitter.
 
+Real-package coverage, separate lane and expression timings, S3 history
+comparisons and sanitizer reproduction are in the
+[native source-index validation](native-source-validation.md).
+
 ### Background package workers under memory pressure
 
 Ordinary namespace and member jobs share admission capacity. Below 2 GiB

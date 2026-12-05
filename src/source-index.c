@@ -38,7 +38,7 @@ typedef struct {
     const char *text;
     uint32_t bytes, limit, count, previous_end;
     Statement *records;
-    bool valid, direct;
+    bool valid, direct, arena_exhausted;
 } FileScan;
 
 /* Numeric leaves admitted without R parsing must be exactly representable
@@ -194,6 +194,7 @@ static void scan(FileScan *file) {
         }
     } else {
         file->valid = false;
+        file->arena_exhausted = true;
     }
     /* All parser, scanner, cursor and tree allocations belong to the arena. */
     ls_tree_use_arena(NULL);
@@ -301,6 +302,14 @@ SEXP ls_source_index_batch(SEXP texts, SEXP lanes) {
     }
     for (int i = 0; i < n; i++) if (files[i].valid && files[i].count)
         SET_VECTOR_ELT(result, i, as_records(&files[i]));
+    /* Distinguish scratch exhaustion from an unsupported source in diagnostics.
+     * Construct R values only after both lanes have returned. */
+    if (files[0].arena_exhausted || files[1].arena_exhausted) {
+        SEXP exhausted = PROTECT(Rf_allocVector(LGLSXP, n));
+        for (int i = 0; i < n; i++) LOGICAL(exhausted)[i] = files[i].arena_exhausted;
+        Rf_setAttrib(result, Rf_install("arena_exhausted"), exhausted);
+        UNPROTECT(1);
+    }
     UNPROTECT(1);
     return result;
 }

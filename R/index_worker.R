@@ -79,8 +79,8 @@ index_worker_read <- function(request, max_file_bytes) {
 index_worker_records <- function(files, lanes) {
     text <- vapply(files, function(file) {
         if (is.null(file) || file$info$size[[1L]] > 131072L ||
-                any(grepl(index_class_pattern, file$content)) ||
-                any(grepl("#'|^#line|\\t", file$content))) return(NA_character_)
+                any(grepl("#'|^#line|\\t", file$content)) ||
+                any(grepl(index_class_pattern, file$content))) return(NA_character_)
         if (length(file$content) > 131073L ||
                 sum(nchar(file$content, type = "bytes"), length(file$content) - 1) > 131072L) return(NA_character_)
         paste(file$content, collapse = "\n")
