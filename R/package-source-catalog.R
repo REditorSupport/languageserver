@@ -92,7 +92,7 @@ package_request_uses_context <- function(request, document, capabilities, worksp
     }
     if (package_local_provider(method, document, request$params$position, workspace)) return(FALSE)
     if (identical(method, "textDocument/documentHighlight") && isTRUE(document$is_open) &&
-            !identical(document$version, document$parse_data$version)) return(NA)
+            !highlight_parse_current(document)) return(FALSE)
     if (method %in% c("textDocument/definition", "textDocument/references", "textDocument/rename",
             "textDocument/documentHighlight", "textDocument/prepareRename") && !is.null(document) &&
             !is.null(request$params$position) && !is.null(document$parse_data) &&
@@ -100,12 +100,13 @@ package_request_uses_context <- function(request, document, capabilities, worksp
         point <- document$from_lsp_position(request$params$position)
         parsed <- document$parse_data
         token <- member_navigation_token(parsed, point)
-        if (token && parsed$syntax_data$token[[token]] == "SYMBOL" && is.null(data_mask_site(parsed, point))) {
+        highlight <- identical(method, "textDocument/documentHighlight")
+        kinds <- if (highlight) c("SYMBOL", "SYMBOL_FUNCTION_CALL", "SYMBOL_FORMALS") else "SYMBOL"
+        if (token && parsed$syntax_data$token[[token]] %in% kinds && is.null(data_mask_site(parsed, point))) {
             name <- parsed$syntax_data$text[[token]]
             ref <- reference_index_at(parsed$reference_index, point, name)
-            if (ref && isTRUE(startsWith(parsed$reference_index$definition_key[[ref]], "local:")) &&
-                    (identical(method, "textDocument/documentHighlight") ||
-                            !identical(parsed$reference_index$definition_kind[[ref]], "formal")) &&
+            if (ref && (highlight || (isTRUE(startsWith(parsed$reference_index$definition_key[[ref]], "local:")) &&
+                            !identical(parsed$reference_index$definition_kind[[ref]], "formal"))) &&
                     is.null(member_hover_location(document, point))) return(FALSE)
         }
     }
