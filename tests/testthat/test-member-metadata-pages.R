@@ -29,6 +29,11 @@ test_that("paged metadata looks up named records without restoring unrelated syn
     expect_s3_class(view$package_roots, "member_metadata_records")
     expect_identical(names(view$definitions), keys)
     expect_identical(length(view$definitions), length(keys))
+    expect_false(is.list(view$definitions))
+    visited <- FALSE
+    expect_error(for (record in view$definitions) visited <- TRUE)
+    expect_false(visited)
+    expect_error(view$definitions[[keys[[1L]]]] <- 0L)
     expect_null(view$definitions[["missing"]])
     expect_null(member_lookup(view$package_roots, "unknown"))
     expect_identical(loads, initial)

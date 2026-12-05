@@ -30,10 +30,7 @@ package_local_provider <- function(method, document, position, workspace) {
         ids <- get0(name, nav$by_name, inherits = FALSE)
         if (identical(p$reference_index$definition_kind[[ref]], "formal")) return(!length(ids))
         if (!identical(p$reference_index$definition_kind[[ref]], "variable") || length(ids) != 1L) return(FALSE)
-        value <- nav$value[[ids]]
-        leaf <- syntax$child_start[[value]]
-        return(leaf == syntax$child_end[[value]] &&
-            syntax$token[[syntax$children[[leaf]]]] %in% c("NUM_CONST", "STR_CONST", "NULL_CONST"))
+        return(class_literal_row(syntax, nav$value[[ids]]) != 0L)
     }
 
     # Require an ordinary direct top-level call. An S3 generic, an aliased

@@ -60,7 +60,7 @@ policy_open <- function(server, path, content = read_text_lines(path)) {
     doc
 }
 
-policy_drain <- function(server, limit = 500L) {
+policy_drain <- function(server, limit = 500L, reply_count = 0L) {
     for (i in seq_len(limit)) {
         for (workspace in server$workspaces$values()) workspace$index$process_batch()
         server$process_workspace_documents(time_budget_ms = Inf)
@@ -73,7 +73,8 @@ policy_drain <- function(server, limit = 500L) {
         ready_lens <- any(vapply(scans, function(request) {
             !is.null(request$lens_scan) && !isTRUE(request$lens_scan$waiting)
         }, logical(1L)))
-        if (server$index_task_manager$tasks$size() == 0L && server$parse_task_manager$tasks$size() == 0L &&
+        if (length(server$replies) >= reply_count &&
+                server$index_task_manager$tasks$size() == 0L && server$parse_task_manager$tasks$size() == 0L &&
                 !ready_lens && all(vapply(server$workspaces$values(), function(ws) ws$index$complete(), logical(1L)))) {
             for (workspace in server$workspaces$values()) server$prune_index_documents(workspace)
             return(invisible(NULL))

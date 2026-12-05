@@ -270,3 +270,59 @@ test_that("a newly parsed package owner releases Signature Help ahead of the Cod
     for (id in 2:7) cancel_request(s, list(id = id))
     expect_equal(s$index_requests$size(), 0L)
 })
+
+test_that("ordinary call counts finish through metadata churn while repeated member invalidations cancel", {
+    policy_settings(index_mode = "full", diagnostics = FALSE, member_completion = FALSE, s3_dispatch = FALSE)
+    f <- lens_package_fixture(editing = rep("plain(8L)", 150L))
+    s <- f$server
+    w <- s$get_workspace(f$doc$uri)
+    params <- list(textDocument = list(uri = f$doc$uri))
+    s$handle_request(Request$new(1L, "textDocument/codeLens", params))
+    lenses <- lens_response(s, 1L)$result
+    named <- stats::setNames(lenses, vapply(lenses, function(lens) lens$data$symbol, ""))
+    s$handle_request(Request$new(2L, "codeLens/resolve", named$plain))
+    s$handle_request(Request$new(3L, "codeLens/resolve", named$get))
+    snapshot <- member_index_freeze(member_generic_index(""))
+    for (tick in seq_len(50L)) {
+        w$member_metadata$set("changing", snapshot)
+        s$process_index_requests(time_budget_ms = 0)
+        if (!s$index_requests$size()) break
+    }
+    expect_equal(s$index_requests$size(), 0L)
+    expect_identical(lens_response(s, 2L)$result$command$title, "152 calls")
+    expect_identical(lens_response(s, 3L)$error$code, ErrorCodes$RequestCancelled)
+    expect_null(lens_response(s, 3L)$result)
+    s$handle_request(Request$new(4L, "codeLens/resolve", named$get))
+    reply <- lens_finish(s, lens_proof_counter(), 4L)[[1L]]
+    expect_identical(reply$result$command$title, "2 calls")
+})
+
+test_that("eager lenses finish explicitly under sustained peer edits without publishing mixed locations", {
+    policy_settings(index_mode = "full", diagnostics = FALSE, member_completion = FALSE, s3_dispatch = FALSE)
+    f <- lens_package_fixture(editing = rep("plain(8L)", 150L))
+    s <- f$server
+    s$ClientCapabilities <- list(textDocument = list(codeLens = list(resolveSupport = list(properties = "range"))))
+    params <- list(textDocument = list(uri = f$doc$uri))
+    s$handle_request(Request$new(1L, "textDocument/codeLens", params))
+    count <- lens_proof_counter()
+    lens_step(s, count)
+    for (version in 2:12) {
+        change <- list(textDocument = list(uri = f$edit$uri, version = version),
+            contentChanges = list(list(text = paste(rep("plain(1L)", version), collapse = "\n"))))
+        s$input$push(Notification$new("textDocument/didChange", change)$to_json())
+        expect_identical(s$process_input(max_messages = 1L), 1L)
+        s$parse_task_manager$finish()
+        s$process_index_requests(time_budget_ms = 0)
+        if (!s$index_requests$size()) break
+    }
+    expect_equal(s$index_requests$size(), 0L)
+    expect_identical(f$doc$version, 1L)
+    expect_identical(lens_response(s, 1L)$error$code, ErrorCodes$RequestCancelled)
+    expect_null(lens_response(s, 1L)$result)
+    expect_identical(s$process_input(), 0L)
+    s$handle_request(Request$new(2L, "textDocument/codeLens", params))
+    result <- lens_finish(s, count, 2L)[[1L]]$result
+    lens <- Filter(function(x) identical(x$data$symbol, "plain"), result)[[1L]]
+    expect_identical(lens$command$title, sprintf("%d calls", f$edit$version + 2L))
+    expect_identical(anyDuplicated(vapply(s$replies, `[[`, integer(1L), "id")), 0L)
+})

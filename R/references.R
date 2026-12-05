@@ -704,6 +704,7 @@ references_reply <- function(id, uri, workspace, document, point,
                         unique(unlist(lapply(contexts, `[[`, "extra"), use.names = FALSE)))
                 }
             }
+            if (for_rename) doc_uris <- rename_ordered_uris(doc_uris)
             check_capture <- for_rename && !is.null(new_name) && !identical(new_name, token$token)
             owner_scope <- if (check_capture) rename_target_scope(workspace$get_parse_data(defn$result$uri), token$token, scope_key)
             indexed_new <- check_capture && identical(owner_scope, 0L) && isTRUE(workspace$index$enabled) &&
@@ -795,6 +796,7 @@ references_reply <- function(id, uri, workspace, document, point,
                     character()
                 }
                 if (for_rename) {
+                    uris <- rename_ordered_uris(uris)
                     for (doc_uri in setdiff(uris, uri)) {
                         if (!rename_document_complete(workspace$documents$get(doc_uri), uri, token, "formal")) {
                             return(rename_incomplete_error(id))
@@ -830,6 +832,7 @@ references_reply <- function(id, uri, workspace, document, point,
         }
 
         if (for_rename) {
+            doc_uris <- rename_ordered_uris(doc_uris)
             for (doc_uri in doc_uris) {
                 doc <- workspace$documents$get(doc_uri, NULL)
                 problem <- rename_lexical_document_error(id, doc, uri, token, NULL, new_name)

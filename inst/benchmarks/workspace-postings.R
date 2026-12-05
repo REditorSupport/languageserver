@@ -57,3 +57,25 @@ update <- now() - start
 stopifnot(setequal(updated, c(expected, uris[[50L]])))
 cat(sprintf("%d files, %d additional names/file: publish %.2f, first %.2f, repeat %.3f, edit + lookup %.3f ms\n",
         n, extra, setup, cold, stats::median(warm), update))
+
+# Measure marginal retained R heap, including the URI directories and masks.
+# Keep the shallow summaries and returned results alive throughout: their
+# shared name vectors must not be charged to the indexes a second time.
+invisible(index$definitions_for_query("needle", exact = TRUE))
+private <- index$.__enclos_env__$private
+if (!is.null(private$reference_blocks)) {
+    mask_bytes <- function(entry) {
+        sum(vapply(entry$blocks, function(block) {
+            if (is.null(block)) 0 else length(block[[2L]])
+        }, numeric(1L)))
+    }
+    masks <- mask_bytes(private$exact_postings) +
+        sum(vapply(private$reference_blocks$values(), mask_bytes, numeric(1L)))
+    heap_bytes <- function() sum(gc(full = TRUE)[, "used"] * c(7 * .Machine$sizeof.pointer, 8))
+    invisible(heap_bytes())
+    with_postings <- heap_bytes()
+    private$reference_blocks <- private$exact_postings <- NULL
+    without_postings <- heap_bytes()
+    cat(sprintf("Both postings indexes: %.2f MiB retained R heap, including %.2f MiB of raw masks\n",
+            (with_postings - without_postings) / 1024^2, masks / 1024^2))
+}
