@@ -983,6 +983,10 @@ candidate selector against in-memory summaries with 20 common and 200
 additional distinct names per file. It verifies every returned URI before
 and after a single-file certificate changes. Set `R_LIBS` to the revision.
 This isolates the lookup from file I/O, worker parsing and editor transport.
+The final line reports the marginal retained R heap for the exact-symbol and
+reference indexes together, measured by releasing both after lookup while
+keeping the underlying summaries alive. In a 5,000-file run with 200 extra
+names per file, these indexes retained 2.74 MiB, including 2.49 MiB of masks.
 
 For the stdio replay, run `python3 inst/benchmarks/workspace-loading.py LIB
 --reference-postings --files 1200 --requests 13 --root FIXTURE --cache-dir CACHE`
