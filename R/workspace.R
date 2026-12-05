@@ -60,11 +60,20 @@ workspace_document_uris <- function(workspace, uri = NULL) {
     }
 }
 
+workspace_track_source <- function(doc, clock = NULL) {
+    if (!inherits(doc, "Document") || identical(doc$source_clock, clock)) return(invisible(NULL))
+    document_source_changed(doc)
+    doc$source_clock <- clock
+    document_source_changed(doc)
+    invisible(NULL)
+}
+
 # Release dependencies from either side when a source is removed or replaced.
 #' @inheritParams server-objects
 #' @noRd
 workspace_remove_document <- function(self, workspace, uri) {
-    doc <- workspace$documents$remove(uri)
+    doc <- workspace$documents$pop(uri)
+    workspace_track_source(doc)
     s3_release_hint_document(self, workspace, uri, doc)
     doc
 }
@@ -494,9 +503,12 @@ Workspace <- R6::R6Class("Workspace",
         analysis_caches = NULL,
         s3_metadata = NULL,
         s3_revision = 0L,
+        source_clock = NULL,
         s3_hint_workers = NULL,
 
         initialize = function(root, open_documents_only = FALSE, package_context = NULL) {
+            self$source_clock <- new.env(parent = emptyenv())
+            self$source_clock$revision <- 0
             self$package_context <- package_context
             self$open_documents_only <- open_documents_only
             self$root <- root
@@ -958,7 +970,7 @@ Workspace <- R6::R6Class("Workspace",
         # An embedded workspace has no closed-file index. Drop aggregate
         # namespaces immediately because their symbol maps retain parse data.
         remove_open_document = function(uri) {
-            self$documents$remove(uri)
+            workspace_track_source(self$documents$pop(uri))
             self$global_env <- GlobalEnv$new(self$documents)
             private$refresh_scope_cache(self$documents$keys())
             self$diagnostics_globals_cache <- NULL
@@ -1091,6 +1103,7 @@ Workspace <- R6::R6Class("Workspace",
 
         update_parse_data = function(uri, parse_data) {
             doc <- self$documents$get(uri)
+            workspace_track_source(doc, self$source_clock)
             previous_parse <- doc$parse_data
             if (is.null(previous_parse)) previous_parse <- doc$superseded_parse_data
             diagnostics_changed <- !identical(previous_parse$nonfuncts, parse_data$nonfuncts) ||

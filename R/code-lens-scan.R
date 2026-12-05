@@ -19,6 +19,11 @@ queue_code_lens_scan <- function(server, id, workspace, uri, lenses, single) {
 }
 
 code_lens_context <- function(workspace, members) {
+    if (!members && !is.null(workspace$source_clock)) {
+        index <- workspace$index
+        return(list(workspace$source_clock$revision, workspace$documents$size(),
+                index$enabled, index$topology_revision, index$package_revision))
+    }
     source <- list(workspace$s3_revision, workspace$index$revision, workspace$documents$size())
     if (!members) return(source)
     metadata <- workspace$member_metadata
