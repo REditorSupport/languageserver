@@ -2,6 +2,7 @@
 import bisect
 import json
 import re
+import statistics
 import time
 
 
@@ -58,9 +59,63 @@ def samples(state):
     return [tuple(map(float, line.split(b','))) for line in path.read_bytes().split(b'\n')[:-1]]
 
 
-def measure(send, receive_packet, path, peer, state, started, generated):
+def wait_idle(state, after):
+    deadline = time.monotonic() + 240
+    while time.monotonic() < deadline:
+        activity = samples(state)
+        if len(activity) >= 3 and activity[-3][0] >= after and all(r[1:3] == (1., 0.) for r in activity[-3:]):
+            return activity
+        time.sleep(.05)
+    raise TimeoutError('source index and metadata did not settle')
+
+
+def checked_result(receive_packet, request):
+    arrival, reply = receive_packet(request)
+    if 'error' in reply:
+        raise RuntimeError(reply)
+    return arrival, reply['result']
+
+
+def open_source(send, path):
+    send('textDocument/didOpen', dict(textDocument=dict(uri=path.as_uri(), languageId='r', version=1,
+         text=path.read_text(encoding='utf-8'))), notification=True)
+
+
+def start_lenses(send, receive_packet, path, names):
+    open_source(send, path)
+    _, offered = checked_result(receive_packet, send('textDocument/codeLens', dict(textDocument=dict(uri=path.as_uri()))))
+    members = [lens for lens in offered if lens['data'].get('memberDefinition')]
+    requests = []
+    for name in names:
+        lens = next((lens for lens in members if lens['data']['symbol'] == name), None)
+        if lens is None:
+            raise ValueError(f'{path} has no member lens for {name!r}')
+        sent = time.time()
+        requests.append((lens, send('codeLens/resolve', lens), sent))
+    return requests
+
+
+def lens_results(receive_packet, requests, started):
+    replies = []
+    for lens, request, sent in requests:
+        arrival, resolved = checked_result(receive_packet, request)
+        if resolved['data'] != lens['data'] or resolved['range'] != lens['range']:
+            raise AssertionError(('resolved wrong lens', lens, resolved))
+        command = resolved['command']
+        hits = command['arguments'][2] if command['command'] == 'editor.action.peekLocations' else []
+        count = len(hits)
+        if command['title'] != f"{count} call{'' if count == 1 else 's'}" or bool(command['command']) != bool(hits):
+            raise AssertionError(('incorrect lens count', resolved))
+        replies.append(dict(symbol=lens['data']['symbol'], range=lens['range'], count=count, locations=hits,
+                            sent_s=round(sent - started, 4), arrival_s=round(arrival - started, 4),
+                            ms=round((arrival - sent) * 1000, 2)))
+    return replies
+
+
+def measure(send, receive_packet, path, peer, state, started, generated, lens_source=None, lens_names=(),
+            response_available=None):
     doc = dict(textDocument=dict(uri=path.as_uri()))
-    closed = peer_function(path, (path, peer))
+    closed = peer_function(path, (path, peer, lens_source))
     cases = [version_text(closed, v) for v in range(1, 4)]
     definitions = [f'{fn} <- function(x, {second}) x + {second}' for fn, _, second, _, _ in cases]
     formals = ', '.join(case[1] for case in cases)
@@ -70,14 +125,26 @@ def measure(send, receive_packet, path, peer, state, started, generated):
     if generated:
         prefix += f'    glue::glue("value {{{cases[0][1]}}}")\n'
     row = len(prefix.splitlines())
-    send('textDocument/didOpen', dict(textDocument=dict(**doc['textDocument'], languageId='r', version=1,
-         text=prefix + cases[0][-1] + '\n}\n')), notification=True)
-    send('textDocument/didOpen', dict(textDocument=dict(uri=peer.as_uri(), languageId='r', version=1,
-         text=peer.read_text(encoding='utf-8'))), notification=True)
-    # A separate document owns this request, so edits of the probe retain its
-    # workspace-dependent work. The observer measures the resulting real jobs.
+
+    def open_probe():
+        send('textDocument/didOpen', dict(textDocument=dict(**doc['textDocument'], languageId='r', version=1,
+             text=prefix + cases[0][-1] + '\n}\n')), notification=True)
+
+    if lens_source is None:
+        open_probe()
+    open_source(send, peer)
+    # A separate document owns the package-wide request, so edits of the probe
+    # do not cancel its preparation.
     deep = send('textDocument/prepareTypeHierarchy', dict(textDocument=dict(uri=peer.as_uri()),
                 position=dict(line=0, character=0)))
+    if lens_source is not None:
+        deep_arrival, _ = checked_result(receive_packet, deep)
+        before_scan = wait_idle(state, deep_arrival)
+        lenses = start_lenses(send, receive_packet, lens_source, lens_names)
+        time.sleep(.075)
+        probe_start = time.time()
+        heartbeat = send('completionItem/resolve', dict(label='lens-heartbeat'))
+        open_probe()
 
     def burst(version):
         fn, arg, _, number, line = cases[version - 1]
@@ -95,14 +162,15 @@ def measure(send, receive_packet, path, peer, state, started, generated):
         return requests
 
     rounds = [burst(1)]
-    deadline = time.monotonic() + 120
-    while time.monotonic() < deadline:
-        activity = samples(state)
-        if activity and sum(activity[-1][3:5]) > 0:
-            break
-        time.sleep(.025)
-    else:
-        raise TimeoutError('no observed running namespace or member job; increase the fixture size')
+    if lens_source is None:
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            activity = samples(state)
+            if activity and sum(activity[-1][3:5]) > 0:
+                break
+            time.sleep(.025)
+        else:
+            raise TimeoutError('no observed running namespace or member job; increase the fixture size')
 
     for version in (2, 3):
         previous = cases[version - 2][-1]
@@ -164,17 +232,25 @@ def measure(send, receive_packet, path, peer, state, started, generated):
     for v, requests in enumerate(rounds, 1):
         timing, checked = collect(requests, v, obsolete=v < len(rounds))
         results.append(timing)
-    deep_arrival, reply = receive_packet(deep)
-    if 'error' in reply:
-        raise RuntimeError(reply)
-    deadline = time.monotonic() + 240
-    while time.monotonic() < deadline:
-        activity = samples(state)
-        if len(activity) >= 3 and all(r[1:3] == (1., 0.) for r in activity[-3:]):
-            break
-        time.sleep(.05)
+    if lens_source is None:
+        deep_arrival, _ = checked_result(receive_packet, deep)
     else:
-        raise TimeoutError('source index and metadata did not settle')
+        beat_arrival, value = checked_result(receive_packet, heartbeat)
+        if value.get('label') != 'lens-heartbeat':
+            raise AssertionError(value)
+        probes = [1000 * (beat_arrival - probe_start)]
+        deadline = time.monotonic() + 240
+        while not all(response_available(request) for _, request, _ in lenses):
+            if time.monotonic() >= deadline:
+                raise TimeoutError('member code lenses did not finish')
+            time.sleep(.1)
+            sent = time.time()
+            arrival, value = checked_result(receive_packet, send('completionItem/resolve', dict(label='lens-heartbeat')))
+            if value.get('label') != 'lens-heartbeat':
+                raise AssertionError(value)
+            probes.append(1000 * (arrival - sent))
+        resolved = lens_results(receive_packet, lenses, started)
+    activity = wait_idle(state, time.time())
 
     settled_timing, settled = collect(burst(3), 3)
     for key in ('full', 'viewport', 'hover', 'signature'):
@@ -190,6 +266,19 @@ def measure(send, receive_packet, path, peer, state, started, generated):
             return None
         _, ready, busy, namespace, member = activity[index]
         return dict(source_ready=bool(ready), busy=bool(busy), namespace=int(namespace), member=int(member))
+
+    if lens_source is not None:
+        if closed not in checked['completion']:
+            raise AssertionError('post-preparation completion omitted the known closed function')
+        last_lens = max(item['arrival_s'] for item in resolved)
+        last_edit = max(item['arrival_s'] for item in results[-1].values())
+        # All arrival times come from the independent stdout reader, even when
+        # the client collects the corresponding response much later.
+        return dict(source=path.name, closed_completion=closed, versions=results, settled=settled_timing,
+                    prepared_s=round(before_scan[-1][0] - started, 4), lenses=resolved,
+                    heartbeat_ms=round(probes[0], 2), heartbeat_count=len(probes),
+                    heartbeat_median_ms=round(statistics.median(probes), 2), heartbeat_max_ms=round(max(probes), 2),
+                    final_version_finished_while_busy=max(last_edit, beat_arrival - started) < last_lens)
 
     for timing in results:
         for item in timing.values():

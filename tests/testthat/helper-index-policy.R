@@ -69,9 +69,13 @@ policy_drain <- function(server, limit = 500L, reply_count = 0L) {
         server$process_context_replies()
         server$process_pending_replies(time_budget_ms = Inf)
         server$process_index_requests(time_budget_ms = Inf)
+        scans <- if (!is.null(server$index_requests)) server$index_requests$values()
+        ready_lens <- any(vapply(scans, function(request) {
+            !is.null(request$lens_scan) && !isTRUE(request$lens_scan$waiting)
+        }, logical(1L)))
         if (length(server$replies) >= reply_count &&
                 server$index_task_manager$tasks$size() == 0L && server$parse_task_manager$tasks$size() == 0L &&
-                all(vapply(server$workspaces$values(), function(ws) ws$index$complete(), logical(1L)))) {
+                !ready_lens && all(vapply(server$workspaces$values(), function(ws) ws$index$complete(), logical(1L)))) {
             for (workspace in server$workspaces$values()) server$prune_index_documents(workspace)
             return(invisible(NULL))
         }

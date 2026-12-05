@@ -1075,3 +1075,24 @@ settled result. Frame-arrival timestamps record each provider separately.
 responses while workspace preparation is still busy. The JSON includes
 per-provider latencies, observed worker activity, effective limits and the
 time of the competing request. Each worker sample spans about 100 ms.
+
+To measure editor requests while resolving member code lenses after package
+preparation, run this from the languageserver checkout.
+
+```sh
+python3 inst/benchmarks/workspace-loading.py /path/to/library --provider-edits \
+  --root "$PWD" --cache-dir /tmp/rls-lens-cache --peer R/completion.R \
+  --post-preparation R/workspace.R --source R/highlight.R --require-early
+```
+
+After the package-wide request and three idle samples, the client opens the
+lens source and resolves the first member declaration matching each name in
+`--lens-names` (default `has,get,set,remove,clear,size`). It opens and edits
+the other document 75 ms later. The replay checks the advertised call count
+against each Peek Locations command and records all ranges so two revisions
+can be compared. The probe uses the same version, UTF-16 range and closed-name
+checks as the loading replay. A separate lightweight request measures transport
+latency, with repeat probes until all lenses finish. In this mode
+`--require-early` checks that the first heartbeat and all five current edit
+replies arrive while at least one lens is still outstanding. Select a lens
+batch long enough to overlap the edit.
