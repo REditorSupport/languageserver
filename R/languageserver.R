@@ -19,8 +19,8 @@ metadata_work_counts <- function(manager) {
     if (is.function(manager$work_counts)) manager$work_counts() else c(queued = 0L, running = 0L)
 }
 
-member_worker_limit <- function(system_memory = ps::ps_system_memory) {
-    available <- tryCatch(system_memory()$avail, error = function(e) NULL)
+member_worker_limit <- function(system_memory = ps::ps_system_memory,
+    available = tryCatch(system_memory()$avail, error = function(e) NULL)) {
     if (is.numeric(available) && length(available) == 1L &&
             is.finite(available) && available >= 4 * 1024^3) 3L else 2L
 }
@@ -295,20 +295,10 @@ LanguageServer <- R6::R6Class("LanguageServer",
                         self$deliver(ResponseErrorMessage$new(request$id, "InternalError", "Could not parse a required reference source"))
                         return(NULL)
                     }
-                    # The ordinary resolver verifies lexical scopes, declaration
-                    # identity and rename conflicts over every candidate. Direct
-                    # delivery prevents the general index gate from requeueing
-                    # the whole package after the proof has already succeeded.
-                    if (request$method == "codeLens/resolve") return(TRUE)
-                    point <- document$from_lsp_position(request$params$position)
-                    reply <- if (request$method == "textDocument/rename") {
-                        rename_reply(request$id, document$uri, workspace, document, point, request$params$newName)
-                    } else {
-                        references_reply(request$id, document$uri, workspace, document, point,
-                            include_declaration = !isFALSE(request$params$context$includeDeclaration))
-                    }
-                    self$deliver(reply)
-                    return(NULL)
+                    # References and Rename have already satisfied their index
+                    # dependency. CodeLens can simply enter its normal handler.
+                    if (request$method != "codeLens/resolve") reference_scan$verified <- TRUE
+                    return(TRUE)
                 }
             }
             if (identical(index$package_documents, "catalog") ||
@@ -341,6 +331,13 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }
             index$package_documents <- "full"
             TRUE
+        },
+
+        check_package_request = function(request, workspace, document, reference_scan, ...) {
+            ready <- private$package_request_ready(request, workspace, document, reference_scan, ...)
+            if (!isTRUE(ready) || !isTRUE(reference_scan$verified)) return(ready)
+            self$deliver(reference_request_reply(request$method, request$id, document$uri, workspace, document, request$params))
+            NULL
         },
 
         wait_package_request = function(request, missing_read = FALSE) {
@@ -384,7 +381,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             # Visible lenses can arrive in a burst. Their package-candidate
             # checks also belong in the work queue, after buffered edits.
             ready <- if (identical(request$method, "codeLens/resolve")) FALSE else
-                private$package_request_ready(request, workspace, document, reference_scan, missing_read)
+                private$check_package_request(request, workspace, document, reference_scan, missing_read)
             if (is.null(ready)) return(TRUE)
             if (ready) return(FALSE)
 
@@ -413,15 +410,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             if (request$method == "workspace/symbol") {
                 self$deliver(workspace_symbol_reply(request$id, request$workspaces, request$params$query))
             } else {
-                point <- request$document$from_lsp_position(request$params$position)
-                reply <- if (request$method == "textDocument/rename") {
-                    rename_reply(request$id, request$uri, request$workspace, request$document, point, request$params$newName)
-                } else {
-                    references_reply(request$id, request$uri, request$workspace, request$document, point,
-                        include_declaration = !isFALSE(request$params$context$includeDeclaration),
-                        formal_uris = request$formal_uris)
-                }
-                self$deliver(reply)
+                self$deliver(reference_request_reply(request$method, request$id, request$uri, request$workspace,
+                        request$document, request$params, request$formal_uris))
             }
             invisible(NULL)
         },
@@ -588,8 +578,9 @@ LanguageServer <- R6::R6Class("LanguageServer",
 
             # Yield between expensive callbacks so the event loop can serve editor requests.
             callback_budget_ms <- 5
+            resources <- worker_resources()
             self$parse_task_manager <- TaskManager$new(
-                "parse",
+                "parse", worker_cores = resources$cores,
                 use_session = TRUE, process_recent_first = TRUE,
                 cpu_load = 0.5, max_running_tasks = 4,
                 cancellation_grace = 0.1,
@@ -597,7 +588,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 callback_budget_ms = callback_budget_ms
             )
             self$diagnostics_task_manager <- TaskManager$new(
-                "diagnostics",
+                "diagnostics", worker_cores = resources$cores,
                 use_session = TRUE, process_recent_first = TRUE,
                 cpu_load = 0.25, max_running_tasks = 2, min_idle_sessions = 0,
                 callback_budget_ms = callback_budget_ms
@@ -605,22 +596,20 @@ LanguageServer <- R6::R6Class("LanguageServer",
 
             # Share equivalent package requests; each cache miss still runs in
             # an isolated process so package hooks cannot leak between jobs.
-            self$resolve_task_manager <- SharedTaskManager$new("resolve", cache_ttl = 600, serialize_cache = TRUE,
-                callback_budget_ms = callback_budget_ms)
+            self$resolve_task_manager <- SharedTaskManager$new("resolve", worker_cores = resources$cores, cache_ttl = 600, serialize_cache = TRUE, callback_budget_ms = callback_budget_ms)
             # Member models can be much slower than namespace/S3 metadata.
             # Keep their workers out of the latency-sensitive resolve queue.
-            memory <- tryCatch(ps::ps_system_memory(), error = function(e) NULL)
-            private$metadata_budget <- metadata_worker_budget(suppressWarnings(parallel::detectCores()), memory$avail)
-            self$member_task_manager <- SharedTaskManager$new("members",
-                process_recent_first = TRUE, cpu_load = 0.25, max_running_tasks = member_worker_limit(function() memory),
+            private$metadata_budget <- metadata_worker_budget(resources$cores, resources$available)
+            self$member_task_manager <- SharedTaskManager$new("members", worker_cores = resources$cores,
+                process_recent_first = TRUE, cpu_load = 0.25, max_running_tasks = member_worker_limit(available = resources$available),
                 cache_ttl = 600, serialize_cache = TRUE, callback_budget_ms = callback_budget_ms)
 
             self$formatting_task_manager <- TaskManager$new(
-                "formatting", use_session = TRUE,
+                "formatting", use_session = TRUE, worker_cores = resources$cores,
                 max_running_tasks = 1, min_idle_sessions = 0, callback_budget_ms = callback_budget_ms
             )
             self$index_task_manager <- TaskManager$new(
-                "index", use_session = TRUE,
+                "index", use_session = TRUE, worker_cores = resources$cores,
                 max_running_tasks = 1, min_idle_sessions = 0, callback_budget_ms = callback_budget_ms
             )
             self$formatting_requests <- collections::dict()
@@ -1546,19 +1535,23 @@ LanguageServer <- R6::R6Class("LanguageServer",
                             "Workspace or document changed while indexing"))
                     next
                 }
-                if (private$input_batch_full && (!is.null(request$lens_scan) || identical(request$method, "codeLens/resolve"))) next
                 if (!is.null(request$lens_scan)) {
-                    reply <- tryCatch(advance_code_lens_scan(request, deadline, self$parse_task_manager), error = function(e) {
-                        ResponseErrorMessage$new(request$id, "InternalError", conditionMessage(e))
-                    })
+                    reply <- tryCatch({
+                        if (!code_lens_snapshot_ready(request)) {
+                            ResponseErrorMessage$new(request$id, "RequestCancelled", "Workspace kept changing while computing code lenses")
+                        } else if (!private$input_batch_full) {
+                            advance_code_lens_scan(request, deadline, self$parse_task_manager)
+                        }
+                    }, error = function(e) ResponseErrorMessage$new(request$id, "InternalError", conditionMessage(e)))
                     if (is.null(reply)) {
-                        if (!isTRUE(request$lens_scan$waiting)) private$lens_scan_ready <- TRUE
+                        if (!private$input_batch_full && !isTRUE(request$lens_scan$waiting)) private$lens_scan_ready <- TRUE
                     } else {
                         self$index_requests$remove(key)
                         self$deliver(reply)
                     }
                     next
                 }
+                if (private$input_batch_full && identical(request$method, "codeLens/resolve")) next
                 if (!is.null(request$package_request)) {
                     document <- request$workspace$documents$get(request$package_uri, NULL)
                     if (is.null(request$document) && isTRUE(document$is_open)) {
@@ -1567,7 +1560,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                                 "Document opened while its disk contents were being indexed"))
                         next
                     }
-                    ready <- tryCatch(private$package_request_ready(request$package_request, request$workspace, document,
+                    ready <- tryCatch(private$check_package_request(request$package_request, request$workspace, document,
                             request$reference_scan, isTRUE(request$missing_read)),
                         error = function(e) {
                             self$deliver(ResponseErrorMessage$new(request$id, "InternalError", conditionMessage(e)))

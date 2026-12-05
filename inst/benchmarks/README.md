@@ -753,6 +753,12 @@ Background R analysis can still use a full syntax tree.
 
 ### UTF-16 and Tree-sitter byte positions
 
+`position-differential.R` compares the installed converters across revisions.
+Run it with `record /tmp/positions.rds` against the preceding library and
+`compare /tmp/positions.rds` against the candidate, using the same R and locale.
+Its seeded inputs include positions between the two UTF-16 units of astral characters,
+combining marks, malformed byte sequences, and cache replacement by a new line.
+
 `Rscript --vanilla inst/benchmarks/position-lookups.R` times complete embedded
 Selection Range replies for distinct cursors on one physical line. It checks
 the selected text boundaries, an enclosing range, and stable reply bytes.
@@ -849,6 +855,22 @@ latency. On the 1,000-call dense reference and rename fixture, master at
 `d1d1e53` returns one location for the first query. With interpolation support
 the same query returns 45, including the declaration.
 
+### Parser scheduling during sustained editing
+
+The parser normally starts ready editor buffers first, followed by closed
+sources needed by a live request and then speculative disk files. With two or
+more workers, at most one fewer than the pool size may parse disk files.
+An urgent request may displace a running speculative file after its cancellation
+grace. The retry keeps the original queue age and may finish without a second
+scheduling interruption. A replacement or cancellation of the file still wins.
+
+Eight starts that bypass the oldest eligible disk file give it the next
+available background turn. The same bound is applied separately when installing
+completed results so a stream of editor callbacks cannot hide a finished disk
+parse. On a single worker a protected disk attempt can delay a new editor parse
+for the remainder of that file. These bounds count scheduling opportunities;
+they do not impose a wall-clock deadline on an individual parse.
+
 ### Package metadata under limited worker concurrency
 
 Run the same package fixture on Windows, macOS or Linux with an installed build.
@@ -933,6 +955,10 @@ totaled about 993 versus 260 MiB. Twelve package implementation sources took
 153–164 versus 151–159 ms. All batches compared their definitions and S3
 items and histories with the conventional shallow index.
 
+Real-package coverage, separate lane and expression timings, S3 history
+comparisons and sanitizer reproduction are in the
+[native source-index validation](native-source-validation.md).
+
 ### Background package workers under memory pressure
 
 Ordinary namespace and member jobs share admission capacity. Below 2 GiB
@@ -941,6 +967,15 @@ to below 4 GiB, two can run. The existing per-pool limits continue to apply.
 The scheduler accounts for other active R workers and reserves a reported CPU
 for the request loop on multicore hosts. Explicit provider promotions can use
 available capacity in their normal pool.
+
+Pool sizes use the CPU affinity reported for the process when available.
+On Linux, the server also reads its effective cpuset and the tightest visible
+CPU quota in its cgroup hierarchy. Fractional quotas are rounded down, with
+at least one worker. Available memory is capped by the smallest remaining
+headroom at the process cgroup or a constrained ancestor, including usage by
+siblings. The server samples resources at startup; unavailable measurements
+fall back to the other process and host reports. The native index worker
+samples its own CPU allowance when choosing its lane count.
 
 Add `--index-mode full --available-mib 1536 --cores 4` to the 48-file
 `--metadata-resources` replay to exercise competing package queues under
@@ -983,6 +1018,10 @@ candidate selector against in-memory summaries with 20 common and 200
 additional distinct names per file. It verifies every returned URI before
 and after a single-file certificate changes. Set `R_LIBS` to the revision.
 This isolates the lookup from file I/O, worker parsing and editor transport.
+The final line reports the marginal retained R heap for the exact-symbol and
+reference indexes together, measured by releasing both after lookup while
+keeping the underlying summaries alive. In a 5,000-file run with 200 extra
+names per file, these indexes retained 2.74 MiB, including 2.49 MiB of masks.
 
 For the stdio replay, run `python3 inst/benchmarks/workspace-loading.py LIB
 --reference-postings --files 1200 --requests 13 --root FIXTURE --cache-dir CACHE`

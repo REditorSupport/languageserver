@@ -8,6 +8,8 @@ queue_code_lens_scan <- function(server, id, workspace, uri, lenses, single) {
     scan <- new.env(parent = emptyenv())
     scan$lenses <- lenses
     scan$single <- single
+    scan$members <- any(vapply(lenses, function(lens) !is.null(lens$data$memberDefinition), logical(1L)))
+    scan$restarts <- 0L
     request <- list(id = id, method = if (single) "codeLens/resolve" else "textDocument/codeLens",
         indexes = list(list(index = workspace$index, workspace = workspace)),
         workspace = workspace, workspace_index = workspace$index, uri = uri, document = doc,
@@ -16,13 +18,33 @@ queue_code_lens_scan <- function(server, id, workspace, uri, lenses, single) {
     invisible(NULL)
 }
 
-code_lens_context <- function(workspace) {
+code_lens_context <- function(workspace, members) {
+    source <- list(workspace$s3_revision, workspace$index$revision, workspace$documents$size())
+    if (!members) return(source)
     metadata <- workspace$member_metadata
     s3 <- workspace$s3_metadata
-    list(workspace$s3_revision, workspace$index$revision, workspace$documents$size(),
-        metadata, if (is.function(metadata$revision)) metadata$revision(),
-        s3, if (is.function(s3$revision)) s3$revision(), roxygen_hint_mode(),
-        lsp_settings$get("s3_dispatch"))
+    c(source, list(metadata, if (is.function(metadata$revision)) metadata$revision(),
+            s3, if (is.function(s3$revision)) s3$revision(), roxygen_hint_mode(), lsp_settings$get("s3_dispatch")))
+}
+
+# One edit can invalidate a scan twice: when received and when its new parse
+# is accepted. Allow both, but finish the request explicitly if the workspace
+# keeps changing. Never assemble Peek Locations across two different epochs.
+code_lens_snapshot_ready <- function(request) {
+    scan <- request$lens_scan
+    context <- code_lens_context(request$workspace, scan$members)
+    if (identical(scan$context, context)) return(TRUE)
+    if (!is.null(scan$context)) {
+        if (scan$restarts >= 2L) return(FALSE)
+        scan$restarts <- scan$restarts + 1L
+    }
+    scan$context <- context
+    scan$result <- scan$lenses
+    scan$i <- 1L
+    scan$file <- NULL
+    scan$parts <- NULL
+    scan$next_uri <- NULL
+    TRUE
 }
 
 # Keep the call order used by Peek Locations. Convert bounded chunks here
@@ -59,16 +81,6 @@ advance_code_lens_scan <- function(request, deadline, parse_manager) {
     workspace <- request$workspace
     scan <- request$lens_scan
     scan$waiting <- FALSE
-    context <- code_lens_context(workspace)
-    if (!identical(scan$context, context)) {
-        # An edit, accepted parse or metadata update can change the receiver
-        # of a call we already visited. Never publish a mix of two snapshots.
-        scan$context <- context
-        scan$result <- scan$lenses
-        scan$i <- 1L
-        scan$file <- NULL
-        scan$next_uri <- NULL
-    }
     repeat {
         lens <- scan$lenses[[scan$i]]
         if (is.null(scan$next_uri)) {

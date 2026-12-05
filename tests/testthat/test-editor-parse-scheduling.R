@@ -215,3 +215,97 @@ test_that("cancelled or superseded owner demand does not evict a disk parse", {
     expect_true(private$running_tasks$has("scan"))
     expect_equal(private$source_waiters$size(), 0L)
 })
+
+# Each check advances simulated work by one unit. A killed task can be
+# reaped, but only a completed generation may install a result.
+fairness_parse_fixture <- function(workers) {
+    manager <- TaskManager$new("parse", max_running_tasks = workers, reserve_editor = TRUE,
+        process_recent_first = TRUE, cancellation_grace = 60)
+    private <- manager$.__enclos_env__$private
+    private$max_running_tasks <- workers
+    state <- new.env(parent = emptyenv())
+    state$started <- state$finished <- state$retried <- character()
+    job <- function(id, units, closed, submitted) {
+        force(id)
+        force(units)
+        force(submitted)
+        task <- new.env(parent = emptyenv())
+        task$background_parse <- closed
+        task$started_at <- submitted
+        task$delay <- 0
+        task$remaining <- units
+        task$retired <- FALSE
+        task$start <- function(...) state$started <- c(state$started, id)
+        task$check <- function() {
+            if (task$retired) return(TRUE)
+            task$remaining <- task$remaining - 1L
+            if (task$remaining > 0L) return(FALSE)
+            state$finished <- c(state$finished, id)
+            TRUE
+        }
+        task$kill <- function() {
+            task$retired <- TRUE
+            NULL
+        }
+        task$discard <- function() task$retired <- TRUE
+        task$timings <- function() c(total = 0, queued = 0, running = 0)
+        task$retry_background_parse <- function() {
+            state$retried <- c(state$retried, id)
+            job(id, units, TRUE, 0)
+        }
+        task
+    }
+    list(manager = manager, private = private, state = state, job = job)
+}
+
+test_that("continuous ready editor work leaves bounded turns for disk execution and callbacks", {
+    for (workers in c(1L, 3L)) {
+        f <- fairness_parse_fixture(workers)
+        m <- f$manager
+        m$add_task("disk", f$job("disk", 3L, TRUE, -1))
+        for (tick in seq_len(64L)) {
+            for (lane in seq_len(workers)) {
+                id <- paste("edit", tick, lane, sep = "-")
+                m$add_task(id, f$job(id, 1L, FALSE, 0))
+                m$promote(id)
+            }
+            m$run_tasks()
+            expect_lte(m$running_count(), workers)
+            if (!is.null(f$private$editor_deadline)) f$private$editor_deadline <- -Inf
+            m$check_tasks(time_budget_ms = 0)
+            if ("disk" %in% f$state$finished) break
+        }
+        expect_true(startsWith(f$state$started[[1L]], "edit-"))
+        expect_true("disk" %in% f$state$finished)
+        expect_identical(sum(f$state$finished == "disk"), 1L)
+        expect_lte(match("disk", f$state$started), 8L + workers)
+        expect_true(any(startsWith(f$state$finished, "edit-")))
+        m$stop()
+    }
+})
+
+test_that("a continuous stream of demanded owners cannot keep restarting an old disk generation", {
+    for (workers in c(1L, 3L)) {
+        f <- fairness_parse_fixture(workers)
+        m <- f$manager
+        disk <- paste0("scan", seq_len(max(1L, workers - 1L)))
+        for (i in seq_along(disk)) m$add_task(disk[[i]], f$job(disk[[i]], 4L, TRUE, -10 + i))
+        m$run_tasks()
+        for (tick in seq_len(80L)) {
+            id <- paste0("owner", tick)
+            m$add_task(id, f$job(id, 1L, TRUE, 0))
+            m$demand_source(id, id, function() TRUE)
+            if (!is.null(f$private$editor_deadline)) f$private$editor_deadline <- -Inf
+            m$check_tasks(time_budget_ms = 0)
+            m$run_tasks()
+            expect_lte(m$running_count(), max(1L, workers - 1L))
+            if (all(disk %in% f$state$finished)) break
+        }
+        expect_true(all(disk %in% f$state$finished))
+        expect_true(any(startsWith(f$state$finished, "owner")))
+        expect_true(length(f$state$retried) > 0L)
+        expect_identical(anyDuplicated(f$state$retried), 0L)
+        expect_identical(anyDuplicated(f$state$finished), 0L)
+        m$stop()
+    }
+})
