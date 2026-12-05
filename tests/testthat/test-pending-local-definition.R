@@ -83,3 +83,18 @@ test_that("embedded Definition resolves a current formal without parsing dirty p
     expect_identical(reply$result$uri, uri)
     expect_equal(reply$result$range$start, list(line = 0L, character = 14L))
 })
+
+test_that("plain-value shortcuts share the same scalar RHS boundary", {
+    code <- c("number <- 1L", 'text <- "abc"', "empty <- NULL", "alias <- number",
+        "signed <- -1L", "computed <- 1L + 2L", "invoked <- identity(1L)")
+    f <- provider_fixture(code)
+    parsed <- f$document$parse_data
+    syntax <- parsed$syntax_data
+    nav <- parsed$navigation_data
+    names <- syntax$text[nav$name]
+    rhs <- function(name) nav$value[[match(name, names)]]
+    actual <- vapply(names, function(name) class_literal_row(syntax, rhs(name)), integer(1L))
+    expect_identical(unname(syntax$token[actual[actual > 0L]]), c("NUM_CONST", "STR_CONST", "NULL_CONST"))
+    expect_identical(names[actual == 0L], c("alias", "signed", "computed", "invoked"))
+    expect_identical(class_literal_row(syntax, rhs("alias"), "SYMBOL"), syntax_children(syntax, rhs("alias"))[[1L]])
+})
