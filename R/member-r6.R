@@ -957,12 +957,15 @@ member_r6_writable <- function(object, name) {
 # TODO: Propagate changed fields across aliases and private/super r6_self links
 # during cursor recovery. The initializer's r6_identity tracking does not apply
 # here, so those independent snapshots can still expose earlier field values.
-member_r6_local_write <- function(node, name, value, index, budget) {
-    is_reference <- function(value) {
-        identical(value$type, "environment") && !is.null(value$r6_class) &&
-            any(value$r6_role %in% c("instance", "private", "super"))
-    }
-    if (is.null(value$binding_expr) && !is_reference(value)) return(NULL)
+member_r6_reference <- function(value) {
+    identical(value$type, "environment") && !is.null(value$r6_class) &&
+        any(value$r6_role %in% c("instance", "private", "super"))
+}
+
+member_r6_local_write <- function(node, name, value, index, budget, defer = FALSE) {
+    earlier <- value$binding_r6_write
+    if (is.null(value$binding_expr) && is.null(earlier) && is.null(value$binding_direct_write) &&
+            !member_r6_reference(value)) return(NULL)
     rebound <- FALSE
     fields <- character()
     dynamic <- FALSE
@@ -989,8 +992,18 @@ member_r6_local_write <- function(node, name, value, index, budget) {
         NULL
     }, descend_functions = FALSE)
     if (rebound || (!dynamic && !length(fields))) return(NULL)
-    value <- member_completion_value(value, index, budget)
-    if (!is_reference(value)) return(NULL)
+    if (defer && (!is.null(value$binding_expr) || !is.null(value$binding_direct_write) || !is.null(earlier))) {
+        # This name has no alias to update. Keep its pre-write binding and
+        # apply exactly the same damage if a later expression reads it.
+        change <- list(before = if (is.null(earlier)) value else earlier$before,
+            fields = union(earlier$fields, fields), dynamic = dynamic || isTRUE(earlier$dynamic))
+        return(list(binding_r6_write = change, write_depth = value$write_depth, binding_cache = new.env(parent = emptyenv())))
+    }
+    member_r6_written_value(member_completion_value(value, index, budget), fields, dynamic)
+}
+
+member_r6_written_value <- function(value, fields, dynamic) {
+    if (!member_r6_reference(value)) return(NULL)
     if (dynamic) fields <- names(value$fields)
     for (field in fields) {
         if (!member_r6_writable(value, field)) next

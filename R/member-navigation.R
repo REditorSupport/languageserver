@@ -814,6 +814,7 @@ member_navigation_file_proofs <- function(workspace, doc, idx, candidates, tags,
         if (length(cached$field_ids)) fields[hit] <- cached$fields[cached$field_ids[found[hit]]]
     }
     audit <- if (!formal) new.env(parent = emptyenv())
+    if (calls_only) audit$call_locations <- TRUE
     # The sites in this file share the same syntax and physical declaration
     # ranges. Binding and receiver inference still run for each site.
     if (!is.null(audit) && sum(!hit) > 1L) audit$declarations <- new.env(parent = emptyenv())
