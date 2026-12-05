@@ -47,6 +47,25 @@ glue_highlight_lines <- function(fragments, lines) {
     structure(fragments[i], rows = rows[i])
 }
 
+# Bare native glue calls can be masked by a function declared in a closed
+# package peer. Its certified catalog record supplies this fact even when
+# semantic providers have never requested its full document.
+glue_highlight_owner <- function(workspace, document, name) {
+    if (!is.null(document$glue_semantic_cache)) document$glue_semantic_cache$uses_workspace <- TRUE
+    owner <- if (is.function(workspace$guess_namespace)) workspace$guess_namespace(name, isf = TRUE, uri = document$uri)
+    index <- workspace$index
+    if (identical(owner, WORKSPACE) || !isTRUE(index$enabled) || !is.function(index$package_root_for_uri) ||
+            !is.function(index$has_definition) ||
+            !index$has_definition(name, document$uri)) return(owner)
+    root <- index$package_root_for_uri(document$uri)
+    if (!is.null(root)) for (def in index$definitions_for_query(name, exact = TRUE)) {
+        if (identical(def$type, "function") && is.null(def$kind) && !workspace$documents$has(def$uri) &&
+                identical(index$package_root_for_uri(def$uri), root) && !index$editor_owns(def$uri) &&
+                isTRUE(index$summaries$get(def$uri, NULL)$catalog_declarations)) return(WORKSPACE)
+    }
+    owner
+}
+
 # Map each native fragment to its exact call spelling. Whole-document calls
 # already passed the parser's grammar checks; the first/last children of the
 # callee give its package/name without reconstructing its argument list.
@@ -83,7 +102,7 @@ glue_highlight_native <- function(workspace, document, parsed, config, lines) {
     bare <- which(keep & !qualified)
     for (indices in split(bare, name[bare])) {
         nm <- name[[indices[[1L]]]]
-        owner <- if (is.function(workspace$guess_namespace)) workspace$guess_namespace(nm, isf = TRUE, uri = document$uri)
+        owner <- glue_highlight_owner(workspace, document, nm)
         index <- parsed$reference_index
         defined <- any(index$is_definition[reference_indices(index, nm)])
         if (defined) {

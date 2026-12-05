@@ -32,9 +32,55 @@ package_context_methods <- c(
     "textDocument/references", "textDocument/rename", "textDocument/prepareRename",
     "textDocument/prepareCallHierarchy", "callHierarchy/incomingCalls", "callHierarchy/outgoingCalls",
     "textDocument/prepareTypeHierarchy", "typeHierarchy/supertypes", "typeHierarchy/subtypes",
-    "textDocument/inlayHint", "inlayHint/resolve", "textDocument/semanticTokens/full",
-    "textDocument/semanticTokens/full/delta", "textDocument/semanticTokens/range"
+    "textDocument/inlayHint", "inlayHint/resolve"
 )
+
+# An open document's ordinary reads can use the current parse, visible
+# namespaces and the source inventory as it arrives. A named callee can also
+# request its own closed source. Member accesses retain their owner/dispatch
+# preparation. NULL delegates to that path; "" has no source to promote.
+#' @inheritParams server-objects
+#' @noRd
+package_open_read_name <- function(request, document, workspace) {
+    if (!isTRUE(document$is_open)) return(NULL)
+    method <- request$method
+    params <- request$params
+    if (identical(method, "completionItem/resolve")) {
+        data <- params$data
+        if (!isTRUE(data$type %in% c("function", "nonfunction", "scope", "package", "lazydata"))) return(NULL)
+        if (identical(data$package, WORKSPACE)) return(params$label)
+        return("")
+    }
+    if (!method %in% c("textDocument/completion", "textDocument/hover", "textDocument/signatureHelp") ||
+            is.null(params$position)) return(NULL)
+    point <- document$from_lsp_position(params$position)
+    if (identical(method, "textDocument/hover")) {
+        member <- member_hover_location(document, point)
+        if (is.null(member)) member <- member_argument_location(document, point)
+        if (!is.null(member)) return(if (package_local_member(workspace, document, member$cursor)) "")
+        token <- document$detect_token(point)
+        parsed <- document$parse_data
+        if (!is.null(parsed$syntax_data) && identical(document$version, parsed$version) && identical(token$accessor, "")) {
+            row <- navigation_token(parsed, point$row + 1L, point$col + 1L)
+            if (!row) return("")
+            kind <- parsed$syntax_data$token[[row]]
+            if (identical(kind, "SYMBOL_SUB")) token <- document$detect_call(point, signature = TRUE)
+            else if (!kind %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL", "SYMBOL_FORMALS")) return("")
+        }
+    } else {
+        if (identical(method, "textDocument/completion")) {
+            if (!is.null(completion_namespace_access(document, point))) return("")
+            cursor <- member_cursor(document, point)
+            if (!is.null(cursor)) return(if (package_local_member(workspace, document, cursor)) "")
+        }
+        token <- document$detect_call(point, signature = TRUE)
+        member <- member_call_location(document, point, call = token)
+        if (!is.null(member)) return(if (package_local_member(workspace, document, member$cursor)) "")
+    }
+    if (!is.null(token$package) || !length(token$token) || !nzchar(token$token) ||
+            !check_scope(document$uri, document, point)) return("")
+    token$token
+}
 
 #' @inheritParams server-objects
 #' @noRd
@@ -45,6 +91,8 @@ package_request_uses_context <- function(request, document, capabilities, worksp
         if (!is.null(completion_namespace_access(document, point))) return(FALSE)
     }
     if (package_local_provider(method, document, request$params$position, workspace)) return(FALSE)
+    if (identical(method, "textDocument/documentHighlight") && isTRUE(document$is_open) &&
+            !identical(document$version, document$parse_data$version)) return(NA)
     if (method %in% c("textDocument/definition", "textDocument/references", "textDocument/rename",
             "textDocument/documentHighlight", "textDocument/prepareRename") && !is.null(document) &&
             !is.null(request$params$position) && !is.null(document$parse_data) &&
@@ -56,7 +104,8 @@ package_request_uses_context <- function(request, document, capabilities, worksp
             name <- parsed$syntax_data$text[[token]]
             ref <- reference_index_at(parsed$reference_index, point, name)
             if (ref && isTRUE(startsWith(parsed$reference_index$definition_key[[ref]], "local:")) &&
-                    !identical(parsed$reference_index$definition_kind[[ref]], "formal") &&
+                    (identical(method, "textDocument/documentHighlight") ||
+                        !identical(parsed$reference_index$definition_kind[[ref]], "formal")) &&
                     is.null(member_hover_location(document, point))) return(FALSE)
         }
     }
@@ -87,18 +136,6 @@ package_request_uses_context <- function(request, document, capabilities, worksp
             return(any(parsed$syntax_data$function_close[tags] > 0L))
         }
     }
-    if (startsWith(method, "textDocument/semanticTokens/")) {
-        config <- glue_highlight_config()
-        if (!config$enabled) return(FALSE)
-        parsed <- document$parse_data
-        if (!is.null(parsed) && identical(document$version, parsed$version)) {
-            return(!is.null(semantic_interpolation_config(parsed)))
-        }
-        # The initial request already tried the current syntax provider.
-        # Wait for the requested file's interpolation facts before deciding
-        # whether a peer is needed. Polling must not rescan the full buffer.
-        return(NA)
-    }
     if (identical(method, "textDocument/documentLink")) {
         parsed <- document$parse_data
         if (!is.null(parsed) && identical(parsed$version, document$version)) {
@@ -108,25 +145,6 @@ package_request_uses_context <- function(request, document, capabilities, worksp
         return(any(grepl("source", document$content, fixed = TRUE)))
     }
     TRUE
-}
-
-#' @inheritParams server-objects
-#' @noRd
-pending_package_reply <- function(request, workspace, document) {
-    if (is.null(document) || identical(document$version, document$parse_data$version)) return(NULL)
-    method <- request$method
-    params <- request$params
-    if (identical(method, "textDocument/definition")) {
-        return(pending_local_definition(request$id, workspace, document, document$from_lsp_position(params$position)))
-    }
-    if (!startsWith(method, "textDocument/semanticTokens/") ||
-            !is.null(semantic_interpolation_config(document$parse_data))) return(NULL)
-    switch(method,
-        "textDocument/semanticTokens/range" = semantic_tokens_range_reply(request$id, document$uri,
-            workspace, document, params$range),
-        "textDocument/semanticTokens/full" = semantic_tokens_full_reply(request$id, document$uri, workspace, document),
-        "textDocument/semanticTokens/full/delta" = semantic_tokens_delta_reply(request$id, document$uri,
-            workspace, document, params$previousResultId))
 }
 
 #' @inheritParams server-objects
@@ -148,11 +166,19 @@ package_definition_candidate <- function(index, document, position) {
     }
     if (syntax$token[[token]] != "SYMBOL_FUNCTION_CALL" ||
             length(syntax_children(syntax, syntax$parent_row[[token]])) != 1L) return(NULL)
-    if (index$multiple_definition_files(name) || !index$has_definition(name, document$uri)) return(NULL)
-    found <- index$definitions_for_query(name, exact = TRUE)
-    if (length(found) != 1L || !identical(found[[1L]]$type, "function")) return(NULL)
-    uri <- found[[1L]]$uri
-    if (isTRUE(index$summaries$get(uri, NULL)$catalog_declarations)) uri
+    if (index$multiple_definition_files(name)) return(NULL)
+    owners <- package_named_sources(index, document, name, function_only = TRUE)
+    if (length(owners) == 1L && isTRUE(index$summaries$get(owners[[1L]], NULL)$catalog_declarations)) owners
+}
+
+#' @inheritParams server-objects
+#' @noRd
+package_named_sources <- function(index, document, name, function_only) {
+    root <- index$package_root_for_uri(document$uri)
+    if (is.null(root) || !index$has_definition(name, document$uri)) return(character())
+    found <- Filter(function(def) is.null(def$containerName) && (!function_only || identical(def$type, "function")) &&
+            identical(index$package_root_for_uri(def$uri), root), index$definitions_for_query(name, exact = TRUE))
+    unique(vapply(found, `[[`, character(1L), "uri"))
 }
 
 # Read the concrete receiver of a top-level generator or instance access.
