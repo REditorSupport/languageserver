@@ -648,6 +648,27 @@ Profiling also verified byte-identical serialization of actual 20,000-symbol
 responses: flat symbols fell from 6,677 to 38.7 ms, and hierarchical symbols from
 9,061 to 38.9 ms. Serializing 200 completion items fell from 19.9 to 0.18 ms.
 
+### Post-edit structural and binding requests
+
+```sh
+python3 inst/benchmarks/typing.py /path/to/library --binding-edits --rounds 5
+```
+
+This stdio replay opens a 1,505-line R script, then alternates a function-body
+read between two scalar bindings and changes the literal on the same line.
+Selection, folding, viewport semantic tokens and Go to Definition are requested
+together. Each JSON row reports the elapsed milliseconds when the reader
+decoded each reply. Open and post-edit timing starts at the corresponding
+notification. Accepted timing starts at the first request of the repeat batch.
+Diagnostics and indexing are off by default.
+
+A full semantic-token request gates the repeat batch. Both the identifier and
+literal change inside the function, so single-token and trailing-line reuse
+cannot satisfy the barrier. The replay checks that its token positions describe
+the new text, compares all four early replies to the accepted replies, and
+checks the definition URI and range, fold ranges, selected literal and token
+roles. Run the same script against each installed revision for comparison.
+
 ## Reproduce
 
 Install the baseline and updated revisions into separate libraries, and run

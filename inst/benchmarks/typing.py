@@ -12,7 +12,9 @@ import time
 
 parser = argparse.ArgumentParser()
 parser.add_argument("library")
-parser.add_argument("--lines", type=int, default=20000)
+parser.add_argument("--lines", type=int)
+parser.add_argument("--binding-edits", action="store_true",
+    help="Time selection, folding, viewport tokens and Definition together while switching a local binding")
 parser.add_argument("--providers", action="store_true")
 parser.add_argument("--semantic-edits", action="store_true",
     help="Measure didChange to semantic tokens for the viewport containing an incomplete R edit")
@@ -40,6 +42,8 @@ parser.add_argument("--open-delay", type=float, default=0)
 parser.add_argument("--keep-fixture", action="store_true")
 parser.add_argument("--profile")
 args = parser.parse_args()
+if args.lines is None:
+    args.lines = 1500 if args.binding_edits else 20000
 if args.lines < 1 or args.rounds < 1 or min(args.pause, args.open_delay) < 0:
     parser.error("lines/rounds must be positive and delays nonnegative")
 if args.glue_every is None:
@@ -51,12 +55,12 @@ if args.semantic_edits and (args.glue or args.burst or args.warm_request or args
 if args.namespace_edits and (args.semantic_edits or args.glue or args.glue_every):
     parser.error("--namespace-edits requires ordinary R source")
 
-if args.selection_edits or args.member_read_edits:
-    if args.selection_edits and args.member_read_edits:
+if args.selection_edits or args.member_read_edits or args.binding_edits:
+    if sum(map(bool, (args.selection_edits, args.member_read_edits, args.binding_edits))) > 1:
         parser.error("choose one edit replay")
     if any((args.semantic_edits, args.namespace_edits, args.glue, args.glue_every,
             args.fresh_rounds, args.burst, args.warm_request, args.providers)):
-        parser.error("selection and member edit replays run separately")
+        parser.error("the selected edit replay runs separately from other provider modes")
 
 root = Path(tempfile.mkdtemp(prefix="completion-fixture-"))
 file = root / "script.R"
@@ -69,9 +73,19 @@ def assignment(index):
     return f"value_{index:05d} <- {expression}"
 
 
+def binding_line(version):
+    name = "probe_left" if version % 2 else "probe_right_binding"
+    return f"    {name} + {10000 + version}L"
+
+
 prefix = 'glue::glue("{' if args.glue else ""
 last_line = prefix + '}")' if args.glue else ""
-if args.selection_edits:
+if args.binding_edits:
+    lines = ["probe_left <- 7L", "probe_right_binding <- 3L"]
+    for i in range(max(1, args.lines // 4)):
+        lines.extend([f"f_{i:05d} <- function(arg) {{", "    z <- arg + 1L", "    z * 2L", "}"])
+    lines.extend(["probe_test <- function() {", binding_line(1), "}"])
+elif args.selection_edits:
     lines = args.selection_edits.read_text(encoding="utf-8").splitlines()
     lines.extend(["bench <- function(arg) {", "    arg + 12345L", "}"])
 elif args.member_read_edits:
@@ -146,6 +160,7 @@ def read_responses():
                     break
                 body_size = expected
                 payload = json.loads(buffer[:expected])
+                arrived = time.monotonic()
                 del buffer[:expected]
                 expected = None
                 if "method" in payload:
@@ -172,7 +187,7 @@ def read_responses():
                             "method": method, "error": error, "bytes": body_size
                         }
                     else:
-                        responses[response_id] = payload.get("result")
+                        responses[response_id] = (payload.get("result"), arrived)
                     condition.notify_all()
     except Exception as error:
         if not closing.is_set():
@@ -202,7 +217,7 @@ def send(method, params=None, request=True, background=False):
     return next_id if request else None
 
 
-def receive(target, timeout=60):
+def receive_timed(target, timeout=60):
     deadline = time.monotonic() + timeout
     with condition:
         while True:
@@ -214,6 +229,10 @@ def receive(target, timeout=60):
             if remaining <= 0:
                 raise TimeoutError(f"No response to request {target} within {timeout}s")
             condition.wait(remaining)
+
+
+def receive(target, timeout=60):
+    return receive_timed(target, timeout)[0]
 
 
 def pause(duration):
@@ -275,6 +294,82 @@ def member_read_edit(version, previous):
     return token
 
 
+def binding_round(version, started, phase, token_types):
+    row = len(lines) - 2
+    line = lines[row]
+    name, operator, number = line.split()
+
+    def position(r, c):
+        return {"line": r, "character": c}
+
+    def span(r, a, b):
+        return {"start": position(r, a), "end": position(r, b)}
+
+    requests = {
+        "selection": ("textDocument/selectionRange", {**doc, "positions": [position(row, line.index(number) + 2)]}),
+        "folding": ("textDocument/foldingRange", doc),
+        "viewport": ("textDocument/semanticTokens/range", {**doc, "range": {
+            "start": position(row, 0), "end": position(row + 1, 0)}}),
+        "definition": ("textDocument/definition", {**doc, "position": position(row, 7)}),
+    }
+
+    def batch():
+        ids = {label: send(method, params) for label, (method, params) in requests.items()}
+        replies = {label: receive_timed(ident) for label, ident in ids.items()}
+        return {label: result for label, (result, _) in replies.items()}, {
+            label: arrived for label, (_, arrived) in replies.items()}
+
+    def emit(label, start, arrivals):
+        print(json.dumps({"phase": label, "version": version, "lines": len(lines),
+            "ms": {key: round(1000 * (at - start), 3) for key, at in arrivals.items()}}), flush=True)
+
+    early, arrivals = batch()
+    # This interior edit changes both the identifier and the number. Neither
+    # the single-token full-result reuse nor trailing-line recovery applies.
+    full = receive(send("textDocument/semanticTokens/full", doc))
+    accepted_start = time.monotonic()
+    accepted, accepted_arrivals = batch()
+    for label in requests:
+        if early[label] != accepted[label]:
+            raise RuntimeError(f"Version {version}: early {label} differs from accepted result")
+
+    target = 0 if version % 2 else 1
+    definition = {"uri": uri, "range": span(target, 0, len(lines[target]))}
+    if accepted["definition"] not in (definition, [definition]):
+        raise RuntimeError(f"Version {version}: incorrect Definition")
+    wanted_folds = [{"startLine": i, "endLine": i + 2, "kind": "region"} for i in range(2, row - 1, 4)]
+    wanted_folds.append({"startLine": row - 1, "endLine": row, "kind": "region"})
+    if accepted["folding"] != wanted_folds:
+        raise RuntimeError(f"Version {version}: incorrect folding ranges")
+    selection = accepted["selection"]
+    if len(selection) != 1 or selection[0]["range"] != span(row, line.index(number), len(line)):
+        raise RuntimeError(f"Version {version}: incorrect selection")
+    tokens = [[4, len(name), token_types.index("variable"), 0],
+              [line.index(operator), 1, token_types.index("operator"), 0],
+              [line.index(number), len(number), token_types.index("number"), 0]]
+
+    encoded_view = []
+    previous_row = previous_col = 0
+    for col, length, kind, flags in tokens:
+        delta = row - previous_row
+        encoded_view.extend([delta, col if delta else col - previous_col, length, kind, flags])
+        previous_row, previous_col = row, col
+    if accepted["viewport"].get("data") != encoded_view:
+        raise RuntimeError(f"Version {version}: incorrect viewport token ranges or roles")
+    matches = []
+    token_row = col = 0
+    for i in range(0, len(full["data"]), 5):
+        delta_row, delta_col, length, kind, flags = full["data"][i:i + 5]
+        token_row += delta_row
+        col = delta_col if delta_row else col + delta_col
+        if token_row == row:
+            matches.append([col, length, kind, flags])
+    if matches != tokens:
+        raise RuntimeError(f"Version {version}: full semantic barrier does not describe the current edit")
+    emit(phase, started, arrivals)
+    emit("accepted", accepted_start, accepted_arrivals)
+
+
 # Editors keep consuming stdout between keystrokes. Continuously drain the
 # pipe here too, otherwise large background responses block the server during
 # the pauses and artificially inflate the following completion measurement.
@@ -282,10 +377,11 @@ reader = threading.Thread(target=read_responses, name="lsp-response-reader", dae
 reader.start()
 
 try:
-    receive(send("initialize", {"rootUri": root.as_uri(), "capabilities": {
+    initialized = receive(send("initialize", {"rootUri": root.as_uri(), "capabilities": {
         "textDocument": {"completion": {"completionItem": {"snippetSupport": True}}}}}))
     send("initialized", {}, False)
     uri = file.as_uri()
+    opened = time.monotonic()
     send("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "r",
         "version": 1, "text": "\n".join(lines)}}, False)
     doc = {"textDocument": {"uri": uri}}
@@ -306,7 +402,22 @@ try:
     if args.member_read_edits:
         receive(send("textDocument/documentSymbol", doc))
         previous = "old"
+    if args.binding_edits:
+        token_types = initialized["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"]
+        binding_round(version, opened, "open", token_types)
     for round_number in range(1, args.rounds + 1):
+        if args.binding_edits:
+            version += 1
+            row = len(lines) - 2
+            previous_line = lines[row]
+            lines[row] = binding_line(version)
+            edit = {"range": {"start": {"line": row, "character": 0},
+                "end": {"line": row, "character": len(previous_line)}}, "text": lines[row]}
+            started = time.monotonic()
+            send("textDocument/didChange", {"textDocument": {"uri": uri, "version": version},
+                "contentChanges": [edit]}, False)
+            binding_round(version, started, "post_edit", token_types)
+            continue
         if args.selection_edits:
             # Start each edit with the preceding version accepted by the worker.
             receive(send("textDocument/documentSymbol", doc))
