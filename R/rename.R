@@ -1,3 +1,10 @@
+# Report the same first blocker when several independent documents prevent a
+# rename. Catalog promotion can populate the document store in a different
+# order from full indexing. URI byte order also works across locales.
+rename_ordered_uris <- function(uris) {
+    sort(unlist(uris, use.names = FALSE), method = "radix")
+}
+
 #' @inheritParams optional-server-objects
 #' @noRd
 rename_document_complete <- function(doc, uri, token, definition_key) {
