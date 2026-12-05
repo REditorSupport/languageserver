@@ -60,7 +60,7 @@ policy_open <- function(server, path, content = read_text_lines(path)) {
     doc
 }
 
-policy_drain <- function(server, limit = 500L) {
+policy_drain <- function(server, limit = 500L, reply_count = 0L) {
     for (i in seq_len(limit)) {
         for (workspace in server$workspaces$values()) workspace$index$process_batch()
         server$process_workspace_documents(time_budget_ms = Inf)
@@ -69,7 +69,8 @@ policy_drain <- function(server, limit = 500L) {
         server$process_context_replies()
         server$process_pending_replies(time_budget_ms = Inf)
         server$process_index_requests()
-        if (server$index_task_manager$tasks$size() == 0L && server$parse_task_manager$tasks$size() == 0L &&
+        if (length(server$replies) >= reply_count &&
+                server$index_task_manager$tasks$size() == 0L && server$parse_task_manager$tasks$size() == 0L &&
                 all(vapply(server$workspaces$values(), function(ws) ws$index$complete(), logical(1L)))) {
             for (workspace in server$workspaces$values()) server$prune_index_documents(workspace)
             return(invisible(NULL))
@@ -880,4 +881,121 @@ test_that("package formal references use caller readiness without waiting for pa
     expect_length(refs, 3L)
     expect_setequal(vapply(refs, `[[`, "", "uri"), c(owner$uri, path_to_uri(paths[["caller"]])))
     expect_identical(w$index$package_documents, "catalog")
+})
+
+test_that("catalog and full package Rename return the same complete edits and failures", {
+    policy_settings(diagnostics = FALSE, index_persistent_cache = TRUE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: renamefixture", file.path(root, "DESCRIPTION"))
+    writeLines('exportPattern("^[a-z]")', file.path(root, "NAMESPACE"))
+    sources <- list(
+        owner = c("api <- function(x) x", "masked_api <- function(x) x",
+            "#' @param value An input.", "donor <- function(value) value", "dual_api <- function() 1"),
+        ambiguous = "ambiguous <- function(data) with(data, dual_api)",
+        escaped = "escaped <- function() `a\\x70i`(1)",
+        glue = 'render <- function() glue::glue("{api(2)}")',
+        inserted = "inserted <- function() 1",
+        removed = "removed <- function() api(99)",
+        masked = "masked <- function(data) with(data, masked_api)",
+        conflict = "taken <- function() 3",
+        capture = "capture <- function(local_name) api(local_name)",
+        inherit = c("#' @inheritParams donor value", "wrapper <- function(value) donor(value = value)"),
+        spare = "spare <- function() 7")
+    paths <- stats::setNames(file.path(root, "R", paste0(names(sources), ".R")), names(sources))
+    uris <- vapply(paths, path_to_uri, "")
+    for (name in names(sources)) writeLines(sources[[name]], paths[[name]])
+
+    replay <- function(mode, cache, warm) {
+        lsp_settings$set("index_mode", mode)
+        ws <- policy_workspace(root)
+        ws$index <- WorkspaceIndex$new(root, cache_path = cache)
+        server <- PolicyServer$new(ws)
+        server$register_handlers()
+        discover <- index_worker_discover
+        cached_uris <- character()
+        testthat::local_mocked_bindings(index_worker_discover = function(...) {
+            page <- discover(...)
+            restored <- Filter(Negate(is.null), page$summaries)
+            cached_uris <<- c(cached_uris, vapply(restored, `[[`, "", "uri"))
+            page
+        }, .package = "languageserver")
+        expect_identical(file.exists(cache), warm)
+        server$load_workspace(ws)
+        policy_drain(server)
+        expect_identical(uris[["spare"]] %in% cached_uris, warm)
+        if (!warm) ws$index$save_cache()
+        expect_true(file.exists(cache))
+        for (name in c("owner", "inserted", "removed")) {
+            server$handle_raw(Notification$new("textDocument/didOpen", list(textDocument = list(
+                uri = uris[[name]], languageId = "r", version = 1L, text = paste(sources[[name]], collapse = "\n"))))$to_json())
+        }
+        change <- function(name, version, text) {
+            server$handle_raw(Notification$new("textDocument/didChange", list(textDocument = list(
+                uri = uris[[name]], version = version), contentChanges = list(list(text = text))))$to_json())
+        }
+        change("inserted", 2L, paste0("inserted <- function() { '", intToUtf8(0x1f600), "'; api(3) }"))
+        change("removed", 2L, "removed <- function() 0")
+        policy_drain(server)
+        expect_identical(ws$index$package_documents, if (mode == "auto") "catalog" else "full")
+        expect_identical(ws$documents$has(uris[["spare"]]), mode == "full")
+
+        ask <- function(row, col, new) {
+            id <- length(server$replies) + 1L
+            request <- Request$new(id, "textDocument/rename", list(textDocument = list(uri = uris[["owner"]]),
+                    position = position(row, col), newName = new))
+            server$handle_raw(request$to_json())
+            policy_drain(server, reply_count = id)
+            expect_length(server$replies, id)
+            reply <- jsonlite::fromJSON(server$replies[[id]]$to_json(), simplifyVector = FALSE)
+            expect_identical(reply$id, id)
+            # JSON object keys are unordered. Preserve every edit in each URI's array.
+            changes <- reply$result$changes
+            if (length(changes)) reply$result$changes <- changes[order(names(changes))]
+            reply
+        }
+        result <- list(simple = ask(0L, 1L, "fresh"), capture = ask(0L, 1L, "local_name"),
+            occupied = ask(0L, 1L, "taken"), mask = ask(1L, 2L, "another"),
+            dual = ask(4L, 1L, "taken"))
+        expect_identical(ws$documents$has(uris[["spare"]]), mode == "full")
+        # A new free use in an unsaved peer must block capture even if Rename
+        # arrives in the same input batch, before a worker accepts the new text.
+        change("inserted", 3L, "inserted <- function() future_name()")
+        result$pending <- ask(0L, 1L, "future_name")
+        result$invalid <- ask(0L, 1L, NULL)
+        result$topic <- ask(3L, 1L, "new-topic")
+        result$selector <- ask(3L, 20L, "amount")
+        result
+    }
+
+    # Seed the cache from disk before opening overlays. A fresh server reads
+    # that same snapshot on the warm run; each mode has its own cache.
+    run_mode <- function(mode) {
+        cache <- file.path(withr::local_tempdir(), "index.rds")
+        list(cold = replay(mode, cache, FALSE), warm = replay(mode, cache, TRUE))
+    }
+    full <- run_mode("full")
+    catalog <- run_mode("auto")
+    expect_identical(full$cold, full$warm)
+    expect_identical(catalog$cold, full$cold)
+    expect_identical(catalog$warm, full$warm)
+
+    changes <- full$cold$simple$result$changes
+    expect_setequal(names(changes), unname(uris[c("owner", "inserted", "escaped", "glue", "capture")]))
+    expect_identical(unname(lengths(changes)), rep(1L, 5L))
+    expect_identical(changes[[uris[["escaped"]]]][[1L]]$newText, "fresh")
+    expect_identical(changes[[uris[["inserted"]]]][[1L]]$range$start$character, 31L)
+    expect_identical(changes[[uris[["glue"]]]][[1L]]$newText, "fresh")
+    for (case in c("capture", "occupied", "pending", "mask", "selector")) {
+        expect_null(full$cold[[case]]$result)
+        expect_equal(full$cold[[case]]$error$code, ErrorCodes$RequestFailed)
+    }
+    expect_match(full$cold$mask$error$message, "data-mask")
+    # Both ambiguous.R and conflict.R can reject dual_api -> taken.
+    expect_match(full$cold$dual$error$message, "data-mask")
+    topic <- full$cold$topic$result$changes
+    expect_setequal(names(topic), unname(uris[c("owner", "inherit")]))
+    expect_setequal(vapply(topic[[uris[["inherit"]]]], `[[`, "", "newText"), c("new-topic", "`new-topic`"))
+    expect_match(full$cold$selector$error$message, "@inheritParams selector")
+    expect_equal(full$cold$invalid$error$code, ErrorCodes$InvalidParams)
 })
