@@ -5,13 +5,13 @@ LensInputServer <- R6::R6Class("LensInputServer", inherit = PolicyServer,
     ))
 
 lens_package_fixture <- function(editing = c("#' @param value_hint A value to display.",
-        "stat <- function(value_hint) value_hint", "stat(3L)")) {
+        "stat <- function(value_hint) value_hint", "stat(3L)"),
+    owner = c("Counter <- R6::R6Class('Counter', public = list(", "    get = function(value) value", "))",
+        "plain <- function(x) x + 1L", "plain(20L)", "Counter$new()$get(1L)", "Counter$new()$get(2L)")) {
     root <- withr::local_tempdir(.local_envir = parent.frame())
     dir.create(file.path(root, "R"))
     writeLines("Package: lensschedule", file.path(root, "DESCRIPTION"))
     paths <- file.path(root, "R", c("owner.R", "peer.R", "editing.R"))
-    owner <- c("Counter <- R6::R6Class('Counter', public = list(", "    get = function(value) value", "))",
-        "plain <- function(x) x + 1L", "plain(20L)", "Counter$new()$get(1L)", "Counter$new()$get(2L)")
     peer <- c("Other <- R6::R6Class('Other', public = list(get = function(...) NULL))",
         "Other$new()$get(3L)", "plain(4L)", "other <- list(get = function(...) NULL)",
         "other$get(5L)", "Other$new()$get(6L)", "Other$new()$get(7L)")
@@ -50,6 +50,17 @@ lens_proof_counter <- function() {
         original(...)
     }, .package = "languageserver", .env = parent.frame())
     count
+}
+
+# Control the elapsed time between real notifications and worker callbacks.
+# The per-slice CPU budget remains independent of this test clock.
+lens_test_clock <- function() {
+    clock <- new.env(parent = emptyenv())
+    clock$now <- 0
+    ready <- code_lens_snapshot_ready
+    testthat::local_mocked_bindings(code_lens_snapshot_ready = function(request) ready(request, now = clock$now),
+        .package = "languageserver", .env = parent.frame())
+    clock
 }
 
 lens_step <- function(server, count) {
@@ -284,7 +295,9 @@ test_that("ordinary call counts finish through metadata churn while repeated mem
     s$handle_request(Request$new(3L, "codeLens/resolve", named$get))
     snapshots <- list(member_index_freeze(member_generic_index("")),
         member_index_freeze(member_generic_index("added <- function() 1L")))
+    clock <- lens_test_clock()
     for (tick in seq_len(50L)) {
+        clock$now <- tick
         # The real callback updates attachments and S3 revisions even when
         # the file text stays current. Changing exclusions can also reapply
         # the accepted parse through text_sync() and update its disk summary.
@@ -314,7 +327,10 @@ test_that("eager lenses finish explicitly under sustained peer edits without pub
     s$handle_request(Request$new(1L, "textDocument/codeLens", params))
     count <- lens_proof_counter()
     lens_step(s, count)
+    clock <- lens_test_clock()
+    before <- count$value
     for (version in 2:12) {
+        clock$now <- version * 2
         change <- list(textDocument = list(uri = f$edit$uri, version = version),
             contentChanges = list(list(text = paste(rep("plain(1L)", version), collapse = "\n"))))
         s$input$push(Notification$new("textDocument/didChange", change)$to_json())
@@ -324,6 +340,9 @@ test_that("eager lenses finish explicitly under sustained peer edits without pub
         if (!s$index_requests$size()) break
     }
     expect_equal(s$index_requests$size(), 0L)
+    expect_gte(clock$now, 14)
+    expect_lte(clock$now, 16)
+    expect_identical(count$value, before)
     expect_identical(f$doc$version, 1L)
     expect_identical(lens_response(s, 1L)$error$code, ErrorCodes$RequestCancelled)
     expect_null(lens_response(s, 1L)$result)
@@ -366,4 +385,60 @@ test_that("ordinary lens epochs observe peer lifecycle even at the same version 
     parsed$version <- current$version
     w$update_parse_data(current$uri, parsed)
     expect_false(identical(source(), replaced))
+})
+
+test_that("six member lenses finish through opening and rapidly editing a prepared peer", {
+    policy_settings(index_mode = "full", diagnostics = FALSE, member_completion = FALSE, s3_dispatch = FALSE)
+    names <- c("get", "set", "has", "remove", "clear", "size")
+    methods <- paste0("    ", names, " = function(value) value", c(rep(",", length(names) - 1L), ""))
+    owner <- c("Counter <- R6::R6Class('Counter', public = list(", methods, "))",
+        paste0("Counter$new()$", names, "(1L)"))
+    f <- lens_package_fixture(owner = owner)
+    s <- f$server
+    s$handle_request(Request$new(1L, "textDocument/codeLens", list(textDocument = list(uri = f$doc$uri))))
+    lenses <- Filter(function(lens) !is.null(lens$data$memberDefinition), lens_response(s, 1L)$result)
+    expect_setequal(vapply(lenses, function(lens) lens$data$symbol, ""), names)
+    ids <- seq_along(lenses) + 1L
+    for (i in seq_along(lenses)) s$handle_request(Request$new(ids[[i]], "codeLens/resolve", lenses[[i]]))
+
+    clock <- lens_test_clock()
+    turn <- function(elapsed) {
+        clock$now <- elapsed
+        for (i in seq_along(ids)) s$process_index_requests(time_budget_ms = 0)
+        expect_true(all(vapply(ids, function(id) is.null(lens_response(s, id)), logical(1L))))
+    }
+    turn(20)
+    content <- read_text_lines(path_from_uri(f$peer))
+    open <- list(uri = f$peer, languageId = "r", version = 1L, text = paste(content, collapse = "\n"))
+    s$handle_notification(Notification$new("textDocument/didOpen", list(textDocument = open)))
+    turn(20.01)
+    for (version in 2:3) {
+        text <- paste(c(content, sprintf("edited_value <- %dL", version)), collapse = "\n")
+        change <- list(textDocument = list(uri = f$peer, version = version), contentChanges = list(list(text = text)))
+        s$handle_notification(Notification$new("textDocument/didChange", change))
+        turn(20 + version / 10)
+        s$parse_task_manager$finish()
+        turn(20 + version / 10 + 0.01)
+    }
+    w <- s$get_workspace(f$peer)
+    peer <- w$documents$get(f$peer)
+    expect_identical(peer$parse_data$version, 3L)
+    # A slow package callback can land in a later restart window after the
+    # entire open/edit burst. It still can't mix old and new locations.
+    resolve_callback(s, peer$uri, peer$version,
+        list(requested = peer$requested_packages, packages = "base", members = list(),
+            attachment_exclusions = list(base = "mean")))
+    turn(27)
+    clock$now <- 1000  # A stable epoch can finish however long the lens takes.
+    replies <- lens_finish(s, lens_proof_counter(), ids)
+    for (i in seq_along(replies)) {
+        reply <- replies[[i]]
+        expect_null(reply$error)
+        lens <- reply$result
+        expect_identical(lens$command$title, "1 call")
+        hit <- lens$command$arguments[[3L]][[1L]]
+        expect_identical(hit$uri, vscode_command_uri(f$doc$uri))
+        expect_identical(hit$range$startLineNumber, length(methods) + 2L + match(lens$data$symbol, names))
+    }
+    expect_identical(anyDuplicated(vapply(s$replies, `[[`, integer(1L), "id")), 0L)
 })
