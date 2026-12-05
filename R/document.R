@@ -1,3 +1,10 @@
+# Shared only with the owning workspace. Source-only readers need to notice
+# a peer edit before its parse arrives, without treating metadata as an edit.
+document_source_changed <- function(doc) {
+    clock <- doc$source_clock
+    if (!is.null(clock)) clock$revision <- clock$revision + 1
+}
+
 Document <- R6::R6Class(
     "Document",
     public = list(
@@ -15,6 +22,7 @@ Document <- R6::R6Class(
         call_scan_cache = NULL,
         signature_call_cache = NULL,
         parse_data = NULL,
+        source_clock = NULL,
         superseded_parse_data = NULL,
         completion_outline = NULL,
         parse_generation = 0L,
@@ -65,11 +73,13 @@ Document <- R6::R6Class(
         },
 
         did_open = function() {
+            if (!self$is_open) document_source_changed(self)
             self$is_open <- TRUE
             if (is.null(self$position_cache)) self$position_cache <- .Call("ls_position_cache", PACKAGE = "languageserver")
         },
 
         did_close = function() {
+            if (self$is_open) document_source_changed(self)
             self$is_open <- FALSE
             if (identical(self$tree_cache$owner, self)) tree_sitter_release(self$tree_cache$trees)
             self$tree_cache <- NULL
@@ -126,6 +136,7 @@ Document <- R6::R6Class(
                 }
             }
             text_changed <- !identical(self$content, content)
+            if (text_changed || !identical(self$version, version)) document_source_changed(self)
             if (text_changed) {
                 self$structural_snapshot <- NULL
                 self$inlay_hint_data <- inlay_hint_apply_change(self$inlay_hint_data, change, self$content)
@@ -208,6 +219,7 @@ Document <- R6::R6Class(
         },
 
         update_parse_data = function(parse_data) {
+            if (!identical(self$parse_data, parse_data)) document_source_changed(self)
             accept_read_edit_caches(self, parse_data)
             self$read_edit <- NULL
             self$glue_semantic_cache <- NULL
