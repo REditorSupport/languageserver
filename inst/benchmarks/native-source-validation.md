@@ -27,8 +27,15 @@ The script retains build and run logs in its printed temporary directory and
 stops on the first sanitizer error. ASan leak detection was disabled for the
 host R process. The checked code includes the package allocator, vendored
 runtime, grammar, scanner and pthread dispatch. R and its system libraries
-were ordinary release binaries. Linux/Windows OpenMP, the serial Wasm build
-and architectures with different alignment were outside this sanitizer run.
+were ordinary release binaries. Linux/Windows OpenMP and 32-bit platforms
+were outside this sanitizer run.
+
+A separate unsanitized build compiled all 25 C units for webR 0.6.1, R 4.6.0
+(`wasm32-unknown-emscripten`, Wasm exceptions and longjmp enabled). The
+same 60,000-node input reached the allocator handler on the 32-bit runtime.
+Each input position, two failed files in one batch, subsequent clean batches
+and the retained and new ordinary cursor checks passed. Wasm used its serial
+implementation for both requested lane counts.
 
 ## Where the paths ran
 
@@ -104,6 +111,38 @@ and 11 ms CPU within #937. The total change from its immediate base saved
 modes on real packages are run-to-run variation because those files supplied
 no direct histories.
 
+## Prefilter cost and production worker comparison
+
+Checking the existing roxygen, line-directive and tab exclusions before the
+class-related regular expression let the languageserver worker skip that
+expression on most sources. In a separate five-pass measurement the two
+predicates alone fell from 246 to 80 ms for languageserver, 54 to 5 ms for
+lintr, 25 to 2 ms for styler and 21 to 7 ms for MASS. Both orders yielded
+the same admission decision for every source.
+
+The following seven-pass comparison rotated the original worker, reordered
+worker and two in-memory controls within one R process with all 18 host cores
+visible. Both worker entry points used the same native library, on-disk files,
+empty initial index and unbounded batch deadline. Worker timings include disk
+reads and post-read file checks. The in-memory columns use the same preloaded
+contents, which makes their difference the remaining native indexing overhead
+or saving. Values are median elapsed / process CPU milliseconds.
+
+| Package | Original worker | Reordered worker | In-memory R only | In-memory reordered native |
+| --- | ---: | ---: | ---: | ---: |
+| MASS | 151 / 150 | 134 / 133 | 122 / 121 | 127 / 127 |
+| codetools | 22 / 22 | 22 / 22 | 17 / 17 | 22 / 21 |
+| lintr | 369 / 368 | 324 / 323 | 293 / 292 | 296 / 297 |
+| styler | 208 / 208 | 185 / 185 | 175 / 175 | 178 / 178 |
+| languageserver | 1,778 / 1,770 | 1,548 / 1,533 | 1,451 / 1,443 | 1,545 / 1,532 |
+| Generated control | 117 / 126 | 119 / 127 | 184 / 183 | 116 / 124 |
+
+All complete worker summaries matched the R baseline. The reordered
+languageserver worker saved 230 ms (13%) over its previous implementation.
+Its in-memory native path still took 94 ms (6.5%) longer than conventional
+shallow indexing. The documentation-heavy lintr and styler sources had
+3 ms of residual overhead apiece in the in-memory comparison.
+
 ## Reproduction
 
 Install each revision into a separate R library. Use the same package source
@@ -119,4 +158,8 @@ LS_INDEX_BENCH_MODES=native/2 R_LIBS=/path/to/936/lib \
     Rscript --vanilla inst/benchmarks/native-source-coverage.R 5 /src/MASS /src/codetools /src/lintr /src/styler /src/languageserver
 LS_INDEX_BENCH_MODES=native/2,native/2-rebuild-history R_LIBS=/path/to/937/lib \
     Rscript --vanilla inst/benchmarks/native-source-coverage.R 5 /src/MASS /src/codetools /src/lintr /src/styler /src/languageserver
+git show f423cabe:R/index_worker.R > /tmp/original-index-worker.R
+LS_INDEX_BENCH_PRIOR_WORKER=/tmp/original-index-worker.R LS_INDEX_BENCH_MODES=prior-worker,worker,R-only,native/2 \
+    R_LIBS=/path/to/reordered/lib Rscript --vanilla inst/benchmarks/native-source-coverage.R 7 \
+    /src/MASS /src/codetools /src/lintr /src/styler /src/languageserver
 ```
