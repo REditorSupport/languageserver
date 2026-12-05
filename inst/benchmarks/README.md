@@ -1007,3 +1007,32 @@ References took 570 and 391 ms and repeat medians were 77 and 5.6 ms.
 All requests returned the same eight complete locations. Each revision had
 one cold and one warm launch with the same fixture. The source inventory
 still took about 8–9 s cold and 5–6 s warm.
+
+### Editing while a package workspace is loading
+
+Run the following from the source checkout using the installation under test.
+
+```sh
+python3 inst/benchmarks/workspace-loading.py /path/to/library --provider-edits \
+  --root /tmp/rls-edit-fixture --cache-dir /tmp/rls-edit-cache --require-early
+```
+
+The default replay generates 48 package files in a dedicated directory. To
+exercise an existing UTF-8 package, use its root and add
+`--source R/completion.R` (or another source). The existing-source mode reads
+the disk files and changes only the text supplied over JSON-RPC. Keep the
+cache outside the workspace. Use separate caches per revision and the same
+fixture path when comparing installations.
+
+A peer document requests package-wide type hierarchy preparation. Once the
+observer sees a running namespace or member worker, the client submits two
+incremental edits and concurrent full and viewport tokens, completion, Hover
+and Signature Help for each version. Distinct callee names, formals, UTF-16
+positions and numeric literals check successful replies; older requests can
+also return explicit cancellation. A mixed completion prefix checks both a
+local formal and a known closed function, including completeness and the
+settled result. Frame-arrival timestamps record each provider separately.
+`--require-early` additionally checks that the latest edit returns all five
+responses while workspace preparation is still busy. The JSON includes
+per-provider latencies, observed worker activity, effective limits and the
+time of the competing request. Each worker sample spans about 100 ms.
