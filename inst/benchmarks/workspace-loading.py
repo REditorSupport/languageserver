@@ -28,8 +28,13 @@ parser.add_argument('--reference-postings', action='store_true',
 parser.add_argument('--provider-edits', action='store_true',
                     help='Send interactive requests across document versions during package preparation')
 parser.add_argument('--source', type=Path, help='Existing package-relative R source for --provider-edits')
+parser.add_argument('--post-preparation', type=Path, metavar='LENS_SOURCE',
+                    help='After package preparation, resolve member lenses from this R source during --provider-edits')
+parser.add_argument('--peer', type=Path, help='Package-relative R source to open for type hierarchy preparation')
+parser.add_argument('--lens-names',
+                    help='First member lens with each of these comma-separated names in --post-preparation')
 parser.add_argument('--require-early', action='store_true',
-                    help='Require all final edit replies before unrelated workspace preparation ends')
+                    help='Require all final edit replies before the competing preparation or lens requests finish')
 parser.add_argument('--cache-dir', type=Path, help='Dedicated cache for this revision in metadata or reference replays')
 parser.add_argument('--cores', type=int, default=4, help='Model this many logical CPUs in the worker pools')
 parser.add_argument('--heap-mib', type=int, default=768, help='R vector heap limit per process in MiB')
@@ -41,6 +46,10 @@ if args.provider_edits and (args.metadata_resources or args.reference_postings):
     parser.error('--provider-edits runs separately from other fixture modes')
 if (args.source or args.require_early) and not args.provider_edits:
     parser.error('--source and --require-early require --provider-edits')
+if (args.post_preparation or args.peer) and not (args.provider_edits and args.source):
+    parser.error('--post-preparation and --peer require --provider-edits with an existing --source')
+if args.lens_names and not args.post_preparation:
+    parser.error('--lens-names requires --post-preparation')
 if args.provider_edits and args.index_mode != 'auto':
     parser.error('--provider-edits measures automatic package loading')
 if args.files is None:
@@ -71,13 +80,21 @@ if args.source and (not (root / 'DESCRIPTION').is_file() or not (root / 'R').is_
 root.mkdir(parents=True, exist_ok=True)
 source_dir = root / 'R' if args.package or observed or args.reference_postings else root
 source_dir.mkdir(exist_ok=True)
+lens_source = None
 if args.provider_edits and args.source:
     path = (root / args.source).resolve()
     sources = sorted(p for p in source_dir.iterdir() if p.is_file() and p.suffix.lower() == '.r')
     if path not in sources or len(sources) < 3:
         parser.error('--source must be in the package R directory, with at least two peer sources')
     args.files = len(sources)
-    peer = next(p for p in sources if p != path)
+    lens_source = (root / args.post_preparation).resolve() if args.post_preparation else None
+    if lens_source is not None and len(sources) < 4:
+        parser.error('--post-preparation needs the edit, lens and preparation files plus a closed peer')
+    if lens_source is not None and (lens_source not in sources or lens_source == path):
+        parser.error('--post-preparation must name a different file in the package R directory')
+    peer = (root / args.peer).resolve() if args.peer else next(p for p in sources if p not in (path, lens_source))
+    if peer not in sources or peer in (path, lens_source):
+        parser.error('--peer must name another file in the package R directory')
 elif observed:
     if args.provider_edits and args.files < 3:
         parser.error('--provider-edits needs at least three package files')
@@ -207,6 +224,11 @@ def receive_packet(request_id):
         return responses.pop(request_id)
 
 
+def response_available(request_id):
+    with condition:
+        return request_id in responses
+
+
 def receive(request_id):
     _, response = receive_packet(request_id)
     if 'error' in response:
@@ -224,8 +246,10 @@ try:
         result = resources.measure(send, receive, args, root, Path(state.name), started)
         print(json.dumps(result), flush=True)
     elif args.provider_edits:
+        lens_names = (args.lens_names or 'has,get,set,remove,clear,size').split(',')
         result = workspace_provider_edits.measure(send, receive_packet, path, peer, Path(state.name), started,
-                                                  generated=not args.source)
+                                                  generated=not args.source, lens_source=lens_source,
+                                                  lens_names=lens_names, response_available=response_available)
         print(json.dumps(result), flush=True)
     elif args.reference_postings:
         result = workspace_references.measure(send, receive, reference_fixture, args.requests)
@@ -250,7 +274,7 @@ try:
     if process.returncode:
         raise RuntimeError(f'Server exited with status {process.returncode}')
     if args.require_early and not result['final_version_finished_while_busy']:
-        raise AssertionError('The current edit did not receive all replies during workspace preparation')
+        raise AssertionError('The current edit did not receive all replies while the competing workload was active')
 finally:
     if process.poll() is None:
         process.kill()
