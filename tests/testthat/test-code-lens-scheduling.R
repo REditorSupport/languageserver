@@ -282,9 +282,17 @@ test_that("ordinary call counts finish through metadata churn while repeated mem
     named <- stats::setNames(lenses, vapply(lenses, function(lens) lens$data$symbol, ""))
     s$handle_request(Request$new(2L, "codeLens/resolve", named$plain))
     s$handle_request(Request$new(3L, "codeLens/resolve", named$get))
-    snapshot <- member_index_freeze(member_generic_index(""))
+    snapshots <- list(member_index_freeze(member_generic_index("")),
+        member_index_freeze(member_generic_index("added <- function() 1L")))
     for (tick in seq_len(50L)) {
-        w$member_metadata$set("changing", snapshot)
+        # The real callback updates attachments and S3 revisions even when
+        # the file text stays current. Changing exclusions can also reapply
+        # the accepted parse through text_sync() and update its disk summary.
+        variant <- 1L + tick %% 2L
+        resolve_callback(s, f$edit$uri, f$edit$version,
+            list(requested = f$edit$requested_packages, packages = if (variant == 1L) "base" else c("base", "stats"),
+                members = list(changing = snapshots[[variant]]),
+                attachment_exclusions = if (variant == 2L) list(stats = "filter")))
         s$process_index_requests(time_budget_ms = 0)
         if (!s$index_requests$size()) break
     }
@@ -325,4 +333,37 @@ test_that("eager lenses finish explicitly under sustained peer edits without pub
     lens <- Filter(function(x) identical(x$data$symbol, "plain"), result)[[1L]]
     expect_identical(lens$command$title, sprintf("%d calls", f$edit$version + 2L))
     expect_identical(anyDuplicated(vapply(s$replies, `[[`, integer(1L), "id")), 0L)
+})
+
+test_that("ordinary lens epochs observe peer lifecycle even at the same version and file count", {
+    policy_settings(index_mode = "full", diagnostics = FALSE, member_completion = FALSE, s3_dispatch = FALSE)
+    f <- lens_package_fixture()
+    s <- f$server
+    w <- s$get_workspace(f$doc$uri)
+    source <- function() code_lens_context(w, FALSE)
+    peer <- f$edit
+    first <- source()
+    s$text_sync(peer$uri, peer, parse = TRUE)
+    expect_identical(source(), first)
+    peer$did_close()
+    closed <- source()
+    expect_false(identical(first, closed))
+    peer$did_open()
+    reopened <- source()
+    expect_false(identical(closed, reopened))
+
+    text <- list(uri = peer$uri, version = peer$version, languageId = "r", text = paste(peer$content, collapse = "\n"))
+    size <- w$documents$size()
+    s$handle_notification(Notification$new("textDocument/didOpen", list(textDocument = text)))
+    expect_identical(w$documents$size(), size)
+    expect_false(identical(reopened, source()))
+    replaced <- source()
+    # An old, detached document can no longer invalidate this workspace.
+    peer$set_content(2L, "old_overlay <- 0L")
+    expect_identical(source(), replaced)
+    current <- w$documents$get(peer$uri)
+    parsed <- parse_document(current$uri, current$content, include_xml = FALSE)
+    parsed$version <- current$version
+    w$update_parse_data(current$uri, parsed)
+    expect_false(identical(source(), replaced))
 })

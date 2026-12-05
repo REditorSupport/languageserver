@@ -482,6 +482,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             if (!parsed_current || isTRUE(parsed$parse_error)) doc$member_refresh <- TRUE
             waiting <- s3_forget_hint_waiters(source, uri)
             workspace_remove_document(self, source, uri)
+            workspace_track_source(target$documents$get(uri, NULL))
             target$documents$set(uri, doc)
             if (!is.null(source$index) && isTRUE(source$index$enabled)) {
                 source$index$remove(uri)
@@ -857,6 +858,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }
             doc <- Document$new(
                 uri, language = "r", version = NULL, content = content)
+            workspace_track_source(existing)
             workspace$documents$set(uri, doc)
             if (!is.null(existing)) s3_release_hint_document(self, workspace, uri, existing)
             if (!is.null(workspace$index)) {
@@ -1296,6 +1298,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             delay = 0, parse_delay = delay,
             diagnostics_delay = delay) {
             workspace <- self$get_workspace(uri)
+            workspace_track_source(document, workspace$source_clock)
             if (!is.null(workspace$index) && workspace$index$activate_package(uri)) {
                 private$start_workspace_progress(workspace)
             }
