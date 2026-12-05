@@ -550,6 +550,13 @@ index_source_candidates_current <- function(summary) {
         unname(current_exists), unname(summary$source_candidate_exists))
 }
 
+catalog_completion_names <- function(summary, root) {
+    if (!identical(summary$package_root, root) || isFALSE(summary$cacheable) || isTRUE(summary$parse_error) ||
+            !isTRUE(summary$catalog_declarations)) return(NULL)
+    fun <- names(summary$functions)
+    list(functions = fun, fields = setdiff(names(summary$definitions), fun))
+}
+
 #' A bounded, project-wide index of R source metadata
 #' @noRd
 WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
@@ -595,6 +602,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
         package_memberships = NULL,
         definition_counts = NULL,
         package_definition_counts = NULL,
+        package_completion_counts = NULL,
         r6_packages = NULL,
         hinted_packages = NULL,
         inheriting_packages = NULL,
@@ -639,6 +647,25 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                 before <- if (identical(previous$package_root, root)) names(previous$definitions) else character()
                 after <- if (identical(current$package_root, root)) names(current$definitions) else character()
                 private$update_definition_names(before, after, private$package_definition_counts$get(root))
+                # The full workspace namespace already owns editor buffers.
+                # Supplement it with top-level labels from certified disk summaries.
+                old <- catalog_completion_names(previous, root)
+                new <- catalog_completion_names(current, root)
+                if (!identical(old, new)) {
+                    entry <- private$package_completion_counts$get(root, NULL)
+                    if (is.null(entry)) {
+                        entry <- new.env(parent = emptyenv())
+                        entry$functions <- collections::dict()
+                        entry$fields <- collections::dict()
+                        entry$definition_counts <- private$package_definition_counts$get(root)
+                        entry$summaries <- self$summaries
+                        private$package_completion_counts$set(root, entry)
+                    }
+                    roxygen_update_uri_membership(entry$functions, current$uri, old$functions, new$functions)
+                    private$update_definition_names(old$fields, new$fields, entry$fields)
+                    entry$labels <- NULL
+                    if (!entry$functions$size() && !entry$fields$size()) private$package_completion_counts$remove(root)
+                }
             }
         },
         invalidate_package_files = function() {
@@ -889,6 +916,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             private$package_memberships <- collections::dict()
             private$definition_counts <- collections::dict()
             private$package_definition_counts <- collections::dict()
+            private$package_completion_counts <- collections::dict()
             private$r6_packages <- collections::dict()
             private$hinted_packages <- collections::dict()
             private$inheriting_packages <- collections::dict()
@@ -2055,6 +2083,18 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             any(vapply(self$source_closure(uri), function(source) {
                 name %in% names(self$summaries$get(source, NULL)$definitions)
             }, logical(1L)))
+        },
+
+        package_completion_labels = function(uri) {
+            if (!self$enabled || identical(self$package_documents, "full")) return(NULL)
+            root <- self$package_root_for_uri(uri)
+            if (is.null(root)) return(NULL)
+            entry <- private$package_completion_counts$get(root, NULL)
+            if (!is.null(entry) && is.null(entry$labels)) {
+                labels <- function(counts) as.character(unlist(counts$keys(), use.names = FALSE))
+                entry$labels <- list(functions = labels(entry$functions), fields = labels(entry$fields))
+            }
+            c(entry$labels, list(source = entry, incomplete = !self$complete() || self$truncated))
         },
 
         definitions_for_query = function(pattern, exact = FALSE) {

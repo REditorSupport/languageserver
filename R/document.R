@@ -1322,8 +1322,18 @@ drain_pending_replies <- function(self, uri, version, max_replies = Inf, first =
             self$deliver(ResponseErrorMessage$new(item$id, "RequestCancelled",
                     "Request superseded by a newer parse result"))
         } else {
-            handler <- self$request_handlers[[names(queues)[[selected]]]]
-            tryCatchStack(handler(self, item$id, item$params), error = function(e) {
+            method <- names(queues)[[selected]]
+            tryCatchStack({
+                if (method %in% c("textDocument/completion", "textDocument/hover", "textDocument/signatureHelp") &&
+                        isTRUE(workspace$index$package_documents %in% c("catalog", "loading")) &&
+                        is.function(self$handle_request)) {
+                    # The new parse may name a closed source (e.g. an R6
+                    # owner). Re-evaluate admission with this version.
+                    self$handle_request(Request$new(item$id, method, item$params))
+                } else {
+                    self$request_handlers[[method]](self, item$id, item$params)
+                }
+            }, error = function(e) {
                 self$deliver(ResponseErrorMessage$new(item$id, "InternalError", to_string(e)))
             })
         }
@@ -1396,7 +1406,7 @@ parse_task <- function(self, uri, document, delay = 0, retry = TRUE) {
         }
     }
 
-    create_task(
+    task <- create_task(
         target = package_call(parse_document),
         args = list(
             uri = uri,
@@ -1430,6 +1440,8 @@ parse_task <- function(self, uri, document, delay = 0, retry = TRUE) {
         },
         delay = delay
     )
+    if (inherits(task, "Task")) task$background_parse <- !isTRUE(was_open)
+    task
 }
 
 #' @inheritParams server-objects
