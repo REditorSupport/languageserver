@@ -56,11 +56,14 @@ test_that("direct polling drains ready callbacks and an interactive budget yield
         else TaskManager$new("standalone")
         running <- manager$.__enclos_env__$private$running_tasks
         delivered <- 0L
-        ready <- list(check = function() {
+        ready <- list(
+            check = function() {
                 if (delivered == 0L) Sys.sleep(0.025)
                 delivered <<- delivered + 1L
                 TRUE
-            }, timings = function() c(total = 0, queued = 0, running = 0))
+            },
+            timings = function() c(total = 0, queued = 0, running = 0)
+        )
         running$set("first", ready)
         running$set("second", ready)
         manager$check_tasks()
