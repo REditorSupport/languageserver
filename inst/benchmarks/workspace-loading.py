@@ -1,6 +1,7 @@
 # Workspace startup latency. Requires Python 3 and an installed languageserver.
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -33,6 +34,8 @@ parser.add_argument('--post-preparation', type=Path, metavar='LENS_SOURCE',
 parser.add_argument('--peer', type=Path, help='Package-relative R source to open for type hierarchy preparation')
 parser.add_argument('--lens-names',
                     help='First member lens with each of these comma-separated names in --post-preparation')
+parser.add_argument('--max-heartbeat-ms', type=float, metavar='MS',
+                    help='Require every heartbeat overlapping post-preparation code lens resolution to meet this budget')
 parser.add_argument('--require-early', action='store_true',
                     help='Require all final edit replies before the competing preparation or lens requests finish')
 parser.add_argument('--cache-dir', type=Path, help='Dedicated cache for this revision in metadata or reference replays')
@@ -48,6 +51,9 @@ if (args.source or args.require_early) and not args.provider_edits:
     parser.error('--source and --require-early require --provider-edits')
 if (args.post_preparation or args.peer) and not (args.provider_edits and args.source):
     parser.error('--post-preparation and --peer require --provider-edits with an existing --source')
+if args.max_heartbeat_ms is not None and (not args.post_preparation or
+        not math.isfinite(args.max_heartbeat_ms) or args.max_heartbeat_ms <= 0):
+    parser.error('--max-heartbeat-ms requires --post-preparation and a positive finite budget')
 if args.lens_names and not args.post_preparation:
     parser.error('--lens-names requires --post-preparation')
 if args.provider_edits and args.index_mode != 'auto':
@@ -212,10 +218,10 @@ def send(method, params=None, notification=False):
     return next_id
 
 
-def receive_packet(request_id):
+def receive_packet(request_id, timeout=120):
     with condition:
         if not condition.wait_for(lambda: request_id in responses or reader_errors or reader_finished,
-                                  timeout=120):
+                                  timeout=timeout):
             raise TimeoutError(f'No response to request {request_id}')
         if reader_errors:
             raise reader_errors[0]
@@ -273,6 +279,14 @@ try:
     process.wait(timeout=10)
     if process.returncode:
         raise RuntimeError(f'Server exited with status {process.returncode}')
+    if args.max_heartbeat_ms is not None:
+        peak = result['heartbeat_max_ms']
+        if peak is None:
+            raise AssertionError('No heartbeat overlapped the lens batch; select a longer workload')
+        if peak > args.max_heartbeat_ms:
+            raise AssertionError(f'In-batch heartbeat took {peak:.2f} ms, exceeding {args.max_heartbeat_ms:g} ms')
+    if args.require_early and result.get('late_finished_while_busy') is False:
+        raise AssertionError('The repeated viewport or Hover waited for all observed lenses')
     if args.require_early and not result['final_version_finished_while_busy']:
         raise AssertionError('The current edit did not receive all replies while the competing workload was active')
 finally:
