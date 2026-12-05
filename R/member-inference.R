@@ -68,9 +68,9 @@ member_lookup <- function(x, key) {
     if (is.null(x) || !is.character(key) || length(key) != 1L || is.na(key) || !nzchar(key)) {
         return(NULL)
     }
-    # Lists and environments return NULL for absent names. Avoid scanning
-    # large namespace maps twice for each syntax node.
-    if (is.list(x) || is.environment(x)) return(x[[key]])
+    # All three lookups return NULL for a missing name. Avoid scanning the
+    # whole table before asking the paged view for one record.
+    if (is.list(x) || is.environment(x) || inherits(x, "member_metadata_records")) return(x[[key]])
     if (!key %in% names(x)) return(NULL)
     x[[key]]
 }
