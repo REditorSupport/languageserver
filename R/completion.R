@@ -592,6 +592,40 @@ completion_select_indices <- function(matching_names, sort_text, token, limit) {
 }
 
 
+# A pending resolve task will publish the document's attachment order. Until
+# then, ordinary name and argument completion can use the workspace and its
+# already constructed namespaces without loading a package on the server thread.
+#' @inheritParams server-objects
+#' @noRd
+completion_ready_namespaces <- function(workspace, uri) {
+    packages <- if (is.function(workspace$loaded_packages_for_context)) workspace$loaded_packages_for_context(uri) else workspace$loaded_packages
+    lookup <- function(name, uri = NULL) {
+        if (!identical(name, WORKSPACE)) {
+            ns <- workspace$namespaces$get(name, NULL)
+            if (is.null(ns) || (inherits(ns, "PackageNamespace") && !isNamespaceLoaded(name))) return(NULL)
+        }
+        call_with_optional_uri(workspace$get_namespace, name, uri = uri)
+    }
+    # Argument completion needs a verified callee. A missing attachment can
+    # mask lower search-path entries; let the client's retrigger refine it.
+    guess <- function(object, isf = FALSE, uri = NULL) {
+        for (pkg in c(WORKSPACE, rev(packages))) {
+            ns <- lookup(pkg, uri)
+            if (is.null(ns)) return(NULL)
+            found <- if (isf) ns$exists_funct(object) else ns$exists(object)
+            if (found) return(pkg)
+        }
+        workspace$imported_objects$get(object, NULL)
+    }
+    list(loaded_packages = packages, package_context = workspace$package_context,
+        imported_objects = workspace$imported_objects, get_parse_data = workspace$get_parse_data,
+        get_namespace = lookup, guess_namespace = guess,
+        get_formals = function(funct, pkgname, exported_only, uri = NULL) {
+            ns <- if (!is.null(pkgname)) lookup(pkgname, uri)
+            if (!is.null(ns)) ns$get_formals(funct, exported_only = exported_only)
+        })
+}
+
 #' Complete any object in the workspace
 #' @inheritParams workspace-view
 #' @noRd
@@ -1448,7 +1482,7 @@ completion_namespace_access <- function(document, point) {
 #' @returns (`Response`) Completion items and an indication of whether the list is incomplete.
 #' @noRd
 completion_reply <- function(id, uri, workspace, document, point, capabilities, embedded = FALSE,
-    namespace = if (!embedded) completion_namespace_access(document, point)) {
+    namespace = if (!embedded) completion_namespace_access(document, point), pending_namespaces = FALSE) {
     context <- if (!embedded && is.null(namespace)) glue_cursor_context(document, point, workspace)
     if (!is.null(context)) return(glue_completion_reply(id, uri, workspace, context, capabilities))
     if (is.null(namespace) && !check_scope(uri, document, point) &&
@@ -1497,7 +1531,9 @@ completion_reply <- function(id, uri, workspace, document, point, capabilities, 
     completions <- list()
     catalog <- if (is.null(package) && identical(token_result$accessor, "") &&
             is.function(workspace$index$package_completion_labels)) workspace$index$package_completion_labels(uri)
-    providers_incomplete <- isTRUE(catalog$incomplete)
+    ordinary <- if (pending_namespaces && is.null(package) && identical(token_result$accessor, "") &&
+            !is.null(workspace$namespaces)) completion_ready_namespaces(workspace, uri) else workspace
+    providers_incomplete <- pending_namespaces || isTRUE(catalog$incomplete)
     member_context <- FALSE
 
     if (is.null(package)) {
@@ -1515,7 +1551,7 @@ completion_reply <- function(id, uri, workspace, document, point, capabilities, 
                 package_completion(token, workspace$package_context$installed))
         }
         workspace_completions <- workspace_completion(
-            workspace, token, package, token_result$accessor == "::",
+            ordinary, token, package, token_result$accessor == "::",
             function_snippet_support, nmax, uri = uri, catalog = catalog)
         providers_incomplete <- providers_incomplete ||
             isTRUE(attr(workspace_completions, "truncated"))
@@ -1547,10 +1583,11 @@ completion_reply <- function(id, uri, workspace, document, point, capabilities, 
                 if (!is.null(s3)) {
                     completions <- c(completions, s3_arguments(s3, token), s3_argument_values(s3, token))
                 } else if (nzchar(call_result$token)) {
+                    arguments <- if (is.null(call_result$package)) ordinary else workspace
                     completions <- c(completions,
-                        arg_completion(uri, workspace, point, token, call_result$token,
+                        arg_completion(uri, arguments, point, token, call_result$token,
                             call_result$package, exported_only = call_result$accessor != ":::"),
-                        arg_value_completion(uri, workspace, document, point, token, call_result$token,
+                        arg_value_completion(uri, arguments, document, point, token, call_result$token,
                             call_result$package, exported_only = call_result$accessor != ":::"))
                 }
             }

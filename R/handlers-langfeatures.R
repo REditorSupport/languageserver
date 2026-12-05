@@ -321,14 +321,12 @@ text_document_completion  <- function(self, id, params) {
         ))
         return(invisible(NULL))
     }
+    pending <- is.null(namespace) && (current || isTRUE(workspace$index$package_documents %in% c("catalog", "loading"))) &&
+        is.function(self$resolve_task_manager$has) && self$resolve_task_manager$has(uri) &&
+        check_scope(uri, document, point) && identical(completion_token(document, point)$accessor, "")
     reply <- completion_reply(id, uri, workspace, document, point,
-        self$ClientCapabilities$textDocument$completion, namespace = namespace)
-    if (is.null(namespace) && !isTRUE(reply$result$isIncomplete) &&
-            isTRUE(workspace$index$package_documents %in% c("catalog", "loading")) &&
-            is.function(self$resolve_task_manager$has) && self$resolve_task_manager$has(uri) &&
-            check_scope(uri, document, point) && identical(completion_token(document, point)$accessor, "")) {
-        reply$result$isIncomplete <- TRUE
-    }
+        self$ClientCapabilities$textDocument$completion, namespace = namespace, pending_namespaces = current && pending)
+    if (pending && !isTRUE(reply$result$isIncomplete)) reply$result$isIncomplete <- TRUE
     self$deliver(reply)
 }
 
