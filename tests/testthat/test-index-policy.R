@@ -825,6 +825,63 @@ test_that("package formal references use caller readiness without waiting for pa
     expect_identical(w$index$package_documents, "catalog")
 })
 
+test_that("external scratch buffers see the active workspace catalog and resolve its owners", {
+    policy_settings()
+    root <- withr::local_tempdir()
+    scratch <- withr::local_tempfile(fileext = ".R")
+    dirs <- c(root, file.path(root, "nested"))
+    paths <- file.path(dirs, "R", "api.R")
+    labels <- c("first_api", "nested_api")
+    for (i in seq_along(dirs)) {
+        dir.create(file.path(dirs[[i]], "R"), recursive = TRUE)
+        writeLines("Package: example", file.path(dirs[[i]], "DESCRIPTION"))
+        writeLines(paste(labels[[i]], "<- function(value) value"), paths[[i]])
+    }
+    idx <- WorkspaceIndex$new(root)
+    idx$package_documents <- "catalog"
+    for (path in paths) idx$update_path(path)
+    uri <- path_to_uri(scratch)
+    expect_setequal(idx$package_completion_labels(uri)$functions, labels)
+    expect_identical(package_named_sources(idx, list(uri = uri), "nested_api", TRUE), path_to_uri(paths[[2L]]))
+    expect_identical(idx$package_completion_labels(path_to_uri(paths[[1L]]))$functions, "first_api")
+    expect_length(package_named_sources(idx, list(uri = path_to_uri(paths[[1L]])), "nested_api", TRUE), 0L)
+    expect_null(idx$package_completion_labels(path_to_uri(file.path(root, "scripts", "local.R"))))
+})
+
+test_that("admitting a package-wide parse yields between source files for editor requests", {
+    policy_settings(diagnostics = FALSE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: fixture", file.path(root, "DESCRIPTION"))
+    paths <- file.path(root, "R", paste0("api", seq_len(12L), ".R"))
+    for (i in seq_along(paths)) writeLines(paste0("api", i, " <- function(x) x"), paths[[i]])
+    workspace <- policy_workspace(root)
+    server <- PolicyServer$new(workspace)
+    server$register_handlers()
+    server$load_workspace(workspace)
+    doc <- policy_open(server, paths[[1L]])
+    policy_drain(server)
+    index <- workspace$index
+    server$handle_request(Request$new(1L, "textDocument/prepareTypeHierarchy", list(
+        textDocument = list(uri = doc$uri), position = position(0L, 0L))))
+    expect_identical(index$package_documents, "loading")
+    expect_false(index$complete())
+    expect_false(index$indexing_status()$done)
+    expect_length(server$replies, 0L)
+    cursor <- index$package_promotion
+    expect_identical(cursor$next_file, 1L)
+    server$process_workspace_documents(max_documents = 1L, time_budget_ms = Inf)
+    expect_identical(cursor$next_file, 2L)
+    server$handle_request(Request$new(2L, "textDocument/semanticTokens/full", list(textDocument = list(uri = doc$uri))))
+    expect_identical(server$replies[[1L]]$id, 2L)
+    expect_gt(length(server$replies[[1L]]$result$data), 0L)
+    expect_identical(cursor$next_file, 2L)
+    policy_drain(server)
+    expect_null(index$package_promotion)
+    expect_true(index$complete())
+    expect_identical(server$replies[[2L]]$id, 1L)
+})
+
 test_that("catalog and full package Rename return the same complete edits and failures", {
     policy_settings(diagnostics = FALSE, index_persistent_cache = TRUE)
     root <- withr::local_tempdir()

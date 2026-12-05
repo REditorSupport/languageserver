@@ -73,6 +73,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
         ready_reply_uris = NULL,
         ready_reply_methods = NULL,
         workspace_document_queue = NULL,
+        demanded_documents = NULL,
         workspace_document_keys = NULL,
         workspace_progress = NULL,
         metadata_progress = NULL,
@@ -81,10 +82,28 @@ LanguageServer <- R6::R6Class("LanguageServer",
         members_first = FALSE,
         diagnostics_workspaces = NULL,
         parse_retries = NULL,
+        init_document_queue = function() {
+            if (is.null(private$workspace_document_queue)) {
+                private$workspace_document_queue <- collections::queue()
+                private$demanded_documents <- collections::queue()
+                private$workspace_document_keys <- collections::dict()
+            }
+        },
         #' @inheritParams server-objects
         #' @noRd
-        queue_workspace_document = function(workspace, uri) {
+        queue_workspace_document = function(workspace, uri, request = NULL) {
             if (!is.null(workspace$index) && workspace$index$parse_failed(uri)) return(invisible(NULL))
+            key <- paste(workspace$root, uri)
+            previous <- if (!is.null(private$workspace_document_keys)) private$workspace_document_keys$get(key, NULL)
+            if (identical(previous$workspace, workspace) && identical(previous$index, workspace$index)) {
+                if (!is.null(request) && is.null(previous$request)) {
+                    previous$request <- request
+                    private$workspace_document_keys$set(key, previous)
+                    private$demanded_documents$push(previous)
+                }
+                return(invisible(NULL))
+            }
+            if (!is.null(request)) private$demand_workspace_parse(uri, request)
             document <- workspace$documents$get(uri, NULL)
             if (!is.null(document)) {
                 if (isTRUE(document$is_open) ||
@@ -101,24 +120,34 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 }
             }
             if (!is.null(package_open_alias(workspace, uri))) return(invisible(NULL))
-            if (is.null(private$workspace_document_queue)) {
-                private$workspace_document_queue <- collections::queue()
-                private$workspace_document_keys <- collections::dict()
-            }
-            key <- paste(workspace$root, uri)
-            previous <- private$workspace_document_keys$get(key, NULL)
-            if (!identical(previous$workspace, workspace) || !identical(previous$index, workspace$index)) {
-                entry <- list(workspace = workspace, index = workspace$index, uri = uri, key = key,
-                    reload = !is.null(document))
-                private$workspace_document_keys$set(key, entry)
-                private$workspace_document_queue$push(entry)
-                if (!is.null(workspace$index)) workspace$index$queue_document(uri)
-            }
+            private$init_document_queue()
+            entry <- list(workspace = workspace, index = workspace$index, uri = uri, key = key,
+                reload = !is.null(document), request = request)
+            private$workspace_document_keys$set(key, entry)
+            if (is.null(request)) private$workspace_document_queue$push(entry) else private$demanded_documents$push(entry)
+            if (!is.null(workspace$index)) workspace$index$queue_document(uri)
             invisible(NULL)
+        },
+        demand_workspace_parse = function(uri, request) {
+            manager <- self$parse_task_manager
+            if (is.function(manager$demand_source)) {
+                key <- request_id_key(request$id)
+                manager$demand_source(uri, key, function() {
+                    pending <- if (!is.null(self$index_requests)) self$index_requests$get(key, NULL)
+                    if (!identical(pending$package_request, request) || !identical(pending$workspace$index, pending$workspace_index) ||
+                            !identical(self$get_workspace(pending$package_uri), pending$workspace)) return(FALSE)
+                    doc <- pending$document
+                    is.null(doc) || (identical(doc$version, pending$version) && identical(doc$is_open, pending$open) &&
+                            identical(pending$workspace$documents$get(pending$uri, NULL), doc))
+                })
+            } else if (is.function(manager$promote)) {
+                manager$promote(uri)
+            }
         },
         # The catalog can answer ordinary searches while exact cross-file
         # requests promote the semantic documents they need.
-        package_source_ready = function(id, workspace, uri) {
+        package_source_ready = function(request, workspace, uri) {
+            id <- request$id
             if (workspace$index$parse_failed(uri)) {
                 self$deliver(ResponseErrorMessage$new(id, "InternalError", "Could not parse the requested source"))
                 return(NULL)
@@ -131,14 +160,24 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 if (is.function(self$parse_task_manager$promote)) self$parse_task_manager$promote(editor$uri)
                 return(FALSE)
             }
-            private$queue_workspace_document(workspace, uri)
+            private$queue_workspace_document(workspace, uri, request)
             !workspace$index$document_pending(uri)
         },
         load_package_context = function(workspace) {
             index <- workspace$index
             if (identical(index$package_documents, "catalog")) {
                 index$package_documents <- "loading"
-                for (peer in index$active_package_source_uris()) private$queue_workspace_document(workspace, peer)
+                peers <- index$active_package_source_uris()
+                if (length(peers)) {
+                    # Validating every file here would run on the request
+                    # handler's stack. Admit peers in the normal loader slice.
+                    cursor <- new.env(parent = emptyenv())
+                    cursor$uris <- peers
+                    cursor$next_file <- 1L
+                    index$package_promotion <- cursor
+                    private$init_document_queue()
+                    private$workspace_document_queue$push(list(workspace = workspace, index = index, cursor = cursor))
+                }
             }
         },
         package_request_ready = function(request, workspace, document, reference_scan = NULL, missing_read = FALSE) {
@@ -155,7 +194,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 }
                 if (!index$files$has(index_canonical_uri(uri)) || is.null(index$package_root_for_uri(uri)) ||
                         index$parse_failed(uri)) return(TRUE)
-                private$queue_workspace_document(workspace, uri)
+                private$queue_workspace_document(workspace, uri, request)
                 return(FALSE)
             }
             if (!request$method %in% package_context_methods) return(TRUE)
@@ -181,7 +220,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     return(NULL)
                 }
                 if (current && is.null(parsed$definitions[[name]]) &&
-                        index$has_definition(name, document$uri)) {
+                        index$has_definition(name)) {
                     point <- request$params$position
                     local <- if (!is.null(point)) {
                         at <- document$from_lsp_position(point)
@@ -194,7 +233,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     if (length(owners)) {
                         ready <- TRUE
                         for (owner in owners) {
-                            available <- private$package_source_ready(request$id, workspace, owner)
+                            available <- private$package_source_ready(request, workspace, owner)
                             if (is.null(available)) return(NULL)
                             ready <- ready && available
                         }
@@ -274,7 +313,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 }
                 if (!is.null(target)) {
                     if (!length(target)) return(TRUE)
-                    return(private$package_source_ready(request$id, workspace, target))
+                    return(private$package_source_ready(request, workspace, target))
                 }
             }
             private$load_package_context(workspace)
@@ -1076,18 +1115,38 @@ LanguageServer <- R6::R6Class("LanguageServer",
             if (is.null(private$workspace_document_queue)) return(invisible(NULL))
             started <- proc.time()[[3L]]
             processed <- 0L
-            while (private$workspace_document_queue$size() && processed < max_documents) {
-                entry <- private$workspace_document_queue$pop()
+            while (processed < max_documents && (private$demanded_documents$size() || private$workspace_document_queue$size())) {
+                if (processed && (proc.time()[[3L]] - started) * 1000 >= time_budget_ms) break
+                processed <- processed + 1L
+                entry <- if (private$demanded_documents$size()) private$demanded_documents$pop() else private$workspace_document_queue$pop()
                 workspace <- entry$workspace
+                current <- identical(entry$index, workspace$index) &&
+                    any(vapply(self$workspaces$values(), identical, logical(1L), y = workspace))
+                if (!is.null(entry$cursor)) {
+                    cursor <- entry$cursor
+                    if (identical(entry$index$package_promotion, cursor)) {
+                        if (current) {
+                            private$queue_workspace_document(workspace, cursor$uris[[cursor$next_file]])
+                            cursor$next_file <- cursor$next_file + 1L
+                        }
+                        if (current && cursor$next_file <= length(cursor$uris)) private$workspace_document_queue$push(entry)
+                        else entry$index$package_promotion <- NULL
+                    }
+                    next
+                }
                 queued <- private$workspace_document_keys$get(entry$key, NULL)
                 if (identical(queued, entry)) {
                     private$workspace_document_keys$remove(entry$key)
                 }
-                current <- identical(entry$index, workspace$index) &&
-                    any(vapply(self$workspaces$values(), identical, logical(1L), y = workspace))
+                # Promotion leaves the old FIFO entry behind. It must never
+                # re-read the file or finish a newer request for the same URI.
+                if (current && !identical(queued, entry)) next
                 if (current && (is.null(workspace$index) || !isTRUE(workspace$index$enabled) ||
                             workspace$index$should_index(path_from_uri(entry$uri)))) {
                     loaded <- self$load_index_document(workspace, entry$uri, reload = entry$reload)
+                    if (!is.null(entry$request) && !is.null(loaded) && !isTRUE(loaded$is_open)) {
+                        private$demand_workspace_parse(entry$uri, entry$request)
+                    }
                     if (is.null(workspace$index) || !workspace$index$parse_failed(entry$uri)) {
                         if (isTRUE(loaded$is_open) && !identical(entry$uri, loaded$uri)) {
                             workspace$index$finish_document(entry$uri)
@@ -1101,8 +1160,6 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 } else if (!is.null(entry$index)) {
                     entry$index$finish_document(entry$uri)
                 }
-                processed <- processed + 1L
-                if ((proc.time()[[3L]] - started) * 1000 >= time_budget_ms) break
             }
             invisible(NULL)
         },

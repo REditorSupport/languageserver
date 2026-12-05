@@ -105,7 +105,7 @@ package_request_uses_context <- function(request, document, capabilities, worksp
             ref <- reference_index_at(parsed$reference_index, point, name)
             if (ref && isTRUE(startsWith(parsed$reference_index$definition_key[[ref]], "local:")) &&
                     (identical(method, "textDocument/documentHighlight") ||
-                        !identical(parsed$reference_index$definition_kind[[ref]], "formal")) &&
+                            !identical(parsed$reference_index$definition_kind[[ref]], "formal")) &&
                     is.null(member_hover_location(document, point))) return(FALSE)
         }
     }
@@ -174,10 +174,13 @@ package_definition_candidate <- function(index, document, position) {
 #' @inheritParams server-objects
 #' @noRd
 package_named_sources <- function(index, document, name, function_only) {
-    root <- index$package_root_for_uri(document$uri)
-    if (is.null(root) || !index$has_definition(name, document$uri)) return(character())
-    found <- Filter(function(def) is.null(def$containerName) && (!function_only || identical(def$type, "function")) &&
-            identical(index$package_root_for_uri(def$uri), root), index$definitions_for_query(name, exact = TRUE))
+    if (!index$has_definition(name)) return(character())
+    roots <- index$package_read_roots(document$uri)
+    if (!length(roots)) return(character())
+    found <- Filter(function(def) {
+        is.null(def$containerName) && (!function_only || identical(def$type, "function")) &&
+            isTRUE(index$package_root_for_uri(def$uri) %in% roots)
+    }, index$definitions_for_query(name, exact = TRUE))
     unique(vapply(found, `[[`, character(1L), "uri"))
 }
 

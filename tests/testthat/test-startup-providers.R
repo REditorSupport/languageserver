@@ -97,7 +97,10 @@ test_that("open-document providers remain available during package discovery and
     expect_identical(early[resolved], prepared[resolved])
     expect_identical(loading[resolved], prepared[resolved])
     expect_identical(loading$completion$items, prepared$completion$items)
-    expect_identical(metadata, prepared)
+    expect_identical(metadata[resolved], prepared[resolved])
+    expect_identical(metadata$completion$items, prepared$completion$items)
+    expect_true(metadata$completion$isIncomplete)
+    expect_false(prepared$completion$isIncomplete)
 })
 
 test_that("superseding a package edit keeps providers on the newest open snapshot during preparation", {
@@ -309,7 +312,12 @@ test_that("package name completion adds closed declarations and resolves the sel
     expect_true(w$index$discovering)
     expect_true(query(2L)$isIncomplete)
     policy_drain(s)
-    visible <- query(3L)
+    expect_true(s$resolve_task_manager$has(doc$uri))
+    expect_true(query(3L)$isIncomplete)
+    while (s$resolve_task_manager$tasks$size()) s$resolve_task_manager$finish()
+    # A different document can still be preparing its namespaces.
+    s$resolve_task_manager$tasks$set(path_to_uri(paths[[3L]]), TRUE)
+    visible <- query(13L)
     expect_false(visible$isIncomplete)
     items <- stats::setNames(visible$items, vapply(visible$items, `[[`, "", "label"))
     expect_true(all(c("startup_local_match", "startup_closed_helper", "startup_value") %in% names(items)))
@@ -432,6 +440,81 @@ test_that("an unknown ordinary call waits for its closed package declaration", {
     signature <- s$replies[[match(2L, ids)]]$result
     expect_match(signature$signatures[[1L]]$label, "startup_closed_helper(from_peer, extra = 3L)", fixed = TRUE)
     expect_equal(signature$activeParameter, 1L)
+})
+
+test_that("a pending editor request promotes its closed source past unrelated reads and parses", {
+    policy_settings(diagnostics = FALSE, member_completion = FALSE, s3_dispatch = FALSE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: priorityfixture", file.path(root, "DESCRIPTION"))
+    names <- c("caller", "first", "already_read", "backlog", "required")
+    paths <- file.path(root, "R", paste0(names, ".R"))
+    writeLines(c("required(1)", "already_read(2)"), paths[[1L]])
+    for (i in 2:5) writeLines(paste0(names[[i]], " <- function(value) value"), paths[[i]])
+    w <- policy_workspace(root)
+    s <- PolicyServer$new(w)
+    s$register_handlers()
+    s$load_workspace(w)
+    doc <- policy_open(s, paths[[1L]])
+    policy_drain(s)
+
+    # A deep request has already put every peer into the disk queue in
+    # deterministic order. Leave an unrelated completed read ahead of both
+    # targets in the parse scheduler and the final target behind a disk read.
+    manager <- TaskManager$new("parse", max_running_tasks = 2L, reserve_editor = TRUE)
+    withr::defer(manager$stop())
+    scheduler <- manager$.__enclos_env__$private
+    scheduler$max_running_tasks <- 2L
+    s$parse_task_manager <- manager
+    uris <- unname(vapply(paths, path_to_uri, ""))
+    w$index$package_documents <- "loading"
+    for (uri in uris[-1L]) s$.__enclos_env__$private$queue_workspace_document(w, uri)
+    s$process_workspace_documents(max_documents = 2L, time_budget_ms = Inf)
+    expect_true(manager$has(uris[[2L]]) && manager$has(uris[[3L]]))
+    request <- function(id, row) {
+        params <- list(textDocument = list(uri = doc$uri), position = position(row, nchar(doc$line0(row)) - 1L))
+        s$handle_request(Request$new(id, "textDocument/signatureHelp", params))
+    }
+    request(1L, 0L)
+    s$process_index_requests(time_budget_ms = Inf)
+    s$process_workspace_documents(max_documents = 1L)
+    expect_true(manager$has(uris[[5L]]))
+    expect_false(w$documents$has(uris[[4L]]))
+    expect_true(manager$get_task(uris[[5L]])$background_parse)
+    manager$add_task("open-editor", Task$new(identity, list(1L)))
+    expect_identical(unlist(scheduler$schedule()$ids, use.names = FALSE), c("open-editor", uris[[5L]]))
+    manager$cancel("open-editor")
+
+    task <- manager$get_task(uris[[5L]])$.__enclos_env__$private
+    manager$cancel(uris[[5L]])
+    task$callback(do.call(task$target, task$args))
+    s$process_index_requests(time_budget_ms = Inf)
+    expect_identical(s$replies[[1L]]$result$signatures[[1L]]$label, "required(value)")
+    expect_true(manager$has(uris[[2L]]) && manager$has(uris[[3L]]))
+    generation <- w$documents$get(uris[[5L]])$parse_generation
+    s$process_workspace_documents(time_budget_ms = Inf)
+    expect_identical(w$documents$get(uris[[5L]])$parse_generation, generation)
+    expect_false(manager$has(uris[[5L]]))
+
+    # A source already submitted to the parse manager uses the same priority
+    # without replacing its task or restarting the read.
+    existing <- manager$get_task(uris[[3L]])
+    request(2L, 1L)
+    expect_identical(manager$get_task(uris[[3L]]), existing)
+    expect_identical(unlist(scheduler$schedule()$ids, use.names = FALSE), uris[[3L]])
+
+    # Preemption only counts live requests, including when a client reuses an
+    # ID after cancellation. Poll the normal gate to capture its actual predicate.
+    demand <- new.env(parent = emptyenv())
+    s$parse_task_manager <- list(demand_source = function(uri, key, still_needed) demand$active <- still_needed)
+    s$process_index_requests(time_budget_ms = Inf)
+    original <- demand$active
+    expect_true(original())
+    cancel_request(s, list(id = 2L))
+    expect_false(original())
+    request(2L, 1L)
+    expect_true(demand$active())
+    expect_false(original())
 })
 
 test_that("members declared in the open source respond during package preparation", {
