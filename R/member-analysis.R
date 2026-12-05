@@ -210,6 +210,13 @@ member_local_value <- function(value, index, budget, depth = 0L, trail = charact
             (!isTRUE(budget$track_returns) || isTRUE(cache$tracked) ||
                     !isTRUE(cache$value$reason %in% c("unknown_branch", "unknown_union_result")))) return(cache$value)
     before <- budget$advisory_reads
+    # Cursor recovery defers writes only to a local with no live alias or
+    # context-binding change. A direct write retains the evaluator and
+    # lexical bindings from its original program point. Compound R6 writes
+    # retain the pre-write binding and affected fields. Both are forced on
+    # demand against this proof's remaining budget. Exhausted or transient
+    # results are never memoized, and the workspace-bearing direct snapshot
+    # must never enter a persistent receiver cache.
     write <- value$binding_r6_write
     result <- if (!is.null(value$binding_direct_write)) {
         update <- value$binding_direct_write

@@ -29,24 +29,31 @@ member_metadata_storage <- function(snapshot, catalog, revision) {
 
 member_page_values <- function(page) unserialize(memDecompress(page, "gzip"))
 
-# The view's ordinary list slots provide names, length and native named lookup.
-# Pages and the decoder belong to this generation, including if the workspace
-# replaces a package while a request still holds its old view.
+# An analysis view is a read-only map, backed by its page decoder. Only
+# names(), length(), $, [[ and [ read the map. as.list() / member_record_values()
+# materialize all records, e.g. before updating lexical bindings. A list of
+# integer slots would silently expose those integers to base for-loops.
+# The decoder and pages stay with their generation across package replacement.
 member_record_view <- function(table, read_page) {
-    structure(table$slots, class = "member_metadata_records", pages = table$pages, read_page = read_page)
+    structure(read_page, class = "member_metadata_records", slots = table$slots, pages = table$pages)
 }
+
+#' @export
+names.member_metadata_records <- function(x) names(attr(x, "slots", exact = TRUE))
+
+#' @export
+length.member_metadata_records <- function(x) length(attr(x, "slots", exact = TRUE))
 
 member_record_at <- function(x, slot) {
     if (is.null(slot)) return(NULL)
     page <- 1L + (slot - 1L) %/% 32L
-    read <- attr(x, "read_page", exact = TRUE)
-    read(page, attr(x, "pages", exact = TRUE)[[page]])[[1L + (slot - 1L) %% 32L]]
+    x(page, attr(x, "pages", exact = TRUE)[[page]])[[1L + (slot - 1L) %% 32L]]
 }
 
 #' @export
 `[[.member_metadata_records` <- function(x, i, ..., exact = TRUE) {
     if (length(i) > 1L) return(x[[i[[1L]], exact = exact]][[i[-1L], exact = exact]])
-    member_record_at(x, .subset2(x, i, exact = exact))
+    member_record_at(x, .subset2(attr(x, "slots", exact = TRUE), i, exact = exact))
 }
 
 #' @export
@@ -55,18 +62,17 @@ member_record_at <- function(x, slot) {
 #' @export
 `[.member_metadata_records` <- function(x, i, ...) {
     if (missing(i)) return(member_record_values(x))
-    slots <- .subset(x, i)
+    slots <- .subset(attr(x, "slots", exact = TRUE), i)
     if (!length(slots)) return(slots)
     # Decode each selected page once even for a large, non-contiguous subset.
     result <- vector("list", length(slots))
     names(result) <- names(slots)
     present <- which(lengths(slots) != 0L)
     ids <- unlist(slots[present], use.names = FALSE)
-    read <- attr(x, "read_page", exact = TRUE)
     pages <- attr(x, "pages", exact = TRUE)
     for (group in split(seq_along(ids), 1L + (ids - 1L) %/% 32L)) {
         page <- 1L + (ids[[group[[1L]]]] - 1L) %/% 32L
-        result[present[group]] <- read(page, pages[[page]])[1L + (ids[group] - 1L) %% 32L]
+        result[present[group]] <- x(page, pages[[page]])[1L + (ids[group] - 1L) %% 32L]
     }
     result
 }
@@ -75,9 +81,8 @@ member_record_at <- function(x, slot) {
 # values. The analysis view otherwise reads individual records on demand.
 member_record_values <- function(x) {
     if (!inherits(x, "member_metadata_records")) return(x)
-    read <- attr(x, "read_page", exact = TRUE)
     pages <- attr(x, "pages", exact = TRUE)
-    result <- do.call(c, lapply(seq_along(pages), function(i) read(i, pages[[i]])))
+    result <- do.call(c, lapply(seq_along(pages), function(i) x(i, pages[[i]])))
     stats::setNames(result, names(x))
 }
 
