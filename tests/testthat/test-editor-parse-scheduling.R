@@ -50,6 +50,27 @@ test_that("ready editor results are installed before a batch of disk results", {
     expect_identical(delivered, c("edit", "disk1", "disk2"))
 })
 
+test_that("direct polling drains ready callbacks and an interactive budget yields after a slow result", {
+    for (budgeted in c(FALSE, TRUE)) {
+        manager <- if (budgeted) TaskManager$new("interactive", callback_budget_ms = 5)
+        else TaskManager$new("standalone")
+        running <- manager$.__enclos_env__$private$running_tasks
+        delivered <- 0L
+        ready <- list(check = function() {
+                if (delivered == 0L) Sys.sleep(0.025)
+                delivered <<- delivered + 1L
+                TRUE
+            }, timings = function() c(total = 0, queued = 0, running = 0))
+        running$set("first", ready)
+        running$set("second", ready)
+        manager$check_tasks()
+        expect_identical(delivered, if (budgeted) 1L else 2L)
+        manager$check_tasks()
+        expect_identical(delivered, 2L)
+        manager$stop()
+    }
+})
+
 test_that("a completed, cancelled, or superseded disk parse is never requeued by preemption", {
     for (outcome in c("completed", "editor_cancelled", "disk_replaced")) {
         manager <- TaskManager$new("parse", max_running_tasks = 1L, cancellation_grace = 0.1, reserve_editor = TRUE)

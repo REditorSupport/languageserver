@@ -205,6 +205,7 @@ TaskManager <- R6::R6Class("TaskManager",
         pending_editors = NULL,
         source_waiters = NULL,
         editor_deadline = NULL,
+        callback_budget_ms = NULL,
         background_limit = Inf,
         session_idle_timeout = NULL,
         min_idle_sessions = NULL,
@@ -431,7 +432,8 @@ TaskManager <- R6::R6Class("TaskManager",
         initialize = function(name, use_session = FALSE,
             process_recent_first = FALSE, cpu_load = 0.5,
             max_running_tasks = 8, session_idle_timeout = 300,
-            min_idle_sessions = 1, cancellation_grace = 0, session_init = NULL, reserve_editor = FALSE) {
+            min_idle_sessions = 1, cancellation_grace = 0, session_init = NULL, reserve_editor = FALSE,
+            callback_budget_ms = Inf) {
             private$pending_tasks <- collections::ordered_dict()
             private$running_tasks <- collections::ordered_dict()
             private$name <- name
@@ -442,6 +444,7 @@ TaskManager <- R6::R6Class("TaskManager",
             private$promoted_tasks <- collections::ordered_dict()
             private$session_init <- session_init
             private$reserve_editor <- isTRUE(reserve_editor)
+            private$callback_budget_ms <- callback_budget_ms
             if (private$reserve_editor) private$pending_editors <- collections::ordered_dict()
             if (private$reserve_editor) private$source_waiters <- collections::dict()
             private$cancellation_grace <- if (is.numeric(cancellation_grace) &&
@@ -627,7 +630,7 @@ TaskManager <- R6::R6Class("TaskManager",
                 }
             }
         },
-        check_tasks = function(time_budget_ms = 5) {
+        check_tasks = function(time_budget_ms = private$callback_budget_ms) {
             running_tasks <- private$running_tasks
             keys <- private$running_tasks$keys()
             demanded <- private$demanded_sources()

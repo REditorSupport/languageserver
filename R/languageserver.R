@@ -577,37 +577,42 @@ LanguageServer <- R6::R6Class("LanguageServer",
             self$inputcon <- inputcon
             self$outputcon <- outputcon
 
+            # Yield between expensive callbacks so the event loop can serve editor requests.
+            callback_budget_ms <- 5
             self$parse_task_manager <- TaskManager$new(
                 "parse",
                 use_session = TRUE, process_recent_first = TRUE,
                 cpu_load = 0.5, max_running_tasks = 4,
                 cancellation_grace = 0.1,
-                session_init = quote(loadNamespace("languageserver")), reserve_editor = TRUE
+                session_init = quote(loadNamespace("languageserver")), reserve_editor = TRUE,
+                callback_budget_ms = callback_budget_ms
             )
             self$diagnostics_task_manager <- TaskManager$new(
                 "diagnostics",
                 use_session = TRUE, process_recent_first = TRUE,
-                cpu_load = 0.25, max_running_tasks = 2, min_idle_sessions = 0
+                cpu_load = 0.25, max_running_tasks = 2, min_idle_sessions = 0,
+                callback_budget_ms = callback_budget_ms
             )
 
             # Share equivalent package requests; each cache miss still runs in
             # an isolated process so package hooks cannot leak between jobs.
-            self$resolve_task_manager <- SharedTaskManager$new("resolve", cache_ttl = 600, serialize_cache = TRUE)
+            self$resolve_task_manager <- SharedTaskManager$new("resolve", cache_ttl = 600, serialize_cache = TRUE,
+                callback_budget_ms = callback_budget_ms)
             # Member models can be much slower than namespace/S3 metadata.
             # Keep their workers out of the latency-sensitive resolve queue.
             memory <- tryCatch(ps::ps_system_memory(), error = function(e) NULL)
             private$metadata_budget <- metadata_worker_budget(suppressWarnings(parallel::detectCores()), memory$avail)
             self$member_task_manager <- SharedTaskManager$new("members",
                 process_recent_first = TRUE, cpu_load = 0.25, max_running_tasks = member_worker_limit(function() memory),
-                cache_ttl = 600, serialize_cache = TRUE)
+                cache_ttl = 600, serialize_cache = TRUE, callback_budget_ms = callback_budget_ms)
 
             self$formatting_task_manager <- TaskManager$new(
                 "formatting", use_session = TRUE,
-                max_running_tasks = 1, min_idle_sessions = 0
+                max_running_tasks = 1, min_idle_sessions = 0, callback_budget_ms = callback_budget_ms
             )
             self$index_task_manager <- TaskManager$new(
                 "index", use_session = TRUE,
-                max_running_tasks = 1, min_idle_sessions = 0
+                max_running_tasks = 1, min_idle_sessions = 0, callback_budget_ms = callback_budget_ms
             )
             self$formatting_requests <- collections::dict()
             self$implementation_requests <- collections::dict()
