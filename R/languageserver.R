@@ -1546,19 +1546,23 @@ LanguageServer <- R6::R6Class("LanguageServer",
                             "Workspace or document changed while indexing"))
                     next
                 }
-                if (private$input_batch_full && (!is.null(request$lens_scan) || identical(request$method, "codeLens/resolve"))) next
                 if (!is.null(request$lens_scan)) {
-                    reply <- tryCatch(advance_code_lens_scan(request, deadline, self$parse_task_manager), error = function(e) {
-                        ResponseErrorMessage$new(request$id, "InternalError", conditionMessage(e))
-                    })
+                    reply <- tryCatch({
+                        if (!code_lens_snapshot_ready(request)) {
+                            ResponseErrorMessage$new(request$id, "RequestCancelled", "Workspace kept changing while computing code lenses")
+                        } else if (!private$input_batch_full) {
+                            advance_code_lens_scan(request, deadline, self$parse_task_manager)
+                        }
+                    }, error = function(e) ResponseErrorMessage$new(request$id, "InternalError", conditionMessage(e)))
                     if (is.null(reply)) {
-                        if (!isTRUE(request$lens_scan$waiting)) private$lens_scan_ready <- TRUE
+                        if (!private$input_batch_full && !isTRUE(request$lens_scan$waiting)) private$lens_scan_ready <- TRUE
                     } else {
                         self$index_requests$remove(key)
                         self$deliver(reply)
                     }
                     next
                 }
+                if (private$input_batch_full && identical(request$method, "codeLens/resolve")) next
                 if (!is.null(request$package_request)) {
                     document <- request$workspace$documents$get(request$package_uri, NULL)
                     if (is.null(request$document) && isTRUE(document$is_open)) {
