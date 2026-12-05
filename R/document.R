@@ -1269,6 +1269,8 @@ drain_pending_replies <- function(self, uri, version, max_replies = Inf, first =
         if (!queue$size()) return(FALSE)
         item <- queue$peek()
         if (!is.null(version) && !is.null(item$version) && item$version > version) return(FALSE)
+        if (identical(method, "textDocument/documentHighlight") && identical(item$version, document$version) &&
+                !highlight_parse_current(document)) return(FALSE)
         if (!is.null(item$selection_task) && identical(item$version, document$version) &&
                 !identical(document$version, document$parse_data$version)) return(FALSE)
         if (length(item$helpers) && identical(item$version, version)) {
@@ -1336,7 +1338,7 @@ drain_pending_replies <- function(self, uri, version, max_replies = Inf, first =
         } else {
             method <- names(queues)[[selected]]
             tryCatchStack({
-                if (method %in% c("textDocument/completion", "textDocument/hover", "textDocument/signatureHelp") &&
+                if (method %in% c("textDocument/completion", "textDocument/hover", "textDocument/signatureHelp", "textDocument/documentHighlight") &&
                         isTRUE(workspace$index$package_documents %in% c("catalog", "loading")) &&
                         is.function(self$handle_request)) {
                     # The new parse may name a closed source (e.g. an R6
