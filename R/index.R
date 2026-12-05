@@ -557,6 +557,15 @@ catalog_completion_names <- function(summary, root) {
     list(functions = fun, fields = setdiff(names(summary$definitions), fun))
 }
 
+catalog_completion_labels <- function(entry) {
+    if (is.null(entry)) return(NULL)
+    if (is.null(entry$labels)) {
+        labels <- function(counts) as.character(unlist(counts$keys(), use.names = FALSE))
+        entry$labels <- list(functions = labels(entry$functions), fields = labels(entry$fields))
+    }
+    entry$labels
+}
+
 #' A bounded, project-wide index of R source metadata
 #' @noRd
 WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
@@ -888,6 +897,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
         full_started = FALSE,
         prune_pending = FALSE,
         package_documents = "full",
+        package_promotion = NULL,
 
         initialize = function(root, cache_path = NULL) {
             private$cache_path <- cache_path
@@ -1056,7 +1066,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
         # content hash before marking their existing summary authoritative.
         catalog_complete = function() {
             if (self$complete()) return(TRUE)
-            if (self$discovering || length(private$pending_package_roots) ||
+            if (!is.null(self$package_promotion) || self$discovering || length(private$pending_package_roots) ||
                     length(self$pending) || length(private$worker_requests)) return(FALSE)
             pending <- union(private$awaiting_parses$keys(), private$pending_documents$keys())
             all(vapply(pending, function(uri) isTRUE(private$pending_documents$get(uri, FALSE)), logical(1L)))
@@ -1069,7 +1079,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
         },
 
         complete = function() {
-            !self$discovering && !length(private$pending_package_roots) &&
+            is.null(self$package_promotion) && !self$discovering && !length(private$pending_package_roots) &&
                 !length(self$pending) && !length(private$worker_requests) &&
                 private$awaiting_parses$size() == 0L && private$pending_documents$size() == 0L
         },
@@ -1106,6 +1116,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             }
             self$task_manager <- NULL
             self$package_documents <- "full"
+            self$package_promotion <- NULL
             self$on_update <- NULL
             self$worker_running <- FALSE
             self$discovering <- FALSE
@@ -1240,10 +1251,12 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                     vapply(current, `[[`, character(1L), "uri"),
                     private$pending_documents$keys(), queued_documents))
             total <- self$files$size()
+            cursor <- self$package_promotion
+            remaining <- if (is.null(cursor)) 0L else length(cursor$uris) - cursor$next_file + 1L
             list(discovering = self$discovering || length(private$pending_package_roots) > 0L, total = total,
-                completed = max(total - length(pending), 0L),
+                completed = max(total - max(length(pending), remaining), 0L),
                 failed = private$failed_parses$size(),
-                done = !self$discovering && !length(private$pending_package_roots) && !length(pending), truncated = self$truncated)
+                done = !remaining && !self$discovering && !length(private$pending_package_roots) && !length(pending), truncated = self$truncated)
         },
 
         diagnostics_generation = function(uri) {
@@ -2085,16 +2098,27 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             }, logical(1L)))
         },
 
+        # Match document_uris_for_context(): package sources see their own
+        # package, and external scratch buffers share the workspace namespace.
+        package_read_roots = function(uri) {
+            root <- self$package_root_for_uri(uri)
+            if (!is.null(root) || self$contains_path(path_from_uri(uri))) return(root)
+            roots <- as.character(unlist(private$package_definition_counts$keys(), use.names = FALSE))
+            roots[vapply(roots, self$loads_package_sources, logical(1L))]
+        },
+
         package_completion_labels = function(uri) {
             if (!self$enabled || identical(self$package_documents, "full")) return(NULL)
-            root <- self$package_root_for_uri(uri)
-            if (is.null(root)) return(NULL)
-            entry <- private$package_completion_counts$get(root, NULL)
-            if (!is.null(entry) && is.null(entry$labels)) {
-                labels <- function(counts) as.character(unlist(counts$keys(), use.names = FALSE))
-                entry$labels <- list(functions = labels(entry$functions), fields = labels(entry$fields))
+            roots <- self$package_read_roots(uri)
+            if (is.null(roots)) return(NULL)
+            incomplete <- !self$complete() || self$truncated
+            if (length(roots) == 1L) {
+                entry <- private$package_completion_counts$get(roots, NULL)
+                return(c(catalog_completion_labels(entry), list(source = entry, incomplete = incomplete)))
             }
-            c(entry$labels, list(source = entry, incomplete = !self$complete() || self$truncated))
+            entries <- lapply(roots, function(root) catalog_completion_labels(private$package_completion_counts$get(root, NULL)))
+            combined <- function(type) unique(as.character(unlist(lapply(entries, `[[`, type), use.names = FALSE)))
+            list(functions = combined("functions"), fields = combined("fields"), incomplete = incomplete)
         },
 
         definitions_for_query = function(pattern, exact = FALSE) {
