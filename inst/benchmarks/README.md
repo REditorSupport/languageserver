@@ -994,3 +994,39 @@ The larger-document path requires an already-current tree, a grammar shape
 the native walker can certify, plain ranges and bounded output. Larger
 files requiring R grammar validation or a new foreground parse continue
 through semantic analysis.
+
+### Indexed source candidates
+
+`Rscript inst/benchmarks/workspace-postings.R 5000 200` times the real
+candidate selector against in-memory summaries with 20 common and 200
+additional distinct names per file. It verifies every returned URI before
+and after a single-file certificate changes. Set `R_LIBS` to the revision.
+This isolates the lookup from file I/O, worker parsing and editor transport.
+The final line reports the marginal retained R heap for the exact-symbol and
+reference indexes together, measured by releasing both after lookup while
+keeping the underlying summaries alive. In a 5,000-file run with 200 extra
+names per file, these indexes retained 2.74 MiB, including 2.49 MiB of masks.
+
+For the stdio replay, run `python3 inst/benchmarks/workspace-loading.py LIB
+--reference-postings --files 1200 --requests 13 --root FIXTURE --cache-dir CACHE`
+on each installation. Use the same dedicated fixture and separate initially
+empty caches. The replay verifies all eight expected URI/ranges, measures
+the first References reply after Workspace Symbols and the open outline are
+available, and reports the median of the next twelve requests.
+
+In the 5,000-file, 200-distinct-name fixture on macOS arm64, first candidate
+lookup took 393 ms on `e3269108` and 33 ms with the transposed Bloom filters.
+Repeated lookup took 348 ms and 0.18 ms. Publishing one certificate change
+and running the query took 378 ms and 0.57 ms. The native filter tests 64
+files at once and verifies positive matches against shared name vectors.
+Filter storage is bounded at 1 KiB per file plus two 64-bit flags per block.
+An updated certificate rebuilds at most one block. Membership changes
+reassign the file ordinals and clear the affected directory.
+
+For the separate 1,200-file stdio workload, first References took 498 and
+348 ms on the cold launches; medians of the next twelve replies were 75 and
+4.8 ms. In fresh processes using each revision's persisted cache, first
+References took 570 and 391 ms and repeat medians were 77 and 5.6 ms.
+All requests returned the same eight complete locations. Each revision had
+one cold and one warm launch with the same fixture. The source inventory
+still took about 8–9 s cold and 5–6 s warm.
