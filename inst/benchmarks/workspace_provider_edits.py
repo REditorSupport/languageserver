@@ -139,12 +139,15 @@ def measure_heartbeats(send, receive_packet, response_available, lenses, heartbe
 def heartbeat_stats(probes, start, end):
     # Include a probe sent into a blocked dispatcher even if its reply was
     # delivered after the final lens. Exclude idle probes sent after that lens.
-    times = [1000 * (arrival - sent) for sent, arrival in probes if sent < end and arrival >= start]
-    if not times:
-        return dict(heartbeat_count=0, heartbeat_p50_ms=None, heartbeat_p95_ms=None, heartbeat_max_ms=None)
+    active = [(sent - start, 1000 * (arrival - sent)) for sent, arrival in probes if sent < end and arrival >= start]
+    if not active:
+        return dict(heartbeat_count=0, heartbeat_p50_ms=None, heartbeat_p95_ms=None,
+                    heartbeat_max_ms=None, slowest_heartbeat_offset_s=None)
+    times = [ms for _, ms in active]
+    slowest, peak = max(active, key=lambda sample: sample[1])
     p95 = statistics.quantiles(times, n=100, method='inclusive')[94] if len(times) > 1 else times[0]
     return dict(heartbeat_count=len(times), heartbeat_p50_ms=statistics.median(times),
-                heartbeat_p95_ms=p95, heartbeat_max_ms=max(times))
+                heartbeat_p95_ms=p95, heartbeat_max_ms=peak, slowest_heartbeat_offset_s=slowest)
 
 
 def measure(send, receive_packet, path, peer, state, started, generated, lens_source=None, lens_names=(),
