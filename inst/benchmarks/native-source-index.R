@@ -1,12 +1,13 @@
-# R_LIBS=/path/to/revision/library Rscript --vanilla native-source-index.R [trials]
+# R_LIBS=/path/to/revision/library Rscript --vanilla native-source-index.R [trials] [repeated bindings per file]
 ns <- asNamespace("languageserver")
 args <- commandArgs(TRUE)
 trials <- if (length(args)) as.integer(args[[1L]]) else 5L
-stopifnot(trials >= 1L)
+bindings <- if (length(args) > 1L) as.integer(args[[2L]]) else 1000L
+stopifnot(trials >= 1L, bindings >= 1L)
 root <- tempfile("native-source-index-")
 dir.create(root)
 
-cases <- list(repeated_literals = rep("x <- 1L", 1000L),
+cases <- list(repeated_literals = rep("x <- 1L", bindings),
     distinct_literals = sprintf("x%d <- %dL", seq_len(300L), seq_len(300L)),
     calls = rep("x <- sum(c(1, 2, 3))", 100L),
     function_body = c("library(stats)", "work <- function(x) {",

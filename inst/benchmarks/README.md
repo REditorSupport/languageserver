@@ -924,6 +924,21 @@ can supply their R expressions directly. Ordinary functions retain R expression
 objects and source references for S3 lookup, with their declaration coordinates
 checked against Tree-sitter.
 
+For assignments fully described by the native tree, the worker groups
+chronological S3 records by interned target and allocates each history once.
+The statement and history records share physical start and end positions.
+Repeated writes to one target therefore take linear work to group.
+The second optional argument to `native-source-index.R` sets the number of
+repeated assignments per file, for example `native-source-index.R 3 8000`.
+
+Compared with `e3269108`, two matched macOS arm64 runs per build (R 4.6.1,
+three timed batches per run) took 269–274 versus 180–184 ms for 12 files
+with 1,000 repeated bindings each. Three 8,000-binding files took 863–919
+versus 381–385 ms. R allocations of at least 256 bytes in this latter batch
+totaled about 993 versus 260 MiB. Twelve package implementation sources took
+153–164 versus 151–159 ms. All batches compared their definitions and S3
+items and histories with the conventional shallow index.
+
 Real-package coverage, separate lane and expression timings, S3 history
 comparisons and sanitizer reproduction are in the
 [native source-index validation](native-source-validation.md).

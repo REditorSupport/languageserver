@@ -265,16 +265,20 @@ SEXP ls_source_index_batch(SEXP texts, SEXP lanes) {
         const char *bytes = CHAR(text);
         int len = LENGTH(text);
         bool ascii = true;
+        uint32_t statements = 1;
         for (int j = 0; j < len; j++) {
             unsigned char c = (unsigned char)bytes[j];
             if (c >= 128 || (c < 32 && c != '\n')) { ascii = false; break; }
+            if (c == '\n' || c == ';') statements++;
         }
-        if (!ascii) continue;
+        if (!ascii || only_trivia(bytes, 0, (uint32_t)len)) continue;
         char *copy = R_alloc((size_t)len + 1, 1);
         memcpy(copy, bytes, (size_t)len + 1);
         files[i].text = copy;
         files[i].bytes = (uint32_t)len;
-        files[i].limit = len / 2 + 1 < 8192 ? (uint32_t)(len / 2 + 1) : 8192;
+        /* A valid top-level statement boundary needs a newline or semicolon.
+         * Delimiters inside nested expressions only overestimate this bound. */
+        files[i].limit = statements < 8192 ? statements : 8192;
         files[i].records = (Statement *)R_alloc(files[i].limit, sizeof(Statement));
         memset(files[i].records, 0, files[i].limit * sizeof(Statement));
         size_t budget = 65536 + (size_t)len * 512;
@@ -338,4 +342,80 @@ SEXP ls_source_index_agrees(SEXP expr, SEXP names, SEXP positions) {
         }
     }
     return Rf_ScalarLogical(TRUE);
+}
+
+/* Positions computed by the tree walk are shared by the item and its S3
+ * history entry. Counting rows per interned name first avoids copying a
+ * growing list on each reassignment of the same binding. */
+SEXP ls_source_index_items(SEXP expressions, SEXP positions, SEXP groups) {
+    if (TYPEOF(expressions) != EXPRSXP || XLENGTH(expressions) > 8192 ||
+            TYPEOF(positions) != INTSXP || XLENGTH(positions) != 4 * XLENGTH(expressions))
+        Rf_error("invalid source index records");
+    int n = LENGTH(expressions);
+    if (groups != R_NilValue && (TYPEOF(groups) != INTSXP || XLENGTH(groups) != n))
+        Rf_error("invalid source index grouping");
+
+    int *counts = NULL;
+    int ng = 0;
+    if (groups != R_NilValue) {
+        counts = (int *)R_alloc((size_t)n, sizeof(int));
+        memset(counts, 0, (size_t)n * sizeof(int));
+        for (int i = 0; i < n; i++) {
+            int group = INTEGER(groups)[i];
+            if (group <= 0 || group > n) Rf_error("invalid source index group");
+            if (ng < group) ng = group;
+            counts[group - 1]++;
+        }
+    }
+
+    SEXP out = PROTECT(Rf_allocVector(VECSXP, 4));
+    SEXP items = PROTECT(Rf_allocVector(VECSXP, n));
+    SET_VECTOR_ELT(out, 0, items);
+    SEXP histories = PROTECT(Rf_allocVector(VECSXP, ng));
+    SET_VECTOR_ELT(out, 1, histories);
+    SEXP aliases = PROTECT(Rf_allocVector(LGLSXP, ng ? n : 0));
+    SET_VECTOR_ELT(out, 2, aliases);
+    for (int i = 0; i < ng; i++) {
+        SET_VECTOR_ELT(histories, i, Rf_allocVector(VECSXP, counts[i]));
+        counts[i] = 0;
+    }
+
+    const char *item_fields[] = {"expr", "start", "end", ""};
+    const char *history_fields[] = {"item", "kind", "start", "end", ""};
+    SEXP item_template = PROTECT(Rf_mkNamed(VECSXP, item_fields));
+    SEXP history_template = PROTECT(Rf_mkNamed(VECSXP, history_fields));
+    SEXP binding = PROTECT(Rf_mkString("binding"));
+    bool literal_bindings = ng > 0;
+    for (int i = 0; i < n; i++) {
+        SEXP expr = VECTOR_ELT(expressions, i);
+        SEXP item = PROTECT(Rf_allocVector(VECSXP, 3));
+        SET_VECTOR_ELT(items, i, item);
+        Rf_setAttrib(item, R_NamesSymbol, Rf_getAttrib(item_template, R_NamesSymbol));
+        SET_VECTOR_ELT(item, 0, expr);
+        for (int j = 0; j < 2; j++) {
+            SEXP at = PROTECT(Rf_allocVector(INTSXP, 2));
+            memcpy(INTEGER(at), INTEGER(positions) + 4 * i + 2 * j, 2 * sizeof(int));
+            SET_VECTOR_ELT(item, j + 1, at);
+            UNPROTECT(1);
+        }
+        if (ng) {
+            if (TYPEOF(expr) != LANGSXP || Rf_length(expr) != 3)
+                Rf_error("invalid native assignment");
+            int group = INTEGER(groups)[i] - 1;
+            SEXP record = PROTECT(Rf_allocVector(VECSXP, 4));
+            SET_VECTOR_ELT(VECTOR_ELT(histories, group), counts[group]++, record);
+            Rf_setAttrib(record, R_NamesSymbol, Rf_getAttrib(history_template, R_NamesSymbol));
+            SET_VECTOR_ELT(record, 0, Rf_ScalarInteger(i + 1));
+            SET_VECTOR_ELT(record, 1, binding);
+            SET_VECTOR_ELT(record, 2, VECTOR_ELT(item, 1));
+            SET_VECTOR_ELT(record, 3, VECTOR_ELT(item, 2));
+            LOGICAL(aliases)[i] = TYPEOF(CADDR(expr)) == SYMSXP;
+            if (!Rf_isNumeric(CADDR(expr))) literal_bindings = false;
+            UNPROTECT(1);
+        }
+        UNPROTECT(1);
+    }
+    SET_VECTOR_ELT(out, 3, Rf_ScalarLogical(literal_bindings));
+    UNPROTECT(7);
+    return out;
 }
