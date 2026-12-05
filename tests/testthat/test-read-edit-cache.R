@@ -77,11 +77,11 @@ test_that("section endpoints and class-dependent symbol summaries refresh after 
     expect_identical(symbols(), current)
 
     doc$apply_content_changes(3L, list(list(range = range(position(1L, 0L), position(1L, 1L)), text = "y")))
-    expect_null(document_symbol_reply(1L, f$uri, f$workspace, doc, list()))
+    expect_true("y" %in% vapply(symbols(), `[[`, "", "name"))
     after <- parse_document(f$uri, doc$content, include_xml = FALSE)
     after$version <- doc$version
     doc$update_parse_data(after)
-    expect_null(after$document_symbols_cache)
+    expect_identical(after$document_symbols_cache$flat$content, doc$content)
     expect_true("y" %in% vapply(symbols(), `[[`, "", "name"))
 })
 

@@ -17,6 +17,27 @@ tree_provider_edit_line <- function(document, version, row, text) {
     document$apply_content_changes(version, list(list(range = range(position(row, 0L), end), text = text)))
 }
 
+# Check every early reply against the ordinary worker on the same version.
+tree_provider_check_structure <- function(f, ready = c(TRUE, TRUE, TRUE)) {
+    doc <- f$document
+    f$workspace$get_definitions_for_uri <- function(...) doc$parse_data$definitions
+    replies <- function() list(
+        document_symbol_reply(1L, f$uri, f$workspace, doc, list()),
+        document_symbol_reply(2L, f$uri, f$workspace, doc, list(hierarchicalDocumentSymbolSupport = TRUE)),
+        document_folding_range_reply(3L, f$uri, f$workspace, doc))
+    before <- replies()
+    expect_identical(!vapply(before, is.null, logical(1L)), ready)
+    parsed <- parse_document(f$uri, doc$content, include_xml = FALSE)
+    parsed$version <- doc$version
+    # Compare against independently assembled answers, even when the
+    # production cache can safely transfer the previous result.
+    doc$structural_snapshot <- NULL
+    doc$update_parse_data(parsed)
+    after <- replies()
+    for (i in which(ready)) expect_identical(before[[i]]$result, after[[i]]$result)
+    invisible(after)
+}
+
 test_that("Qualified completion uses a current syntax tree and the shared namespace provider", {
     f <- provider_fixture(c("public_value <- 1", "example::public"))
     doc <- f$document
@@ -115,7 +136,7 @@ test_that("Outlines and folds remain current while editing a trailing standalone
         expect_identical(early, lapply(results(), function(reply) reply$result))
     }
     tree_provider_edit_line(doc, doc$version + 1L, 7L, "changed <- base::sum")
-    expect_true(all(vapply(results(), is.null, logical(1))))
+    tree_provider_check_structure(f, c(TRUE, FALSE, TRUE))
 })
 
 test_that("Structural replies never reuse deleted bindings or changed multiline scopes", {
@@ -123,8 +144,7 @@ test_that("Structural replies never reuse deleted bindings or changed multiline 
         f <- provider_fixture(code)
         f$document$did_open()
         tree_provider_edit_line(f$document, 2L, as.integer(length(code) - 1L), "base::mean")
-        expect_null(document_symbol_reply(1L, f$uri, f$workspace, f$document, list()))
-        expect_null(document_folding_range_reply(2L, f$uri, f$workspace, f$document))
+        tree_provider_check_structure(f)
     }
 })
 
@@ -198,13 +218,78 @@ test_that("Only a single complete standalone middle access can reuse the accepte
     doc$apply_content_changes(doc$version + 1L, list(
         list(range = range(position(7L, 0L), position(7L, 5L)), text = "replacement"),
         list(range = range(position(row, 7L), position(row, 13L)), text = "sd")))
-    expect_true(all(vapply(query(), is.null, logical(1))))
+    tree_provider_check_structure(f)
 })
 
 test_that("A physical middle line inside an earlier multiline expression cannot stand in for a root", {
     f <- provider_fixture(c("value <-", "stats::med", "later <- 1"))
     f$document$did_open()
     tree_provider_edit_line(f$document, 2L, 1L, "stats::median")
-    expect_null(document_symbol_reply(1L, f$uri, f$workspace, f$document, list()))
-    expect_null(document_folding_range_reply(2L, f$uri, f$workspace, f$document))
+    tree_provider_check_structure(f)
+})
+
+test_that("fresh tree structure agrees with R for Unicode, sections, comments and nested delimiters", {
+    code <- c("# Outer ----", "f <- function(", "    x", ") {", "    # block", "    # group",
+        "    for (", "        i in x", "    ) {", "        x[[", "          i", "        ]]",
+        "    }", "}", '\u03b1 <- "apple"', "out <- list(", "  f", ")")
+    f <- provider_fixture(code)
+    f$document$did_open()
+    f$document$parse_data <- NULL
+    tree_provider_check_structure(f)
+    expect_null(f$document$structural_snapshot)
+    tree_provider_edit_line(f$document, 2L, 14L, '\u03b2 <- "apple"')
+    result <- tree_provider_check_structure(f)
+    expect_true("\u03b2" %in% vapply(result[[1L]]$result, `[[`, "", "name"))
+})
+
+test_that("R-specific parse errors, class declarations and large structural replies defer safely", {
+    for (code in list(c("f <- function(x, x) x", "value <- 1"), c("value <- 1", "stats::"),
+            c("#line 35", "value <- 1"), rep("value <- 1", 520L))) {
+        doc <- Document$new("file:///pending.R", version = 1L, content = code)
+        doc$did_open()
+        expect_null(current_tree_structure(doc))
+    }
+    f <- provider_fixture(c('Person <- R6::R6Class("Person", public = list(run = function() 1))',
+        "f <- function(x) {", "    x", "}"))
+    f$document$did_open()
+    f$document$parse_data <- NULL
+    tree_provider_check_structure(f, c(FALSE, FALSE, TRUE))
+})
+
+test_that("large documents can reuse cached structure after a bounded body read", {
+    f <- provider_fixture(c(rep("", 65536L), "outer <- function(x) {", "    x + 1L", "}"))
+    doc <- f$document
+    doc$did_open()
+    f$workspace$get_definitions_for_uri <- function(...) doc$parse_data$definitions
+    query <- function() list(
+        document_folding_range_reply(1L, f$uri, f$workspace, doc),
+        document_symbol_reply(2L, f$uri, f$workspace, doc, list()))
+    expected <- lapply(query(), function(r) r$result)
+    sizes <- integer()
+    foreground <- tree_sitter_foreground
+    testthat::local_mocked_bindings(tree_sitter_foreground = function(lines) {
+        sizes <<- c(sizes, length(lines))
+        foreground(lines)
+    }, .package = "languageserver")
+    tree_provider_edit_line(doc, 2L, 65537L, "    y + 12L")
+    actual <- query()
+    expect_true(all(!vapply(actual, is.null, logical(1L))))
+    expect_identical(lapply(actual, function(r) r$result), expected)
+    expect_identical(sizes, 3L)
+    expect_null(doc$tree_cache)
+    # A second edit without acceptance must still be compared to the trusted
+    # source and cannot turn a new declaration into a harmless read.
+    tree_provider_edit_line(doc, 3L, 65537L, "    inner <- function() x")
+    expect_true(all(vapply(query(), is.null, logical(1))))
+})
+
+test_that("canonical structural queries need no ordinary R parser", {
+    doc <- Document$new("file:///canonical.R", version = 1L, content = c(
+        "a <- 1L", "f <- function(x) {", "    y <- x * 2L", "    y + a", "}"))
+    doc$did_open()
+    testthat::local_mocked_bindings(tree_outline_bindings = function(...) stop("unexpected R syntax fallback"),
+        .package = "languageserver")
+    early <- current_tree_structure(doc)
+    expect_identical(names(early$definitions), c("a", "f"))
+    expect_identical(early$outline_data$blocks, list(2L, 4L))
 })

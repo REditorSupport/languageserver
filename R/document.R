@@ -8,6 +8,9 @@ Document <- R6::R6Class(
         nline = 0,
         content = NULL,
         tree_cache = NULL,
+        # An open version can reuse its accepted structure (TRUE), have fresh
+        # per-provider facts, or remember a declined foreground scan (FALSE).
+        structural_snapshot = NULL,
         call_scan_cache = NULL,
         signature_call_cache = NULL,
         parse_data = NULL,
@@ -68,6 +71,7 @@ Document <- R6::R6Class(
             self$is_open <- FALSE
             if (identical(self$tree_cache$owner, self)) tree_sitter_release(self$tree_cache$trees)
             self$tree_cache <- NULL
+            self$structural_snapshot <- NULL
             self$single_edit_line <- NULL
             self$pending_semantic_result <- NULL
             self$glue_semantic_cache <- NULL
@@ -119,6 +123,7 @@ Document <- R6::R6Class(
             }
             text_changed <- !identical(self$content, content)
             if (text_changed) {
+                self$structural_snapshot <- NULL
                 self$inlay_hint_data <- inlay_hint_apply_change(self$inlay_hint_data, change, self$content)
                 if (!is.null(self$parse_data) && identical(version, self$parse_data$version)) {
                     # didSave can replace text at the accepted version. Hide
@@ -217,6 +222,7 @@ Document <- R6::R6Class(
             self$s3_calls$clear()
             self$member_ordinary_edit <- FALSE
             self$parse_data <- parse_data
+            self$structural_snapshot <- NULL
             self$superseded_parse_data <- NULL
             self$parsed_content <- self$content
             if (!isTRUE(parse_data$parse_error) && !isTRUE(parse_data$inlay_hint_incomplete)) {

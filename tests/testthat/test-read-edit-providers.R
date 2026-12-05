@@ -85,7 +85,8 @@ test_that("assignment RHS edits preserve lexical data and refresh binding-depend
     doc$apply_content_changes(2L, list(list(range = range(caret, caret), text = "lphabet")))
     edit <- document_read_edit(doc, doc$parse_data)
     expect_false(edit$standalone)
-    expect_null(document_symbol_reply(1L, f$uri, f$workspace, doc, list()))
+    early_symbols <- document_symbol_reply(1L, f$uri, f$workspace, doc, list())$result
+    expect_identical(vapply(early_symbols, `[[`, "", "name"), c("f", "paint"))
     expect_null(linked_editing_range_reply(2L, f$uri, f$workspace, doc, position(0L, 0L)))
     area <- range(position(0L, 0L), position(5L, 0L))
     results <- function() {

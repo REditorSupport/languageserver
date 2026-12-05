@@ -18,7 +18,9 @@ section_level_regex <- paste0(
 get_r_document_sections_and_blocks <- function(content, xdoc, symbol = FALSE, outline = NULL) {
     block_lines_list <- if (is.null(outline)) extract_document_block_lines(xdoc) else outline$blocks
     index <- if (is.null(outline)) outline_block_index(block_lines_list) else outline$block_index
-    sections_and_binary_ranges <- if (!is.null(index)) {
+    sections_and_binary_ranges <- if (isTRUE(outline$plain_ranges)) {
+        list()
+    } else if (!is.null(index)) {
         outline_document_ranges(content, index, symbol)
     } else {
         get_r_document_ranges_rec(
