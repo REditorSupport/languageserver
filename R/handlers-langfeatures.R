@@ -470,16 +470,27 @@ text_document_implementation <- function(self, id, params) {
 #' Handler to the `textDocument/references` [Request].
 #' @noRd
 text_document_references  <- function(self, id, params) {
-    textDocument <- params$textDocument
-    uri <- uri_escape_unicode(textDocument$uri)
+    reference_request(self, id, params, "textDocument/references")
+}
+
+# Full-index requests can be served immediately or after a workspace scan.
+# The catalog dispatcher calls the same reply path once it has verified and
+# materialized all possible sources for the request.
+reference_request <- function(self, id, params, method) {
+    uri <- uri_escape_unicode(params$textDocument$uri)
     workspace <- self$get_workspace(uri)
     document <- workspace$documents$get(uri, NULL)
     if (is.null(document)) return(self$deliver(Response$new(id = id, result = NULL)))
     if (is.function(self$queue_index_request) &&
-            self$queue_index_request(id, "textDocument/references", params, list(workspace), uri)) return(invisible(NULL))
+            self$queue_index_request(id, method, params, list(workspace), uri)) return(invisible(NULL))
+    self$deliver(reference_request_reply(method, id, uri, workspace, document, params))
+}
+
+reference_request_reply <- function(method, id, uri, workspace, document, params, formal_uris = NULL) {
     point <- document$from_lsp_position(params$position)
-    self$deliver(references_reply(id, uri, workspace, document, point,
-            include_declaration = !isFALSE(params$context$includeDeclaration)))
+    if (identical(method, "textDocument/rename")) return(rename_reply(id, uri, workspace, document, point, params$newName))
+    references_reply(id, uri, workspace, document, point, include_declaration = !isFALSE(params$context$includeDeclaration),
+        formal_uris = formal_uris)
 }
 
 #' `textDocument/documentHighlight` request handler
@@ -732,16 +743,7 @@ text_document_on_type_formatting  <- function(self, id, params) {
 #' Handler to the `textDocument/rename` [Request].
 #' @noRd
 text_document_rename <- function(self, id, params) {
-    textDocument <- params$textDocument
-    uri <- uri_escape_unicode(textDocument$uri)
-    workspace <- self$get_workspace(uri)
-    document <- workspace$documents$get(uri, NULL)
-    if (is.null(document)) return(self$deliver(Response$new(id = id, result = NULL)))
-    if (is.function(self$queue_index_request) &&
-            self$queue_index_request(id, "textDocument/rename", params, list(workspace), uri)) return(invisible(NULL))
-    point <- document$from_lsp_position(params$position)
-    newName <- params$newName
-    self$deliver(rename_reply(id, uri, workspace, document, point, newName))
+    reference_request(self, id, params, "textDocument/rename")
 }
 
 #' `textDocument/prepareRename` request handler

@@ -78,10 +78,14 @@ class_matched_arguments <- function(call, formals) {
     as.list(matched)[-1L]
 }
 
-class_literal_row <- function(syntax, row, kinds) {
+# Scalar literals have a single terminal child. Reject larger expressions
+# from the child bounds without walking the RHS on a foreground request.
+class_literal_row <- function(syntax, row, kinds = c("NUM_CONST", "STR_CONST", "NULL_CONST")) {
     if (!length(row) || !row) return(0L)
-    children <- syntax_children(syntax, row)
-    if (length(children) == 1L && syntax$token[children] %in% kinds) children else 0L
+    first <- syntax$child_start[[row]]
+    if (first != syntax$child_end[[row]]) return(0L)
+    child <- syntax$children[[first]]
+    if (syntax$token[[child]] %in% kinds) child else 0L
 }
 
 class_s7_property_formals <- list(new_property = c("class", "getter", "setter", "validator", "default", "name"),
