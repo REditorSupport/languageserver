@@ -371,7 +371,8 @@ TaskManager <- R6::R6Class("TaskManager",
         initialize = function(name, use_session = FALSE,
             process_recent_first = FALSE, cpu_load = 0.5,
             max_running_tasks = 8, session_idle_timeout = 300,
-            min_idle_sessions = 1, cancellation_grace = 0, session_init = NULL) {
+            min_idle_sessions = 1, cancellation_grace = 0, session_init = NULL,
+            worker_cores = suppressWarnings(parallel::detectCores())) {
             private$pending_tasks <- collections::ordered_dict()
             private$running_tasks <- collections::ordered_dict()
             private$name <- name
@@ -391,7 +392,7 @@ TaskManager <- R6::R6Class("TaskManager",
             private$stopping <- FALSE
             
             private$session_idle_timeout <- session_idle_timeout
-            cpus <- suppressWarnings(parallel::detectCores())
+            cpus <- worker_cores
             if (length(cpus) != 1L || is.na(cpus) || cpus < 1L) {
                 cpus <- 1L
             }
@@ -630,6 +631,7 @@ TaskManager <- R6::R6Class("TaskManager",
             private$pending_tasks$size() > 0L ||
                 private$running_tasks$size() > 0L
         },
+        running_count = function() private$running_tasks$size(),
         work_counts = function() {
             # A superseded task can still occupy a worker during its cancellation grace.
             c(queued = private$pending_tasks$size(),

@@ -45,6 +45,8 @@ def server_env(args, state):
         "LANGSVR_BENCH_OBSERVER": str(Path(__file__).with_name("workspace-resources.R").resolve()),
         "LANGSVR_BENCH_STATE": str(state), "LANGSVR_BENCH_FILES": str(args.files),
         "LANGSVR_BENCH_CORES": str(args.cores), "R_MAX_VSIZE": f"{args.heap_mib}M",
+        "LANGSVR_BENCH_INDEX_MODE": args.index_mode,
+        "LANGSVR_BENCH_AVAILABLE_MIB": "" if args.available_mib is None else str(args.available_mib),
         "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "VECLIB_MAXIMUM_THREADS": "1",
     }
 
