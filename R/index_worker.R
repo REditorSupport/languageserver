@@ -61,7 +61,7 @@ index_worker_lanes <- local({
     count <- NULL
     function() {
         if (is.null(count)) {
-            cores <- suppressWarnings(parallel::detectCores())
+            cores <- worker_resources(available = NULL)$cores
             count <<- if (length(cores) == 1L && !is.na(cores) && cores >= 4L) 2L else 1L
         }
         count
