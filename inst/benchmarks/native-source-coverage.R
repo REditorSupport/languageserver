@@ -5,6 +5,15 @@ stopifnot(length(arg) >= 2L)
 trials <- as.integer(arg[[1L]])
 stopifnot(trials >= 1L)
 ns <- asNamespace("languageserver")
+prior_worker <- NULL
+prior_source <- Sys.getenv("LS_INDEX_BENCH_PRIOR_WORKER")
+if (nzchar(prior_source)) {
+    prior_worker <- new.env(parent = ns)
+    sys.source(prior_source, envir = prior_worker)
+    for (key in ls(prior_worker)) {
+        if (is.function(prior_worker[[key]])) prior_worker[[key]] <- compiler::cmpfun(prior_worker[[key]])
+    }
+}
 
 measure_package <- function(root) {
     paths <- sort(list.files(file.path(root, "R"), pattern = "\\.[rR]$", full.names = TRUE), method = "radix")
@@ -13,6 +22,7 @@ measure_package <- function(root) {
     requests <- lapply(paths, function(path) list(path = path))
     pairs <- split(seq_along(paths), (seq_along(paths) - 1L) %/% 2L)
     modes <- c("R-only", "R-verified/1", "native/1", "native/2", "worker")
+    if (!is.null(prior_worker)) modes <- c(modes, "prior-worker")
     if ("ls_source_index_items" %in% names(getDLLRegisteredRoutines("languageserver")$.Call)) {
         modes <- c(modes, "native/2-rebuild-history")
     }
@@ -45,10 +55,11 @@ measure_package <- function(root) {
     environment(coverage_scan) <- probe
     body(coverage_scan) <- body(ns$index_worker_records)
     run <- function(mode, check = FALSE) {
-        if (mode == "worker") {
-            answer <- ns$index_worker_batch("native-coverage", root, list(), requests,
+        if (mode %in% c("worker", "prior-worker")) {
+            worker <- if (mode == "prior-worker") prior_worker else ns
+            answer <- worker$index_worker_batch("native-coverage", root, list(), requests,
                 bootstrap = TRUE, time_budget_ms = Inf)
-            ns$index_worker_release("native-coverage")
+            worker$index_worker_release("native-coverage")
             stopifnot(answer$processed == length(paths), !any(answer$retry))
             return(answer$summaries)
         }
