@@ -753,6 +753,12 @@ Background R analysis can still use a full syntax tree.
 
 ### UTF-16 and Tree-sitter byte positions
 
+`position-differential.R` compares the installed converters across revisions.
+Run it with `record /tmp/positions.rds` against the preceding library and
+`compare /tmp/positions.rds` against the candidate, using the same R and locale.
+Its seeded inputs include positions between the two UTF-16 units of astral characters,
+combining marks, malformed byte sequences, and cache replacement by a new line.
+
 `Rscript --vanilla inst/benchmarks/position-lookups.R` times complete embedded
 Selection Range replies for distinct cursors on one physical line. It checks
 the selected text boundaries, an enclosing range, and stable reply bytes.
