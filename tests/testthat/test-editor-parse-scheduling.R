@@ -90,3 +90,104 @@ test_that("a completed, cancelled, or superseded disk parse is never requeued by
         manager$stop()
     }
 })
+
+test_that("a requested source displaces speculative disk work and keeps the editor slot", {
+    for (workers in c(1L, 3L)) {
+        manager <- TaskManager$new("parse", max_running_tasks = workers, cancellation_grace = 60, reserve_editor = TRUE)
+        private <- manager$.__enclos_env__$private
+        private$max_running_tasks <- workers
+        disk_slots <- max(1L, workers - 1L)
+        state <- new.env(parent = emptyenv())
+        state$started <- state$retried <- state$finished <- character()
+        job <- function(id, closed = TRUE) {
+            force(id)
+            task <- new.env(parent = emptyenv())
+            task$background_parse <- closed
+            task$started_at <- task$delay <- 0
+            task$start <- function(...) state$started <- c(state$started, id)
+            task$check <- function() id %in% state$finished
+            task$kill <- function() NULL
+            task$discard <- function() NULL
+            task$timings <- function() c(total = 0, queued = 0, running = 0)
+            task$retry_background_parse <- function() {
+                state$retried <- c(state$retried, id)
+                job(id)
+            }
+            task
+        }
+        for (i in seq_len(disk_slots)) {
+            id <- paste0("scan", i)
+            manager$add_task(id, job(id))
+        }
+        manager$run_tasks()
+        expect_equal(manager$running_count(), disk_slots)
+        manager$add_task("owner", job("owner"))
+        manager$demand_source("owner", "first waiter", function() FALSE)
+        manager$demand_source("owner", "live waiter", function() TRUE)
+        private$editor_deadline <- -Inf
+        manager$check_tasks(time_budget_ms = Inf)
+        expect_length(state$retried, 1L)
+        manager$add_task("edit", job("edit", FALSE))
+        manager$run_tasks()
+        expect_identical(state$started[[disk_slots + 1L]], "edit")
+        expect_lte(manager$running_count(), workers)
+        state$finished <- "edit"
+        manager$check_tasks(time_budget_ms = Inf)
+        manager$run_tasks()
+        expect_true(private$running_tasks$has("owner"))
+        expect_equal(manager$running_count(), disk_slots)
+
+        manager$add_task("next", job("next"))
+        manager$demand_source("next", "second owner", function() TRUE)
+        private$editor_deadline <- -Inf
+        manager$check_tasks(time_budget_ms = Inf)
+        manager$run_tasks()
+        expect_true(private$running_tasks$has("owner"))
+        expect_identical(private$running_tasks$has("next"), workers > 1L)
+        expect_false("owner" %in% state$retried)
+        expect_equal(manager$running_count(), disk_slots)
+
+        state$finished <- c("owner", "next", paste0("scan", seq_len(disk_slots)))
+        for (i in seq_len(10L)) {
+            if (!manager$has_work()) break
+            manager$check_tasks(time_budget_ms = Inf)
+            manager$run_tasks()
+        }
+        expect_false(manager$has_work())
+        expect_equal(private$source_waiters$size(), 0L)
+        manager$stop()
+    }
+})
+
+test_that("cancelled or superseded owner demand does not evict a disk parse", {
+    manager <- TaskManager$new("parse", max_running_tasks = 1L, cancellation_grace = 60, reserve_editor = TRUE)
+    withr::defer(manager$stop())
+    private <- manager$.__enclos_env__$private
+    task <- function() {
+        value <- new.env(parent = emptyenv())
+        value$background_parse <- TRUE
+        value$started_at <- value$delay <- 0
+        value$start <- function(...) NULL
+        value$check <- function() FALSE
+        value$kill <- function() NULL
+        value$retry_background_parse <- function() stop("No live client requires this slot")
+        value
+    }
+    manager$add_task("scan", task())
+    manager$run_tasks()
+    manager$add_task("owner", task())
+    state <- new.env(parent = emptyenv())
+    state$needed <- FALSE
+    manager$demand_source("owner", "cancelled", function() state$needed)
+    private$editor_deadline <- -Inf
+    manager$check_tasks()
+    expect_true(private$running_tasks$has("scan"))
+    expect_equal(private$source_waiters$size(), 0L)
+    state$needed <- TRUE
+    manager$demand_source("owner", "old source", function() state$needed)
+    manager$add_task("owner", task())
+    private$editor_deadline <- -Inf
+    manager$check_tasks()
+    expect_true(private$running_tasks$has("scan"))
+    expect_equal(private$source_waiters$size(), 0L)
+})
