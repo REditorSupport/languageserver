@@ -32,16 +32,18 @@ code_lens_context <- function(workspace, members) {
             s3, if (is.function(s3$revision)) s3$revision(), roxygen_hint_mode(), lsp_settings$get("s3_dispatch")))
 }
 
-# One edit can invalidate a scan twice: when received and when its new parse
-# is accepted. Allow both, but finish the request explicitly if the workspace
-# keeps changing. Never assemble Peek Locations across two different epochs.
-code_lens_snapshot_ready <- function(request) {
+# Opening and editing a peer can yield several incompatible snapshots as its
+# parse and package callbacks arrive. Discard stale work on every change, but
+# charge at most one restart per five seconds. Two such restart windows cover
+# a short edit burst and a later callback; a third cancels sustained churn.
+code_lens_snapshot_ready <- function(request, now = proc.time()[[3L]]) {
     scan <- request$lens_scan
     context <- code_lens_context(request$workspace, scan$members)
     if (identical(scan$context, context)) return(TRUE)
-    if (!is.null(scan$context)) {
+    if (!is.null(scan$context) && (is.null(scan$restart_window_end) || now >= scan$restart_window_end)) {
         if (scan$restarts >= 2L) return(FALSE)
         scan$restarts <- scan$restarts + 1L
+        scan$restart_window_end <- now + 5
     }
     scan$context <- context
     scan$result <- scan$lenses
