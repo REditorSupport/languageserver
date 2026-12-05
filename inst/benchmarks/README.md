@@ -852,6 +852,14 @@ The scheduler accounts for other active R workers and reserves a reported CPU
 for the request loop on multicore hosts. Explicit provider promotions can use
 available capacity in their normal pool.
 
+Pool sizes use the CPU affinity reported for the process when available.
+On Linux, the server also reads its effective cpuset and the tightest visible
+CPU quota in its cgroup hierarchy. Fractional quotas are rounded down, with
+at least one worker. Available memory is capped by the smallest remaining
+headroom at the process cgroup or a constrained ancestor, including usage by
+siblings. The server samples resources at startup; unavailable measurements
+fall back to the other process and host reports.
+
 Add `--index-mode full --available-mib 1536 --cores 4` to the 48-file
 `--metadata-resources` replay to exercise competing package queues under
 the low-memory policy. In two matched warm launches per build on macOS arm64,
