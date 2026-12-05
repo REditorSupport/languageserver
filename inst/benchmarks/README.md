@@ -874,6 +874,10 @@ can supply their R expressions directly. Ordinary functions retain R expression
 objects and source references for S3 lookup, with their declaration coordinates
 checked against Tree-sitter.
 
+Real-package coverage, separate lane and expression timings, S3 history
+comparisons and sanitizer reproduction are in the
+[native source-index validation](native-source-validation.md).
+
 ### Background package workers under memory pressure
 
 Ordinary namespace and member jobs share admission capacity. Below 2 GiB
@@ -882,6 +886,15 @@ to below 4 GiB, two can run. The existing per-pool limits continue to apply.
 The scheduler accounts for other active R workers and reserves a reported CPU
 for the request loop on multicore hosts. Explicit provider promotions can use
 available capacity in their normal pool.
+
+Pool sizes use the CPU affinity reported for the process when available.
+On Linux, the server also reads its effective cpuset and the tightest visible
+CPU quota in its cgroup hierarchy. Fractional quotas are rounded down, with
+at least one worker. Available memory is capped by the smallest remaining
+headroom at the process cgroup or a constrained ancestor, including usage by
+siblings. The server samples resources at startup; unavailable measurements
+fall back to the other process and host reports. The native index worker
+samples its own CPU allowance when choosing its lane count.
 
 Add `--index-mode full --available-mib 1536 --cores 4` to the 48-file
 `--metadata-resources` replay to exercise competing package queues under
