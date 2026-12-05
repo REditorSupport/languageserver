@@ -56,3 +56,44 @@ test_that("a current read in a large file needs only the edited statement", {
     expect_identical(actual$result$data, semantic_data_for_range(expected$semantic_data, area)$encoded)
     expect_null(doc$tree_cache)
 })
+
+test_that("viewport answers agree with settled tokens through scope and incomplete edits", {
+    uri <- "file:///viewport-scope.R"
+    initial <- c("f <- function(x) {", "    x + 1L", "}")
+    changes <- list(
+        c(1L, "    x * 2L"),
+        c(1L, "    x +"),
+        c(0L, "f <- function(y) {"),
+        c(1L, "    function(x) x + y"),
+        c(1L, "    y * 3L"),
+        c(1L, "    y <- 4L"),
+        c(1L, "    y + 5L"))
+    doc <- Document$new(uri, version = 1L, content = initial)
+    doc$did_open()
+    ws <- list(get_parse_data = function(uri) doc$parse_data)
+    install <- function() {
+        snapshot <- parse_document(uri, doc$content, include_xml = FALSE)
+        snapshot$version <- doc$version
+        doc$update_parse_data(snapshot)
+        snapshot
+    }
+    install()
+    area <- range(position(1L, 0L), position(2L, 0L))
+    answered <- logical(length(changes))
+    for (i in seq_along(changes)) {
+        line <- as.integer(changes[[i]][[1L]])
+        text <- changes[[i]][[2L]]
+        doc$apply_content_changes(doc$version + 1L, list(list(
+            range = range(position(line, 0L), position(line, nchar(doc$line0(line)))), text = text)))
+        early <- semantic_tokens_range_reply(i, uri, ws, doc, area)
+        settled <- install()
+        expected <- semantic_data_for_range(settled$semantic_data, area)$encoded
+        if (!is.null(early)) {
+            answered[[i]] <- TRUE
+            expect_identical(early$result$data, expected, info = text)
+        }
+        expect_identical(semantic_tokens_range_reply(i, uri, ws, doc, area)$result$data, expected, info = text)
+    }
+    expect_true(answered[[1L]])
+    expect_false(all(answered))
+})
