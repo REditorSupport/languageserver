@@ -1199,6 +1199,100 @@ semantic_pending_full <- function(parsed, document, workspace = NULL) {
     result
 }
 
+# An old statement is safe to replace in a larger viewport only if it was
+# itself an independent read. Checking the enclosing R expression protects
+# continuations and multiline strings whose physical line looks like code.
+semantic_read_scope <- function(parsed, text, row) {
+    if (nchar(text, type = "bytes") > 4096L ||
+            !grepl("^[[:alnum:]_.+*/^[:blank:]-]+$", text)) return(NULL)
+    first <- as.integer(regexpr("[^[:blank:]]", text))
+    if (first < 1L) return(NULL)
+    last <- nchar(sub("[[:blank:]]+$", "", text))
+    syntax <- parsed$syntax_data
+    node <- navigation_token(parsed, row + 1L, first, prefer_start = TRUE)
+    for (depth in seq_len(64L)) {
+        if (!length(node) || !node || syntax$line1[[node]] != row + 1L ||
+                syntax$line2[[node]] != row + 1L) return(NULL)
+        parent <- syntax$parent_row[[node]]
+        if (syntax$token[[node]] == "expr" && syntax$col1[[node]] == first && syntax$col2[[node]] == last) {
+            if (!parent) return(character())
+            child <- syntax$children[[syntax$child_start[[parent]]]]
+            if (syntax$token[[child]] == "'{'") break
+        }
+        node <- parent
+    }
+    if (depth == 64L) return(NULL)
+    # In a large file the changed line can be parsed independently once we
+    # know the original statement boundary and the formals in scope. Other
+    # ancestors can introduce a loop variable, a nested scope or a mask.
+    formals <- NULL
+    for (depth in seq_len(64L)) {
+        if (!parent) return(if (is.null(formals)) character() else formals)
+        start <- syntax$child_start[[parent]]
+        head <- syntax$token[[syntax$children[[start]]]]
+        if (head %in% c("FUNCTION", "'\\\\'")) {
+            if (!is.null(formals) || syntax$child_end[[parent]] - start > 256L) return(NULL)
+            children <- syntax_children(syntax, parent)
+            formals <- syntax$text[children[syntax$token[children] == "SYMBOL_FORMALS"]]
+            if (sum(nchar(formals, type = "bytes")) > 4096L) return(NULL)
+        } else if (head != "'{'") {
+            if (syntax$child_end[[parent]] - start != 2L) return(NULL)
+            children <- syntax_children(syntax, parent)
+            if (children[[3L]] != node || !syntax$text[[children[[2L]]]] %in% c("<-", "=") ||
+                    is.null(formals)) return(NULL)
+        }
+        node <- parent
+        parent <- syntax$parent_row[[node]]
+    }
+    NULL
+}
+
+# Serve a bounded row from the current tree. Only merge neighboring rows
+# from an accepted snapshot when the edit preserved their semantic context.
+semantic_tree_range <- function(document, parsed, range) {
+    if (!isTRUE(document$is_open) || document$is_rmarkdown || isTRUE(parsed$has_line_directive) ||
+            isTRUE(parsed$parse_error) || !is.null(document$superseded_parse_data)) return(NULL)
+    row <- document$single_edit_line
+    first <- range$start$line
+    last <- range$end$line - as.integer(range$end$character == 0L)
+    one_line <- identical(as.integer(first), as.integer(last))
+    if (is.null(row)) {
+        if (!one_line || !is.null(parsed)) return(NULL)
+        row <- as.integer(first)
+    }
+    if (row < 0L || row >= document$nline) return(NULL)
+    text <- document$line0(row)
+    if (nchar(text, type = "bytes") > 4096L) return(NULL)
+    scope <- if (!is.null(parsed$syntax_data) && identical(parsed, document$parse_data)) {
+        semantic_read_scope(parsed, document$parsed_content[[row + 1L]], row)
+    }
+    if (!is.null(scope)) {
+        fragment <- if (length(scope)) c(paste0("function(", paste(scope, collapse = ","), ") {"), text, "}") else text
+        tree <- tree_sitter_foreground(fragment)
+        if (is.null(tree)) return(NULL)
+        on.exit(tree_sitter_release(list(tree)), add = TRUE)
+        spans <- .Call("ls_tree_read_expression", tree, as.integer(length(scope) > 0L), PACKAGE = "languageserver")
+    } else {
+        if (!one_line || first != row) return(NULL)
+        session <- document_tree_session(document, row)
+        if (is.null(session)) return(NULL)
+        spans <- .Call("ls_tree_read_expression", session$tree, session$row, PACKAGE = "languageserver")
+    }
+    if (is.null(spans)) return(NULL)
+    legend <- unlist(SemanticTokenTypes[c("variable", "parameter", "number", "operator")], use.names = FALSE)
+    tokens <- list(lines = rep.int(row, ncol(spans)), cols = spans[1L, ], lengths = spans[2L, ],
+        types = legend[spans[3L, ] + 1L], modifiers = integer(ncol(spans)), encoded = NULL)
+    current <- semantic_data_for_range(tokens, range)
+    if (one_line && first == row) return(current$encoded)
+    if (is.null(scope) || length(parsed$class_data$declarations) || !is.null(parsed$semantic_result_id) ||
+            last - first > 256L) return(NULL)
+    bounds <- .Call("range_line_bounds_c", parsed$semantic_data$lines, as.integer(first), as.integer(last),
+        PACKAGE = "languageserver")
+    if (diff(bounds) > 4096L) return(NULL)
+    accepted <- semantic_data_for_range(parsed$semantic_data, range)
+    merge_partial_tokens(accepted, current, row)$encoded
+}
+
 #' The response to a textDocument/semanticTokens/range Request
 #'
 #' Returns semantic tokens for a specific range in the document
@@ -1208,12 +1302,19 @@ semantic_tokens_range_reply <- function(id, uri, workspace, document, range) {
     logger$info("semantic_tokens_range: ", uri)
 
     parse_data <- workspace$get_parse_data(uri)
-    if (is.null(parse_data)) return(NULL)
+    if (is.null(parse_data)) {
+        encoded <- semantic_tree_range(document, NULL, range)
+        if (is.null(encoded)) return(NULL)
+        return(Response$new(id, result = list(data = encoded)))
+    }
     if (!is.null(parse_data$version) && parse_data$version != document$version) {
         if (!class_s7_exports_current(parse_data$class_data$declarations)) return(NULL)
         config <- semantic_interpolation_config(parse_data)
         encoded <- if (is.null(config)) {
-            semantic_read_tokens(parse_data, document_read_edit(document, parse_data), range)
+            semantic_tree_range(document, parse_data, range)
+        }
+        if (is.null(encoded) && is.null(config)) {
+            encoded <- semantic_read_tokens(parse_data, document_read_edit(document, parse_data), range)
         }
         if (is.null(encoded)) encoded <- semantic_tokens_after_tail_edit(parse_data, document, range, workspace, config)
         if (is.null(encoded)) return(NULL)
