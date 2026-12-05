@@ -8,8 +8,10 @@ test_that("one highlight request waits for its own open or shifted document", {
     server <- PolicyServer$new(ws)
     server$register_handlers()
     doc <- policy_open(server, path)
-    query <- function(id, row, col) server$handle_request(Request$new(id, "textDocument/documentHighlight",
-        list(textDocument = list(uri = doc$uri), position = position(row, col))))
+    query <- function(id, row, col) {
+        params <- list(textDocument = list(uri = doc$uri), position = position(row, col))
+        server$handle_request(Request$new(id, "textDocument/documentHighlight", params))
+    }
     ids <- function() vapply(server$replies, `[[`, integer(1L), "id")
     ranges <- function(id) lapply(server$replies[[match(id, ids())]]$result, `[[`, "range")
     expected <- list(range(position(0L, 22L), position(0L, 29L)),
@@ -70,4 +72,23 @@ test_that("ordinary calls and formals highlight while package peers prepare", {
         expect_length(server$replies[[id]]$result, 2L)
         expect_true(ws$index$discovering)
     }
+})
+
+test_that("a stationary cursor receives current wire ranges without retrying", {
+    skip_on_cran()
+    client <- language_client()
+    source <- c("helper <- function() {", "    generation <- 1L", "    generation + generation", "}")
+    path <- withr::local_tempfile(fileext = ".R")
+    writeLines(source, path)
+    did_open(client, path)
+    read <- function(line) {
+        hits <- respond_document_highlight(client, path, c(line, 8L), retry = FALSE)
+        vapply(hits, function(hit) as.integer(hit$range$start$line), integer(1L))
+    }
+    expect_identical(read(2L), c(1L, 2L, 2L))
+    insertion <- list(range = range(position(0L, 0L), position(0L, 0L)), text = "# first\n# second\n")
+    notify(client, "textDocument/didChange", list(
+        textDocument = list(uri = path_to_uri(path), version = 2L), contentChanges = list(insertion)))
+    expect_identical(read(4L), c(3L, 4L, 4L))
+    expect_identical(read(4L), c(3L, 4L, 4L))
 })

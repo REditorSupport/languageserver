@@ -1,5 +1,9 @@
 # languageserver (development version)
 
+- Document highlights now wait for the current editor text after opening or
+  editing a file. Clicking a lexical name can highlight its occurrences while
+  package indexing continues.
+
 - CodeLens call counts yield to edits, hover, and other editor requests while
   searching a prepared workspace. Cancelling a lens drops its remaining work.
 
