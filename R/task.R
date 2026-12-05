@@ -457,7 +457,7 @@ TaskManager <- R6::R6Class("TaskManager",
             process_recent_first = FALSE, cpu_load = 0.5,
             max_running_tasks = 8, session_idle_timeout = 300,
             min_idle_sessions = 1, cancellation_grace = 0, session_init = NULL, reserve_editor = FALSE,
-            callback_budget_ms = Inf) {
+            callback_budget_ms = Inf, worker_cores = suppressWarnings(parallel::detectCores())) {
             private$pending_tasks <- collections::ordered_dict()
             private$running_tasks <- collections::ordered_dict()
             private$name <- name
@@ -481,7 +481,7 @@ TaskManager <- R6::R6Class("TaskManager",
             private$stopping <- FALSE
             
             private$session_idle_timeout <- session_idle_timeout
-            cpus <- suppressWarnings(parallel::detectCores())
+            cpus <- worker_cores
             if (length(cpus) != 1L || is.na(cpus) || cpus < 1L) {
                 cpus <- 1L
             }
