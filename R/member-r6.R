@@ -1026,7 +1026,7 @@ member_r6_construct <- function(callee, actuals, index, budget, depth, trail) {
     budget$r6_identity <- if (is.null(budget$r6_identity)) 1L else budget$r6_identity + 1L
     instance$r6_identity <- budget$r6_identity
     fn[[3L]] <- as.call(list(as.name("{"), fn[[3L]]))
-    env <- index$package_roots
+    env <- member_record_values(index$package_roots)
     for (name in names(initialize$closure)) env[name] <- initialize$closure[name]
     # The initializer does not pass through member_access(). It sees the
     # `super` of its declaring class and the instance's private table; neither

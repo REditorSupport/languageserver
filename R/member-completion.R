@@ -1021,7 +1021,7 @@ member_context_index <- function(workspace, uri, document, at, parsed = NULL,
             # exported name used as a member or argument (for example filter).
             # Cache order must not let those incidental names hide the root.
             if (length(intersect(referenced, names(candidate$roots))) || package %in% referenced) {
-                selected <- metadata$get(package)
+                selected <- member_metadata_view(metadata, package)
                 index <- list2env(as.list(selected), parent = emptyenv())
                 fallback <- NULL
                 break
@@ -1029,7 +1029,7 @@ member_context_index <- function(workspace, uri, document, at, parsed = NULL,
             if (is.null(fallback) && length(intersect(referenced, candidate$exports))) fallback <- package
         }
         if (!is.null(fallback)) {
-            selected <- metadata$get(fallback)
+            selected <- member_metadata_view(metadata, fallback)
             index <- list2env(as.list(selected), parent = emptyenv())
         }
     }
@@ -1131,7 +1131,10 @@ member_context_index <- function(workspace, uri, document, at, parsed = NULL,
                 if (!is.null(package_index$s4_classes)) {
                     index$attached_s4[names(package_index$s4_classes)] <- package_index$s4_classes
                 }
-                functions <- if (isTRUE(package_index$.metadata_lazy)) {
+                catalog_functions <- if (is.function(metadata$catalog)) package_catalogs[[package]]$functions
+                functions <- if (!is.null(catalog_functions)) {
+                    catalog_functions
+                } else if (isTRUE(package_index$.metadata_lazy)) {
                     package_index$functions
                 } else {
                     Filter(function(name) member_head(package_index$definitions[[name]], "function"),
