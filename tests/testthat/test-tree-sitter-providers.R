@@ -244,6 +244,8 @@ test_that("fresh tree structure agrees with R for Unicode, sections, comments an
 
 test_that("R-specific parse errors, class declarations and large structural replies defer safely", {
     for (code in list(c("f <- function(x, x) x", "value <- 1"), c("value <- 1", "stats::"),
+            "x <- 1 y <- 2", "f <- function() { x <- 1 y <- 2 }",
+            "x <- function(a) {a + a} y <- TRUE", "f <- function() { { a + 1 b } }",
             c("#line 35", "value <- 1"), rep("value <- 1", 520L))) {
         doc <- Document$new("file:///pending.R", version = 1L, content = code)
         doc$did_open()
@@ -292,4 +294,81 @@ test_that("canonical structural queries need no ordinary R parser", {
     early <- current_tree_structure(doc)
     expect_identical(names(early$definitions), c("a", "f"))
     expect_identical(early$outline_data$blocks, list(2L, 4L))
+})
+
+test_that("folding defers symbol projection and reuses only the current source version", {
+    uri <- "file:///lazy-outline.R"
+    lines <- c("f <- function(x) {", '  print("# literal") # real comment', "  # second", "  sum(x)", "}")
+    doc <- Document$new(uri, version = 1L, content = lines)
+    doc$did_open()
+    ws <- list(get_parse_data = function(...) doc$parse_data,
+        get_definitions_for_uri = function(...) doc$parse_data$definitions)
+    calls <- 0L
+    original <- tree_outline_bindings
+    testthat::local_mocked_bindings(tree_outline_bindings = function(...) {
+        calls <<- calls + 1L
+        original(...)
+    }, .package = "languageserver")
+
+    folded <- document_folding_range_reply(1L, uri, ws, doc)
+    first <- doc$structural_snapshot
+    expect_identical(calls, 0L)
+    expect_null(first$definitions)
+    expect_identical(first$outline_data$comments$text, c("# real comment", "# second"))
+    expect_identical(first$outline_data$comments$line, 2:3)
+    expect_length(folded$result, 1L)
+    expect_identical(document_symbol_reply(2L, uri, ws, doc, list())$result[[1L]]$name, "f")
+    expect_identical(document_symbol_reply(3L, uri, ws, doc, list())$result[[1L]]$name, "f")
+    expect_identical(calls, 1L)
+    expect_null(first$symbol_spans)
+    tree_provider_edit_line(doc, 2L, 0L, "g <- function(x) {")
+    expect_identical(document_folding_range_reply(4L, uri, ws, doc)$result, folded$result)
+    expect_false(identical(first, doc$structural_snapshot))
+    expect_identical(document_symbol_reply(5L, uri, ws, doc, list())$result[[1L]]$name, "g")
+    expect_identical(calls, 2L)
+    expected <- parse_document(uri, doc$content)
+    expected$version <- doc$version
+    doc$structural_snapshot <- NULL
+    doc$update_parse_data(expected)
+    expect_identical(document_folding_range_reply(6L, uri, ws, doc)$result, folded$result)
+})
+
+test_that("larger structural requests reuse a current CST and never force a dirty one", {
+    uri <- "file:///retained-outline.R"
+    lines <- c(rep("", 2300L), "old <- function(x) {", "    x + 1L", "}")
+    doc <- Document$new(uri, version = 1L, content = lines)
+    doc$did_open()
+    ws <- list(get_parse_data = function(...) doc$parse_data,
+        get_definitions_for_uri = function(...) doc$parse_data$definitions)
+    folds <- function() document_folding_range_reply(1L, uri, ws, doc)
+    symbols <- function() document_symbol_reply(2L, uri, ws, doc, list())
+    expect_null(folds())
+    expect_null(doc$tree_cache)
+    tree <- document_tree_session(doc, 2300L)$tree
+    expect_false(.Call("ls_tree_ready", tree, PACKAGE = "languageserver"))
+    expect_null(symbols())
+    make_current <- function() {
+        expect_true(is.matrix(.Call("ls_tree_selection", tree, c(2300L, 1L), PACKAGE = "languageserver")))
+    }
+    make_current()
+    expect_length(folds()$result, 1L)
+    expect_identical(symbols()$result[[1L]]$name, "old")
+    tree_provider_edit_line(doc, 2L, 2300L, "newer <- function(x) {")
+    expect_null(folds())
+    expect_false(.Call("ls_tree_ready", tree, PACKAGE = "languageserver"))
+    make_current()
+    early <- list(folds()$result, symbols()$result)
+    expect_identical(early[[2L]][[1L]]$name, "newer")
+    parsed <- parse_document(uri, doc$content, include_xml = FALSE)
+    parsed$version <- doc$version
+    doc$structural_snapshot <- NULL
+    doc$update_parse_data(parsed)
+    expect_identical(early, list(folds()$result, symbols()$result))
+
+    # A new call can require R grammar validation. Larger documents keep
+    # that work behind the normal semantic readiness boundary.
+    tree_provider_edit_line(doc, 3L, 2301L, "    sum(x, 1L)")
+    make_current()
+    expect_null(folds())
+    expect_null(symbols())
 })

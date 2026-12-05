@@ -15,6 +15,8 @@ parser.add_argument("library")
 parser.add_argument("--lines", type=int)
 parser.add_argument("--binding-edits", action="store_true",
     help="Time selection, folding, viewport tokens and Definition together while switching a local binding")
+parser.add_argument("--structure-edits", action="store_true",
+    help="Time Selection and Folding after changing a function declaration in a larger R document")
 parser.add_argument("--providers", action="store_true")
 parser.add_argument("--semantic-edits", action="store_true",
     help="Measure didChange to semantic tokens for the viewport containing an incomplete R edit")
@@ -44,6 +46,8 @@ parser.add_argument("--profile")
 args = parser.parse_args()
 if args.lines is None:
     args.lines = 1500 if args.binding_edits else 20000
+    if args.structure_edits:
+        args.lines = 3900
 if args.lines < 1 or args.rounds < 1 or min(args.pause, args.open_delay) < 0:
     parser.error("lines/rounds must be positive and delays nonnegative")
 if args.glue_every is None:
@@ -55,8 +59,9 @@ if args.semantic_edits and (args.glue or args.burst or args.warm_request or args
 if args.namespace_edits and (args.semantic_edits or args.glue or args.glue_every):
     parser.error("--namespace-edits requires ordinary R source")
 
-if args.selection_edits or args.member_read_edits or args.binding_edits:
-    if sum(map(bool, (args.selection_edits, args.member_read_edits, args.binding_edits))) > 1:
+edit_modes = (args.selection_edits, args.member_read_edits, args.binding_edits, args.structure_edits)
+if any(edit_modes):
+    if sum(map(bool, edit_modes)) > 1:
         parser.error("choose one edit replay")
     if any((args.semantic_edits, args.namespace_edits, args.glue, args.glue_every,
             args.fresh_rounds, args.burst, args.warm_request, args.providers)):
@@ -80,7 +85,11 @@ def binding_line(version):
 
 prefix = 'glue::glue("{' if args.glue else ""
 last_line = prefix + '}")' if args.glue else ""
-if args.binding_edits:
+if args.structure_edits:
+    lines = []
+    for i in range(max(1, args.lines // 15)):
+        lines.extend([f"fun{i:05d} <- function(x) {{", *(f"    x + {j}L" for j in range(13)), "}"])
+elif args.binding_edits:
     lines = ["probe_left <- 7L", "probe_right_binding <- 3L"]
     for i in range(max(1, args.lines // 4)):
         lines.extend([f"f_{i:05d} <- function(arg) {{", "    z <- arg + 1L", "    z * 2L", "}"])
@@ -294,6 +303,31 @@ def member_read_edit(version, previous):
     return token
 
 
+def structure_round(version):
+    row = (len(lines) // 30) * 15
+    old_name = lines[row].split()[0]
+    name = f"edit{version:04d}"
+    edit = {"range": {"start": {"line": row, "character": 0},
+        "end": {"line": row, "character": len(old_name)}}, "text": name}
+    lines[row] = name + lines[row][len(old_name):]
+    started = time.monotonic()
+    send("textDocument/didChange", {"textDocument": {"uri": uri, "version": version}, "contentChanges": [edit]}, False)
+    selection = send("textDocument/selectionRange", {**doc, "positions": [{"line": row, "character": 2}]})
+    folds = send("textDocument/foldingRange", doc)
+    selected, selected_at = receive_timed(selection)
+    early, folded_at = receive_timed(folds)
+    target = {"start": {"line": row, "character": 0}, "end": {"line": row, "character": len(name)}}
+    if selected[0]["range"] != target or len(early) != len(lines) // 15:
+        raise RuntimeError("Unexpected current selection or fold count")
+    # The changed declaration needs a current full semantic snapshot.
+    receive(send("textDocument/semanticTokens/full", doc))
+    if early != receive(send("textDocument/foldingRange", doc)):
+        raise RuntimeError("Early folds differ from their accepted ranges")
+    print(json.dumps({"round": version - 1, "folds": len(early),
+        "selection_ms": round(1000 * (selected_at - started), 3),
+        "folding_ms": round(1000 * (folded_at - started), 3)}), flush=True)
+
+
 def binding_round(version, started, phase, token_types):
     row = len(lines) - 2
     line = lines[row]
@@ -405,7 +439,13 @@ try:
     if args.binding_edits:
         token_types = initialized["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"]
         binding_round(version, opened, "open", token_types)
+    if args.structure_edits:
+        receive(send("textDocument/semanticTokens/full", doc))
     for round_number in range(1, args.rounds + 1):
+        if args.structure_edits:
+            version += 1
+            structure_round(version)
+            continue
         if args.binding_edits:
             version += 1
             row = len(lines) - 2

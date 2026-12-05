@@ -11,6 +11,14 @@
 
 const TSLanguage *tree_sitter_r(void);
 
+/* Tree-sitter exposes numeric symbols and field IDs for each language. The
+ * foreground document owns this small dispatch table for structural queries. */
+typedef struct {
+    uint32_t count;
+    TSFieldId parameters, arguments, open, close, lhs, rhs, op;
+    unsigned char kind[];
+} OutlineGrammar;
+
 typedef struct {
     TSParser *parser;
     TSTree *tree;
@@ -23,6 +31,7 @@ typedef struct {
     uint32_t *line_starts;
     uint32_t line_count;
     size_t line_capacity;
+    OutlineGrammar *outline_grammar;
 } DocumentTree;
 
 static SEXP document_tag(void) {
@@ -42,6 +51,7 @@ static void destroy_document(SEXP ptr) {
     ts_parser_delete(doc->parser);
     free(doc->text);
     free(doc->line_starts);
+    free(doc->outline_grammar);
     free(doc);
     R_ClearExternalPtr(ptr);
 }
@@ -54,6 +64,11 @@ SEXP ls_tree_release(SEXP ptr) {
 SEXP ls_tree_declined(SEXP ptr) {
     DocumentTree *doc = get_document(ptr);
     return Rf_ScalarLogical(doc && !doc->dirty && !doc->tree);
+}
+
+SEXP ls_tree_ready(SEXP ptr) {
+    DocumentTree *doc = get_document(ptr);
+    return Rf_ScalarLogical(doc && !doc->dirty && doc->tree);
 }
 
 static const char *utf8_text(SEXP value) {
@@ -258,7 +273,9 @@ static TSTree *current_tree(DocumentTree *doc) {
 }
 
 typedef struct {
+    TSNode statement;
     TSNode parent;
+    TSNode grandparent;
     TSNode lhs;
     TSNode op;
     TSNode rhs;
@@ -268,7 +285,7 @@ typedef struct {
  * have a complex receiver, while the cursor is still inside a simple inner one. */
 static bool accessor_at(const DocumentTree *doc, TSTree *tree, uint32_t byte, Accessor *access) {
     TSTreeCursor cursor = ts_tree_cursor_new(ts_tree_root_node(tree));
-    TSNode parent = {0};
+    TSNode parent = {0}, grandparent = {0};
     bool found = false;
     do {
         TSNode node = ts_tree_cursor_current_node(&cursor);
@@ -288,8 +305,9 @@ static bool accessor_at(const DocumentTree *doc, TSTree *tree, uint32_t byte, Ac
                 (ts_node_is_null(rhs) || (strcmp(ts_node_type(rhs), "identifier") == 0 &&
                         doc->text[ts_node_start_byte(rhs)] != '`')) &&
                 ts_node_start_point(lhs).row == ts_node_end_point(ts_node_is_null(rhs) ? op : rhs).row;
-            if (found) *access = (Accessor){parent, lhs, op, rhs};
+            if (found) *access = (Accessor){node, parent, grandparent, lhs, op, rhs};
         }
+        grandparent = parent;
         parent = node;
     } while (ts_tree_cursor_goto_first_child_for_byte(&cursor, byte) >= 0);
     ts_tree_cursor_delete(&cursor);
@@ -383,7 +401,7 @@ SEXP ls_tree_read_name(SEXP ptr, SEXP row) {
             !accessor_at(doc, tree, end - 1, &access) || ts_node_is_null(access.rhs) ||
             ts_node_end_byte(access.rhs) != end ||
             ts_node_is_null(access.parent)) return R_NilValue;
-    TSNode statement = ts_node_parent(access.rhs), parent = access.parent;
+    TSNode statement = access.statement, parent = access.parent;
     bool assigned = strcmp(ts_node_type(parent), "binary_operator") == 0;
     if (assigned) {
         TSNode lhs = ts_node_child_by_field_name(parent, "lhs", 3);
@@ -393,7 +411,7 @@ SEXP ls_tree_read_name(SEXP ptr, SEXP row) {
                 ts_node_is_null(op) || (strcmp(ts_node_type(op), "<-") && strcmp(ts_node_type(op), "=")) ||
                 !ts_node_eq(rhs, statement)) return R_NilValue;
         statement = parent;
-        parent = ts_node_parent(statement);
+        parent = access.grandparent;
         if (ts_node_is_null(parent)) return R_NilValue;
     }
     const char *owner = ts_node_type(parent);
@@ -568,45 +586,93 @@ SEXP ls_tree_body_statement(SEXP ptr, SEXP row) {
     return Rf_ScalarLogical(!ts_node_is_null(parent) && !strcmp(ts_node_type(parent), "braced_expression"));
 }
 
-/* The background R parser indexes a block by the first and last delimiter
- * directly owned by an expr. In the R grammar a for header belongs to a
- * forcond, while call arguments and function formals belong to the expr. */
-static bool outline_delimiters(TSNode node, TSNode *open, TSNode *close) {
-    const char *type = ts_node_type(node);
-    if (!strcmp(type, "function_definition")) {
-        node = ts_node_child_by_field_name(node, "parameters", 10);
-    } else if (!strcmp(type, "call") || !strcmp(type, "subset") || !strcmp(type, "subset2")) {
-        node = ts_node_child_by_field_name(node, "arguments", 9);
-    } else if (strcmp(type, "braced_expression") && strcmp(type, "parenthesized_expression") &&
-            strcmp(type, "if_statement") && strcmp(type, "while_statement")) {
-        return false;
+typedef enum {
+    OUT_OTHER, OUT_PLAIN, OUT_PROGRAM, OUT_COMMENT, OUT_BRACES, OUT_GROUP, OUT_CONTROL, OUT_CALL,
+    OUT_BINARY, OUT_ASSIGN, OUT_PARAMETERS, OUT_FUNCTION, OUT_IDENTIFIER,
+    OUT_INTEGER, OUT_FLOAT, OUT_LOGICAL
+} OutlineKind;
+
+static OutlineKind classify_outline_symbol(const char *type) {
+    if (!strcmp(type, "comment")) return OUT_COMMENT;
+    if (!strcmp(type, "function_definition")) return OUT_FUNCTION;
+    if (!strcmp(type, "parameters")) return OUT_PARAMETERS;
+    if (!strcmp(type, "program")) return OUT_PROGRAM;
+    if (!strcmp(type, "braced_expression")) return OUT_BRACES;
+    if (!strcmp(type, "parenthesized_expression")) return OUT_GROUP;
+    if (!strcmp(type, "call") || !strcmp(type, "subset") || !strcmp(type, "subset2")) return OUT_CALL;
+    if (!strcmp(type, "if_statement") || !strcmp(type, "while_statement")) return OUT_CONTROL;
+    if (!strcmp(type, "binary_operator")) return OUT_BINARY;
+    if (!strcmp(type, "identifier")) return OUT_IDENTIFIER;
+    if (!strcmp(type, "integer")) return OUT_INTEGER;
+    if (!strcmp(type, "float")) return OUT_FLOAT;
+    if (!strcmp(type, "true") || !strcmp(type, "false")) return OUT_LOGICAL;
+    if (!strcmp(type, "<-")) return OUT_ASSIGN;
+    if (!strcmp(type, "unary_operator") || !strcmp(type, "parameter") ||
+            !strcmp(type, "function") || !strcmp(type, "L") ||
+            (type[0] && !type[1] && strchr("(){}+-*/^", type[0]))) return OUT_PLAIN;
+    return OUT_OTHER;
+}
+
+static const OutlineGrammar *outline_grammar(DocumentTree *doc, const TSLanguage *language) {
+    if (doc->outline_grammar) return doc->outline_grammar;
+    uint32_t count = ts_language_symbol_count(language);
+    OutlineGrammar *grammar = malloc(sizeof(*grammar) + count);
+    if (!grammar) return NULL;
+    grammar->count = count;
+    for (uint32_t i = 0; i < count; i++) {
+        const char *type = ts_language_symbol_name(language, (TSSymbol)i);
+        grammar->kind[i] = type ? classify_outline_symbol(type) : OUT_OTHER;
+    }
+    grammar->parameters = ts_language_field_id_for_name(language, "parameters", 10);
+    grammar->arguments = ts_language_field_id_for_name(language, "arguments", 9);
+    grammar->open = ts_language_field_id_for_name(language, "open", 4);
+    grammar->close = ts_language_field_id_for_name(language, "close", 5);
+    grammar->lhs = ts_language_field_id_for_name(language, "lhs", 3);
+    grammar->rhs = ts_language_field_id_for_name(language, "rhs", 3);
+    grammar->op = ts_language_field_id_for_name(language, "operator", 8);
+    doc->outline_grammar = grammar;
+    return grammar;
+}
+
+static inline OutlineKind outline_kind(const OutlineGrammar *grammar, TSNode node) {
+    TSSymbol id = ts_node_symbol(node);
+    return id < grammar->count ? (OutlineKind)grammar->kind[id] : OUT_OTHER;
+}
+
+/* R indexes a block by the first and last delimiter directly owned by an
+ * expression. For headers belong to a separate forcond. */
+static bool outline_delimiters(const OutlineGrammar *g, TSNode node, OutlineKind kind, TSNode *open, TSNode *close) {
+    switch (kind) {
+    case OUT_FUNCTION: node = ts_node_child_by_field_id(node, g->parameters); break;
+    case OUT_CALL: node = ts_node_child_by_field_id(node, g->arguments); break;
+    case OUT_BRACES: case OUT_GROUP: case OUT_CONTROL: break;
+    default: return false;
     }
     if (ts_node_is_null(node)) return false;
-    *open = ts_node_child_by_field_name(node, "open", 4);
-    *close = ts_node_child_by_field_name(node, "close", 5);
+    *open = ts_node_child_by_field_id(node, g->open);
+    *close = ts_node_child_by_field_id(node, g->close);
     return !ts_node_is_null(*open) && !ts_node_is_null(*close) &&
         ts_node_start_point(*open).row < ts_node_start_point(*close).row;
 }
 
-/* Recognize the common intersection of the editor and R grammars. A file of
- * simple assignments and functions with arithmetic bodies needs no second
- * syntax check. Richer constructs still get the ordinary compatibility path. */
-static bool outline_simple_node(const DocumentTree *doc, TSNode node, unsigned depth) {
-    const char *type = ts_node_type(node);
-    if (!strcmp(type, "program") || !strcmp(type, "braced_expression") ||
-        !strcmp(type, "parenthesized_expression") || !strcmp(type, "binary_operator") ||
-        !strcmp(type, "unary_operator") || !strcmp(type, "comment") ||
-        !strcmp(type, "parameter") || !strcmp(type, "true") || !strcmp(type, "false")) return true;
-    if (!strcmp(type, "parameters")) {
-        /* Empty formals, or exactly one plain name with no default. */
+/* Recognize the common intersection of the editor and R grammars. */
+static bool outline_simple_node(const DocumentTree *doc, TSNode node, OutlineKind kind, unsigned depth) {
+    switch (kind) {
+    case OUT_PLAIN: case OUT_PROGRAM: case OUT_BRACES: case OUT_GROUP: case OUT_BINARY:
+    case OUT_ASSIGN: case OUT_COMMENT: case OUT_LOGICAL:
+        return true;
+    case OUT_PARAMETERS: {
         uint32_t n = ts_node_named_child_count(node);
         return ts_node_child_count(node) == 2 + n && (n == 0 || (n == 1 &&
             ts_node_child_count(ts_node_named_child(node, 0)) == 1));
     }
-    if (!strcmp(type, "function_definition")) return depth == 2;
+    case OUT_FUNCTION: return depth == 2;
+    case OUT_IDENTIFIER: case OUT_INTEGER: case OUT_FLOAT: break;
+    default: return false;
+    }
     uint32_t start = ts_node_start_byte(node), end = ts_node_end_byte(node);
     const char *text = doc->text + start;
-    if (!strcmp(type, "identifier")) {
+    if (kind == OUT_IDENTIFIER) {
         if (start == end || !(text[0] == '.' || (text[0] >= 'A' && text[0] <= 'Z') ||
                 (text[0] >= 'a' && text[0] <= 'z'))) return false;
         for (uint32_t j = 1; j < end - start; j++) {
@@ -616,32 +682,29 @@ static bool outline_simple_node(const DocumentTree *doc, TSNode node, unsigned d
         }
         return true;
     }
-    if (!strcmp(type, "integer") || !strcmp(type, "float")) {
-        if (!strcmp(type, "integer")) end--; /* L suffix */
-        if (start == end || end - start > 9) return false;
-        for (uint32_t j = start; j < end; j++)
-            if (doc->text[j] < '0' || doc->text[j] > '9') return false;
-        return true;
-    }
-    return !strcmp(type, "function") || !strcmp(type, "<-") || !strcmp(type, "L") ||
-        (type[0] && !type[1] && strchr("(){}+-*/^", type[0]));
+    if (kind == OUT_INTEGER) end--; /* L suffix */
+    if (start == end || end - start > 9) return false;
+    for (uint32_t j = start; j < end; j++)
+        if (doc->text[j] < '0' || doc->text[j] > '9') return false;
+    return true;
 }
 
-static const char *outline_simple_binding(TSNode expr, TSRange *name) {
-    if (strcmp(ts_node_type(expr), "binary_operator")) return NULL;
-    TSNode lhs = ts_node_child_by_field_name(expr, "lhs", 3);
-    TSNode rhs = ts_node_child_by_field_name(expr, "rhs", 3);
-    TSNode op = ts_node_child_by_field_name(expr, "operator", 8);
+static const char *outline_simple_binding(const OutlineGrammar *g, TSNode expr, OutlineKind kind, TSRange *name) {
+    if (kind != OUT_BINARY) return NULL;
+    TSNode lhs = ts_node_child_by_field_id(expr, g->lhs);
+    TSNode rhs = ts_node_child_by_field_id(expr, g->rhs);
+    TSNode op = ts_node_child_by_field_id(expr, g->op);
     if (ts_node_is_null(lhs) || ts_node_is_null(rhs) || ts_node_is_null(op) ||
-            strcmp(ts_node_type(op), "<-") || strcmp(ts_node_type(lhs), "identifier")) return NULL;
+            outline_kind(g, op) != OUT_ASSIGN || outline_kind(g, lhs) != OUT_IDENTIFIER) return NULL;
     *name = node_span(lhs);
-    const char *type = ts_node_type(rhs);
-    if (!strcmp(type, "function_definition")) return "function";
-    if (!strcmp(type, "float")) return "double";
-    if (!strcmp(type, "integer")) return "integer";
-    if (!strcmp(type, "identifier")) return "symbol";
-    if (!strcmp(type, "true") || !strcmp(type, "false")) return "logical";
-    return NULL;
+    switch (outline_kind(g, rhs)) {
+    case OUT_FUNCTION: return "function";
+    case OUT_FLOAT: return "double";
+    case OUT_INTEGER: return "integer";
+    case OUT_IDENTIFIER: return "symbol";
+    case OUT_LOGICAL: return "logical";
+    default: return NULL;
+    }
 }
 
 /* Walk only small current trees. Caps also bound the R objects the main loop
@@ -649,7 +712,9 @@ static const char *outline_simple_binding(TSNode expr, TSRange *name) {
  * physical source positions; keep comment columns in R code points. */
 SEXP ls_tree_structure(SEXP ptr) {
     DocumentTree *doc = get_document(ptr);
-    if (!doc || doc->length > 32768 || doc->line_count > 2048) return R_NilValue;
+    if (!doc || doc->length > 1048576 || doc->line_count > 65536) return R_NilValue;
+    bool native_only = doc->length > 32768 || doc->line_count > 2048;
+    if (native_only && (doc->dirty || !doc->tree)) return R_NilValue;
     double deadline = monotonic_ms() + 25;
     TSTree *tree = current_tree(doc);
     if (!tree) return R_NilValue;
@@ -672,38 +737,70 @@ SEXP ls_tree_structure(SEXP ptr) {
             break;
         }
     }
-    unsigned visited = 0;
+    const OutlineGrammar *grammar = outline_grammar(doc, ts_tree_language(tree));
+    if (!grammar) {
+        ts_tree_cursor_delete(&cursor);
+        return R_NilValue;
+    }
+    enum { max_depth = 48 };
+    bool statement_list[max_depth + 1];
+    uint32_t previous_end[max_depth + 1];
+    unsigned visited = 0, depth = 0;
     for (;;) {
         TSNode node = ts_tree_cursor_current_node(&cursor);
-        unsigned depth = ts_tree_cursor_current_depth(&cursor);
-        if (depth > 48 || (!(visited++ % 128) && monotonic_ms() >= deadline)) {
+        if (depth > max_depth || (!(visited++ % 128) && monotonic_ms() >= deadline)) {
             ok = false;
             break;
         }
-        const char *type = ts_node_type(node);
-        if (simple && !outline_simple_node(doc, node, depth)) simple = false;
+        OutlineKind kind = outline_kind(grammar, node);
+        if (simple) {
+            /* The editor grammar accepts "x <- 1 y <- 2" as two siblings.
+             * R requires a real separator. Semicolons use the ordinary
+             * compatibility check above, leaving physical newlines here. */
+            if (depth && statement_list[depth - 1] && kind != OUT_COMMENT && ts_node_is_named(node)) {
+                if (previous_end[depth - 1] == ts_node_start_point(node).row) simple = false;
+                previous_end[depth - 1] = ts_node_end_point(node).row;
+            }
+            statement_list[depth] = kind == OUT_PROGRAM || kind == OUT_BRACES;
+            if (statement_list[depth]) previous_end[depth] = UINT32_MAX;
+            if (!outline_simple_node(doc, node, kind, depth)) simple = false;
+        }
+        bool multiline = ts_node_start_point(node).row != ts_node_end_point(node).row;
         TSNode open, close;
-        if (!strcmp(type, "comment")) {
+        if (kind == OUT_COMMENT) {
             if (nc >= limit) { ok = false; break; }
             comments[nc++] = node_span(node);
         } else {
             if (depth == 1 && ts_node_is_named(node)) {
                 if (nr >= limit) { ok = false; break; }
                 if (simple) {
-                    types[nr] = outline_simple_binding(node, &names[nr]);
+                    types[nr] = outline_simple_binding(grammar, node, kind, &names[nr]);
                     if (!types[nr]) simple = false;
                 }
                 roots[nr++] = node_span(node);
             }
-            if (outline_delimiters(node, &open, &close)) {
+            if (multiline && outline_delimiters(grammar, node, kind, &open, &close)) {
                 if (nb >= limit) { ok = false; break; }
                 first[nb] = ts_node_start_point(open).row + 1;
                 last[nb++] = ts_node_start_point(close).row;
             }
         }
-        if (ts_tree_cursor_goto_first_child(&cursor)) continue;
+        if (native_only && !simple) { ok = false; break; }
+        /* A single-line subtree can contain neither a multiline delimiter
+         * pair nor a comment unless its source contains '#'. Its internals
+         * matter only while checking the simple-binding grammar. */
+        bool descend = simple || multiline;
+        if (!descend && ts_node_child_count(node)) {
+            uint32_t start = ts_node_start_byte(node);
+            descend = memchr(doc->text + start, '#', ts_node_end_byte(node) - start) != NULL;
+        }
+        if (descend && ts_tree_cursor_goto_first_child(&cursor)) {
+            depth++;
+            continue;
+        }
         while (!ts_tree_cursor_goto_next_sibling(&cursor)) {
             if (!ts_tree_cursor_goto_parent(&cursor)) goto done;
+            depth--;
         }
     }
 done:
