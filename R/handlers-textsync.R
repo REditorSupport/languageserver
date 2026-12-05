@@ -33,6 +33,7 @@ text_document_did_open <- function(self, params) {
     uri <- uri_escape_unicode(textDocument$uri)
     cancel_formatting_requests(self, uri = uri,
         message = "Request superseded by a reopened document")
+    cancel_pending_selection(self, uri, "Selection superseded by a reopened document")
     language <- textDocument$languageId
     version <- textDocument$version
     text <- textDocument$text
@@ -91,6 +92,7 @@ text_document_did_change <- function(self, params) {
     logger$info("did change:", list(uri = uri, version = version))
     cancel_formatting_requests(self, uri = uri,
         message = "Request superseded by a newer document version")
+    cancel_pending_selection(self, uri, "Selection superseded by a newer document version")
 
     workspace <- self$get_workspace(uri)
     pending <- self$pending_replies$get(uri, NULL)
@@ -177,6 +179,7 @@ text_document_did_save <- function(self, params) {
     }
     doc <- workspace$documents$get(uri)
     if (!identical(doc$content, content)) {
+        cancel_pending_selection(self, uri, "Selection superseded by updated document content")
         cancel_formatting_requests(self, uri = uri,
             message = "Request superseded by updated document content")
     }
@@ -195,6 +198,7 @@ text_document_did_save <- function(self, params) {
 text_document_did_close <- function(self, params) {
     textDocument <- params$textDocument
     uri <- uri_escape_unicode(textDocument$uri)
+    cancel_pending_selection(self, uri, "Selection cancelled because the document was closed")
     cancel_formatting_requests(self, uri = uri,
         message = "Request cancelled because the document was closed")
     # Retained package documents keep their version and content after close.
