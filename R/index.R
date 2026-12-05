@@ -1,5 +1,5 @@
 # Rebuild the index with compact S3 summaries and roxygen inheritance references.
-index_cache_version <- 27L
+index_cache_version <- 28L
 
 #' Recognize a package without recursively searching a workspace
 #' @noRd
@@ -285,6 +285,17 @@ index_physical_columns <- function(columns, lines, text, tabbed) {
     columns
 }
 
+# A simple function declaration has the same name, kind and range in the
+# shallow and full indexes. Other top-level expressions can introduce bindings
+# through parser hooks (for example if, assign or makeActiveBinding).
+catalog_declaration_file <- function(exprs) {
+    all(vapply(exprs, function(expr) {
+        if (member_head(expr, "library") || member_head(expr, "require")) return(TRUE)
+        (member_head(expr, "<-") || member_head(expr, "=")) && length(expr) == 3L &&
+            is.symbol(expr[[2L]]) && (is.atomic(expr[[3L]]) || member_head(expr[[3L]], "function"))
+    }, logical(1L)))
+}
+
 #' Extract top-level definitions and source edges without building semantic XML
 #' @noRd
 index_shallow_summary <- function(path, content, workspace_root, metadata = NULL,
@@ -433,6 +444,8 @@ index_shallow_summary <- function(path, content, workspace_root, metadata = NULL
     summary <- list(
         uri = uri,
         path = path,
+        catalog_declarations = if (is.null(parse_data)) !parse_error && !length(classes) &&
+            catalog_declaration_file(expressions) else parse_data$catalog_declarations,
         size = as.numeric(size),
         mtime = as.numeric(mtime),
         content_hash = get_content_hash(content),
@@ -786,6 +799,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
         full_requested = FALSE,
         full_started = FALSE,
         prune_pending = FALSE,
+        package_documents = "full",
 
         initialize = function(root, cache_path = NULL) {
             private$cache_path <- cache_path
@@ -947,6 +961,23 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             invisible(NULL)
         },
 
+        # Full semantic promotion of an unchanged declaration-only file can
+        # proceed independently of Workspace Symbols. Closed reads verify the
+        # content hash before marking their existing summary authoritative.
+        catalog_complete = function() {
+            if (self$complete()) return(TRUE)
+            if (self$discovering || length(private$pending_package_roots) ||
+                    length(self$pending) || length(private$worker_requests)) return(FALSE)
+            pending <- union(private$awaiting_parses$keys(), private$pending_documents$keys())
+            all(vapply(pending, function(uri) isTRUE(private$pending_documents$get(uri, FALSE)), logical(1L)))
+        },
+
+        editor_owns = function(uri) {
+            uri <- index_canonical_uri(uri)
+            if (private$awaiting_parses$has(uri)) return(!private$awaiting_parses$get(uri))
+            isFALSE(self$summaries$get(uri, NULL)$cacheable)
+        },
+
         complete = function() {
             !self$discovering && !length(private$pending_package_roots) &&
                 !length(self$pending) && !length(private$worker_requests) &&
@@ -965,6 +996,10 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
         },
 
         attach_worker = function(manager, on_update = NULL) {
+            if (is.null(self$task_manager) && identical(self$mode, "full") &&
+                    identical(tolower(lsp_settings$get("index_mode")), "auto")) {
+                self$package_documents <- "catalog"
+            }
             self$task_manager <- manager
             self$on_update <- on_update
             invisible(NULL)
@@ -980,6 +1015,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                 private$worker_key <- tempfile("workspace-index-")
             }
             self$task_manager <- NULL
+            self$package_documents <- "full"
             self$on_update <- NULL
             self$worker_running <- FALSE
             self$discovering <- FALSE
@@ -1006,6 +1042,9 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             self$invalidate(uri)
             private$failed_parses$pop(uri, NULL)
             private$awaiting_parses$set(uri, isTRUE(cacheable))
+            if (!isTRUE(cacheable) && private$pending_documents$has(uri)) {
+                private$pending_documents$set(uri, FALSE)
+            }
             previous <- self$summaries$get(uri, NULL)
             if (!is.null(previous) && isFALSE(previous$cacheable) !=
                     !isTRUE(cacheable)) {
@@ -1054,10 +1093,10 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             invisible(NULL)
         },
 
-        queue_document = function(uri) {
+        queue_document = function(uri, catalog_current = FALSE) {
             # Shallow summaries can arrive before the full parse needed by
             # refactoring. Keep that work visible until its parse is accepted.
-            private$pending_documents$set(index_canonical_uri(uri), TRUE)
+            private$pending_documents$set(index_canonical_uri(uri), catalog_current)
             invisible(NULL)
         },
 
@@ -1440,6 +1479,9 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
         set_summary = function(summary) {
             uri <- summary$uri
             previous <- self$summaries$get(uri, NULL)
+            if (is.null(summary$catalog_declarations) && identical(previous$content_hash, summary$content_hash)) {
+                summary$catalog_declarations <- previous$catalog_declarations
+            }
             if (private$awaiting_parses$has(uri)) summary$cacheable <- private$awaiting_parses$get(uri)
             if (isTRUE(summary$parse_error) && !is.null(previous)) {
                 # Recovery can prove new source() calls while hiding others in
@@ -1912,7 +1954,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             }, logical(1L)))
         },
 
-        definitions_for_query = function(pattern) {
+        definitions_for_query = function(pattern, exact = FALSE) {
             if (is.null(private$catalog) || !identical(private$catalog_revision, self$revision)) {
                 summaries <- lapply(self$summaries$values(), function(summary) {
                     list(uri = summary$uri, definitions = class_search_definitions(summary$definitions, summary$class_declarations))
@@ -1932,11 +1974,15 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             catalog <- private$catalog
             # A mixed Unicode document takes the regex fallback even for its
             # ASCII names. Keep that established per-document fuzzy behavior.
-            matches <- logical(length(catalog$names))
-            if (any(catalog$ascii)) matches[catalog$ascii] <-
-                fuzzy_find(catalog$names[catalog$ascii], pattern)
-            if (any(!catalog$ascii)) matches[!catalog$ascii] <-
-                fuzzy_find(catalog$names[!catalog$ascii], pattern)
+            if (exact) {
+                matches <- catalog$names == pattern
+            } else {
+                matches <- logical(length(catalog$names))
+                if (any(catalog$ascii)) matches[catalog$ascii] <-
+                    fuzzy_find(catalog$names[catalog$ascii], pattern)
+                if (any(!catalog$ascii)) matches[!catalog$ascii] <-
+                    fuzzy_find(catalog$names[!catalog$ascii], pattern)
+            }
             selected <- which(matches)
             lapply(selected, function(i) {
                 summary <- catalog$summaries[[catalog$source[[i]]]]
