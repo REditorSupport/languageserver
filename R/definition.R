@@ -49,9 +49,7 @@ pending_local_definition <- function(id, workspace, document, point) {
         node <- nav$node[[assignments]]
         if (s$parent_row[[node]] || s$line2[[node]] > row ||
                 !identical(s$text[[nav$name[[assignments]]]], name)) return(NULL)
-        rhs <- nav$value[[assignments]]
-        if (s$child_start[[rhs]] != s$child_end[[rhs]] ||
-                !s$token[[s$children[[s$child_start[[rhs]]]]]] %in% c("NUM_CONST", "STR_CONST", "NULL_CONST")) return(NULL)
+        if (!class_literal_row(s, nav$value[[assignments]])) return(NULL)
         if (!is.null(workspace$documents) && workspace$documents$size() != 1L) return(NULL)
         index <- workspace$index
         if (isTRUE(index$enabled) && (index$discovering || index$files$size() != 1L ||

@@ -38,12 +38,13 @@ package_context_methods <- c(
 
 #' @inheritParams server-objects
 #' @noRd
-package_request_uses_context <- function(request, document, capabilities) {
+package_request_uses_context <- function(request, document, capabilities, workspace) {
     method <- request$method
     if (identical(method, "textDocument/completion") && !is.null(document) && !is.null(request$params$position)) {
         point <- document$from_lsp_position(request$params$position)
         if (!is.null(completion_namespace_access(document, point))) return(FALSE)
     }
+    if (package_local_provider(method, document, request$params$position, workspace)) return(FALSE)
     if (method %in% c("textDocument/definition", "textDocument/references", "textDocument/rename",
             "textDocument/documentHighlight", "textDocument/prepareRename") && !is.null(document) &&
             !is.null(request$params$position) && !is.null(document$parse_data) &&
@@ -63,6 +64,16 @@ package_request_uses_context <- function(request, document, capabilities) {
         only <- request$params$context$only
         if (length(only) && !code_action_kind_requested(CodeActionKind$RefactorExtract, only) &&
                 !code_action_kind_requested(CodeActionKind$RefactorInline, only)) return(FALSE)
+    }
+    if (identical(method, "textDocument/inlayHint") && !is.null(document) && !is.null(request$params$range)) {
+        parsed <- document$parse_data
+        if (is.null(parsed) || !identical(document$version, parsed$version)) return(NA)
+        area <- request$params$range
+        if (!isTRUE(parsed$parse_error) && !isTRUE(parsed$inlay_hint_incomplete) && !is.null(parsed$range_data)) {
+            last <- area$end$line - as.integer(area$end$character == 0L)
+            if (last < area$start$line ||
+                    !length(range_line_indices(parsed$range_data$argument_lines, area$start$line, last))) return(FALSE)
+        }
     }
     if (identical(method, "textDocument/codeLens")) {
         support <- capabilities$textDocument$codeLens$resolveSupport

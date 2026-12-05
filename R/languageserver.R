@@ -118,7 +118,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
         },
         # The catalog can answer ordinary searches while exact cross-file
         # requests promote the semantic documents they need.
-        package_request_ready = function(request, workspace, document) {
+        package_request_ready = function(request, workspace, document, reference_scan = NULL) {
             index <- workspace$index
             if (is.null(document) && !is.null(request$params$textDocument$uri)) {
                 # A client may address an indexed peer directly, without an
@@ -136,11 +136,56 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 return(FALSE)
             }
             if (!request$method %in% package_context_methods) return(TRUE)
-            context <- package_request_uses_context(request, document, self$ClientCapabilities)
+            context <- package_request_uses_context(request, document, self$ClientCapabilities, workspace)
             if (is.na(context)) {
                 if (is.null(document$parse_failure)) return(FALSE)
             } else if (!context) {
                 return(TRUE)
+            }
+            if (request$method %in% c("textDocument/references", "textDocument/rename", "codeLens/resolve")) {
+                if (request$method != "codeLens/resolve" && !is.null(document) && !is.null(request$params$position)) {
+                    if (is.null(document$parse_failure) && !identical(document$version, document$parse_data$version)) return(FALSE)
+                    formal <- package_reference_formal_scope(document, request$params$position)
+                    if (identical(formal, "document")) return(TRUE)
+                    if (identical(formal, "package") && request$method == "textDocument/references") {
+                        if (!index$catalog_complete()) return(FALSE)
+                        # The existing package-formal handler verifies indirect
+                        # tags across every source and can finish before unrelated
+                        # full parses. It falls back to complete source on ambiguity.
+                        root <- index$package_root_for_uri(document$uri)
+                        if (!is.null(root)) {
+                            for (peer in index$package_source_uris(root)) private$queue_workspace_document(workspace, peer)
+                            return(TRUE)
+                        }
+                    }
+                }
+                if (!index$catalog_complete()) return(FALSE)
+                # Avoid rescanning the catalog on every poll. Once the queued
+                # sources settle, recompute from current overlays and summaries
+                # before publishing, including any newly relevant files.
+                if (!is.null(reference_scan) &&
+                        any(vapply(reference_scan$waiting, index$document_pending, logical(1L)))) return(FALSE)
+                candidates <- if (request$method == "codeLens/resolve") {
+                    package_lens_candidates(workspace, document, request$params)
+                } else {
+                    package_reference_candidates(workspace, document, request$params)
+                }
+                if (!is.null(candidates)) {
+                    for (uri in candidates) private$queue_workspace_document(workspace, uri)
+                    waiting <- candidates[vapply(candidates, index$document_pending, logical(1L))]
+                    if (length(waiting)) {
+                        if (!is.null(reference_scan)) reference_scan$waiting <- waiting
+                        return(FALSE)
+                    }
+                    if (any(vapply(candidates, index$parse_failed, logical(1L)))) {
+                        self$deliver(ResponseErrorMessage$new(request$id, "InternalError", "Could not parse a required reference source"))
+                        return(NULL)
+                    }
+                    # References and Rename have already satisfied their index
+                    # dependency. CodeLens can simply enter its normal handler.
+                    if (request$method != "codeLens/resolve") reference_scan$verified <- TRUE
+                    return(TRUE)
+                }
             }
             if (identical(index$package_documents, "catalog")) {
                 if (identical(request$method, "textDocument/definition") && !is.null(document) &&
@@ -179,6 +224,13 @@ LanguageServer <- R6::R6Class("LanguageServer",
             TRUE
         },
 
+        check_package_request = function(request, workspace, document, reference_scan, ...) {
+            ready <- private$package_request_ready(request, workspace, document, reference_scan, ...)
+            if (!isTRUE(ready) || !isTRUE(reference_scan$verified)) return(ready)
+            self$deliver(reference_request_reply(request$method, request$id, document$uri, workspace, document, request$params))
+            NULL
+        },
+
         wait_package_request = function(request) {
             semantic <- request$method %in% package_context_methods
             if (!semantic && !startsWith(request$method, "textDocument/")) return(FALSE)
@@ -210,7 +262,10 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     return(TRUE)
                 }
             }
-            ready <- private$package_request_ready(request, workspace, document)
+            reference_scan <- if (request$method %in% c("textDocument/references", "textDocument/rename", "codeLens/resolve")) {
+                new.env(parent = emptyenv())
+            }
+            ready <- private$check_package_request(request, workspace, document, reference_scan)
             if (is.null(ready)) return(TRUE)
             if (ready) return(FALSE)
 
@@ -219,7 +274,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             # identity checks. Only open buffers carry versioned editor state.
             editor <- if (isTRUE(document$is_open)) document
             self$index_requests$set(request_id_key(request$id), list(
-                id = request$id, method = request$method, package_request = request,
+                id = request$id, method = request$method, package_request = request, reference_scan = reference_scan,
                 indexes = list(list(index = index, workspace = workspace)), workspace = workspace,
                 workspace_index = index, package_uri = uri, uri = editor$uri, document = editor, version = editor$version,
                 open = editor$is_open, content = editor$content))
@@ -230,15 +285,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             if (request$method == "workspace/symbol") {
                 self$deliver(workspace_symbol_reply(request$id, request$workspaces, request$params$query))
             } else {
-                point <- request$document$from_lsp_position(request$params$position)
-                reply <- if (request$method == "textDocument/rename") {
-                    rename_reply(request$id, request$uri, request$workspace, request$document, point, request$params$newName)
-                } else {
-                    references_reply(request$id, request$uri, request$workspace, request$document, point,
-                        include_declaration = !isFALSE(request$params$context$includeDeclaration),
-                        formal_uris = request$formal_uris)
-                }
-                self$deliver(reply)
+                self$deliver(reference_request_reply(request$method, request$id, request$uri, request$workspace,
+                        request$document, request$params, request$formal_uris))
             }
             invisible(NULL)
         },
@@ -1313,7 +1361,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                                 "Document opened while its disk contents were being indexed"))
                         next
                     }
-                    ready <- tryCatch(private$package_request_ready(request$package_request, request$workspace, document),
+                    ready <- tryCatch(private$check_package_request(request$package_request, request$workspace, document, request$reference_scan),
                         error = function(e) {
                             self$deliver(ResponseErrorMessage$new(request$id, "InternalError", conditionMessage(e)))
                             NULL
