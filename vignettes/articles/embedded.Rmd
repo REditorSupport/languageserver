@@ -50,7 +50,7 @@ Keep one dispatcher per language client. Pass each complete JSON-RPC string with
 | --- | --- | --- |
 | Complete a call and inspect its arguments | Completion, completion details, hover, and Signature Help from open text and available package metadata | Also discovers local definitions through indexed package files and source dependencies |
 | Follow a name or find its uses | Go to Definition and Find References across open documents in the owning workspace folder | Can find definitions and references in eligible closed workspace files |
-| Explore the structure of a file | Outline, occurrence highlights, folding, and full-document semantic highlighting | Also offers selection ranges, token range and delta requests, workspace symbols, and call and type hierarchies |
+| Explore the structure of a file | Outline, occurrence highlights, folding, selection ranges, and full-document or viewport semantic highlighting | Also offers token deltas, workspace symbols, and call and type hierarchies |
 | Diagnose code | Pull syntax diagnostics for the requested buffer and optional lintr infix-spacing findings | Publishes findings using the selected diagnostics backend and project rules |
 | Format or refactor | Full-document formatting when styler is installed, and Rename within the scope described below | Supports code actions and additional formatting modes according to the selected backend |
 
