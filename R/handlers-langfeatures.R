@@ -564,11 +564,14 @@ text_document_code_lens  <- function(self, id, params) {
     document <- workspace$documents$get(uri, NULL)
     if (is.null(document)) return(self$deliver(Response$new(id = id, result = NULL)))
 
-    reply <- code_lens_reply(
-        id, uri, workspace, document, self$ClientCapabilities)
+    # Build the inexpensive descriptions first. Clients which require eager
+    # commands use the same interruptible scan as codeLens/resolve.
+    reply <- code_lens_reply(id, uri, workspace, document)
     if (is.null(reply)) {
         queue <- self$pending_replies$get(uri)[["textDocument/codeLens"]]
         queue$push(list(id = id, version = document$version, params = params))
+    } else if (length(reply$result) && code_lens_eager(self$ClientCapabilities)) {
+        queue_code_lens_scan(self, id, workspace, uri, reply$result, single = FALSE)
     } else {
         self$deliver(reply)
     }
@@ -581,7 +584,7 @@ text_document_code_lens  <- function(self, id, params) {
 code_lens_resolve  <- function(self, id, params) {
     uri <- params$data$uri
     workspace <- self$get_workspace(uri)
-    self$deliver(code_lens_resolve_reply(id, workspace, params))
+    queue_code_lens_scan(self, id, workspace, uri, list(params), single = TRUE)
 }
 
 
