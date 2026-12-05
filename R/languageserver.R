@@ -181,23 +181,10 @@ LanguageServer <- R6::R6Class("LanguageServer",
                         self$deliver(ResponseErrorMessage$new(request$id, "InternalError", "Could not parse a required reference source"))
                         return(NULL)
                     }
-                    # The ordinary resolver verifies lexical scopes, declaration
-                    # identity and rename conflicts over every candidate. Direct
-                    # delivery prevents the general index gate from requeueing
-                    # the whole package after the proof has already succeeded.
-                    if (request$method == "codeLens/resolve") {
-                        self$deliver(code_lens_resolve_reply(request$id, workspace, request$params))
-                        return(NULL)
-                    }
-                    point <- document$from_lsp_position(request$params$position)
-                    reply <- if (request$method == "textDocument/rename") {
-                        rename_reply(request$id, document$uri, workspace, document, point, request$params$newName)
-                    } else {
-                        references_reply(request$id, document$uri, workspace, document, point,
-                            include_declaration = !isFALSE(request$params$context$includeDeclaration))
-                    }
-                    self$deliver(reply)
-                    return(NULL)
+                    # References and Rename have already satisfied their index
+                    # dependency. CodeLens can simply enter its normal handler.
+                    if (request$method != "codeLens/resolve") reference_scan$verified <- TRUE
+                    return(TRUE)
                 }
             }
             if (identical(index$package_documents, "catalog")) {
@@ -237,6 +224,13 @@ LanguageServer <- R6::R6Class("LanguageServer",
             TRUE
         },
 
+        check_package_request = function(request, workspace, document, reference_scan, ...) {
+            ready <- private$package_request_ready(request, workspace, document, reference_scan, ...)
+            if (!isTRUE(ready) || !isTRUE(reference_scan$verified)) return(ready)
+            self$deliver(reference_request_reply(request$method, request$id, document$uri, workspace, document, request$params))
+            NULL
+        },
+
         wait_package_request = function(request) {
             semantic <- request$method %in% package_context_methods
             if (!semantic && !startsWith(request$method, "textDocument/")) return(FALSE)
@@ -271,7 +265,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             reference_scan <- if (request$method %in% c("textDocument/references", "textDocument/rename", "codeLens/resolve")) {
                 new.env(parent = emptyenv())
             }
-            ready <- private$package_request_ready(request, workspace, document, reference_scan)
+            ready <- private$check_package_request(request, workspace, document, reference_scan)
             if (is.null(ready)) return(TRUE)
             if (ready) return(FALSE)
 
@@ -291,15 +285,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             if (request$method == "workspace/symbol") {
                 self$deliver(workspace_symbol_reply(request$id, request$workspaces, request$params$query))
             } else {
-                point <- request$document$from_lsp_position(request$params$position)
-                reply <- if (request$method == "textDocument/rename") {
-                    rename_reply(request$id, request$uri, request$workspace, request$document, point, request$params$newName)
-                } else {
-                    references_reply(request$id, request$uri, request$workspace, request$document, point,
-                        include_declaration = !isFALSE(request$params$context$includeDeclaration),
-                        formal_uris = request$formal_uris)
-                }
-                self$deliver(reply)
+                self$deliver(reference_request_reply(request$method, request$id, request$uri, request$workspace,
+                        request$document, request$params, request$formal_uris))
             }
             invisible(NULL)
         },
@@ -1374,7 +1361,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                                 "Document opened while its disk contents were being indexed"))
                         next
                     }
-                    ready <- tryCatch(private$package_request_ready(request$package_request, request$workspace, document, request$reference_scan),
+                    ready <- tryCatch(private$check_package_request(request$package_request, request$workspace, document, request$reference_scan),
                         error = function(e) {
                             self$deliver(ResponseErrorMessage$new(request$id, "InternalError", conditionMessage(e)))
                             NULL

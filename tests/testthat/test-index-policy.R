@@ -705,6 +705,21 @@ test_that("ordinary package references and call lenses promote only possible sou
     expect_null(refs$error)
     expect_setequal(vapply(refs$result, `[[`, "", "uri"), unname(uris[c("owner", "caller", "extra", "escaped", "alias", "glue")]))
     expect_length(refs$result, 6L)
+    # All candidates are now current. Checking this fact must not deliver a
+    # References response; dispatch still owns parameters and the reply ID.
+    verified <- new.env(parent = emptyenv())
+    before <- length(s$replies)
+    expect_true(s$.__enclos_env__$private$package_request_ready(request, w, caller, verified))
+    expect_true(verified$verified)
+    expect_length(s$replies, before)
+    uses <- request
+    uses$id <- 11L
+    uses$params$context$includeDeclaration <- FALSE
+    s$handle_request(uses)
+    result <- tail(s$replies, 1L)[[1L]]
+    expect_identical(result$id, 11L)
+    expect_length(result$result, 5L)
+    expect_false(uris[["owner"]] %in% vapply(result$result, `[[`, "", "uri"))
     expect_true(w$documents$has(uris[["mask"]]))
     mask <- w$documents$get(uris[["mask"]])
     column <- regexpr("pending_fun", mask$content, fixed = TRUE)[[1L]] + 2L
@@ -727,10 +742,18 @@ test_that("ordinary package references and call lenses promote only possible sou
     expect_identical(w$index$package_documents, "catalog")
     lens_params <- list(range = list(start = position(0L, 0L), end = position(0L, 0L)),
         data = list(symbol = "pending_fun", uri = uris[["owner"]]))
+    invoked <- new.env(parent = emptyenv())
+    invoked$count <- 0L
+    handler <- s$request_handlers[["codeLens/resolve"]]
+    s$request_handlers[["codeLens/resolve"]] <- function(server, id, params) {
+        invoked$count <- invoked$count + 1L
+        handler(server, id, params)
+    }
     s$handle_request(list(id = 3L, method = "codeLens/resolve", params = lens_params))
     policy_drain(s)
     lens <- tail(s$replies, 1L)[[1L]]
     expect_identical(lens$result$command$title, "3 calls")
+    expect_identical(invoked$count, 1L)
     unlink(paths[[match("mask", names(lines))]])
     workspace_did_change_watched_files(s, list(changes = list(list(uri = uris[["mask"]], type = FileChangeType$Deleted))))
     policy_drain(s)
