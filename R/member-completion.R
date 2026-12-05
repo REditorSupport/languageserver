@@ -1021,7 +1021,7 @@ member_context_index <- function(workspace, uri, document, at, parsed = NULL,
             # exported name used as a member or argument (for example filter).
             # Cache order must not let those incidental names hide the root.
             if (length(intersect(referenced, names(candidate$roots))) || package %in% referenced) {
-                selected <- metadata$get(package)
+                selected <- member_metadata_view(metadata, package)
                 index <- list2env(as.list(selected), parent = emptyenv())
                 fallback <- NULL
                 break
@@ -1029,7 +1029,7 @@ member_context_index <- function(workspace, uri, document, at, parsed = NULL,
             if (is.null(fallback) && length(intersect(referenced, candidate$exports))) fallback <- package
         }
         if (!is.null(fallback)) {
-            selected <- metadata$get(fallback)
+            selected <- member_metadata_view(metadata, fallback)
             index <- list2env(as.list(selected), parent = emptyenv())
         }
     }
@@ -1131,7 +1131,10 @@ member_context_index <- function(workspace, uri, document, at, parsed = NULL,
                 if (!is.null(package_index$s4_classes)) {
                     index$attached_s4[names(package_index$s4_classes)] <- package_index$s4_classes
                 }
-                functions <- if (isTRUE(package_index$.metadata_lazy)) {
+                catalog_functions <- if (is.function(metadata$catalog)) package_catalogs[[package]]$functions
+                functions <- if (!is.null(catalog_functions)) {
+                    catalog_functions
+                } else if (isTRUE(package_index$.metadata_lazy)) {
                     package_index$functions
                 } else {
                     Filter(function(name) member_head(package_index$definitions[[name]], "function"),
@@ -1572,7 +1575,20 @@ member_cursor_value <- function(parsed, sentinel, index, bindings, budget, name 
                         aliases <- member_aliases(attr(env, "member_aliases"), name)
                         direct <- !is.null(field) && identical(name, member_name(lhs[[2L]]))
                         property <- if (is.null(field)) member_s7_property_setter(lhs)
-                        if (direct || !is.null(property) || length(aliases)) {
+                        defer <- !length(aliases) && !name %in% env$.__member_context_bindings__ &&
+                            (is.null(env$.__member_context_locals__) || name %in% env$.__member_context_locals__)
+                        if (direct && defer && isTRUE(budget$call_locations) && member_head(lhs, "$") && length(env) <= 128L &&
+                                (!is.null(old$binding_expr) || !is.null(old$binding_direct_write) || !is.null(old$binding_r6_write)) &&
+                                (old$write_depth %s3_or% 0L) < 8L) {
+                            # Call-location queries return only locations. Save
+                            # this exact lexical snapshot for a later read of
+                            # the local instead of forcing an unrelated RHS.
+                            budget$has_deferred_write <- TRUE
+                            write <- list(name = name, field = field, rhs = child[[3L]], env = env, index = index,
+                                origin = if (identical(budget$origin_name, field)) attr(lhs, "member_origin", exact = TRUE))
+                            value <- list(binding_direct_write = write, write_depth = (old$write_depth %s3_or% 0L) + 1L,
+                                binding_cache = new.env(parent = emptyenv()))
+                        } else if (direct || !is.null(property) || length(aliases)) {
                             object <- member_infer(as.name(name), index, env, budget = budget)
                             if (direct) {
                                 value <- member_write_container(object, field,
@@ -1591,7 +1607,11 @@ member_cursor_value <- function(parsed, sentinel, index, bindings, budget, name 
                                 }
                             }
                         }
-                        if (is.null(value)) value <- member_r6_local_write(child, name, old, index, budget)
+                        if (is.null(value)) {
+                            # A context binding or alias can expose this write
+                            # immediately. An ordinary local is safe to force on use.
+                            value <- member_r6_local_write(child, name, old, index, budget, defer = defer)
+                        }
                         env[name] <- list(if (is.null(value)) member_value(reason = "unknown_local_write") else value)
                         if (!is.null(value)) preserved <- c(preserved, name)
                     }
@@ -1825,6 +1845,7 @@ member_resolve_cursor <- function(uri, workspace, document, point, cursor, name 
     # fields can have identical shapes even when declared on different lines.
     if (origins) {
         budget$origin_name <- origin_name
+        budget$call_locations <- isTRUE(audit$call_locations)
         budget$declarations <- if (is.null(audit$declarations)) new.env(parent = emptyenv()) else audit$declarations
         budget$document <- document
         budget$documents <- workspace$documents
