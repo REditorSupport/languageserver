@@ -69,8 +69,8 @@ def wait_idle(state, after):
     raise TimeoutError('source index and metadata did not settle')
 
 
-def checked_result(receive_packet, request):
-    arrival, reply = receive_packet(request)
+def checked_result(receive_packet, request, timeout=120):
+    arrival, reply = receive_packet(request, timeout=timeout)
     if 'error' in reply:
         raise RuntimeError(reply)
     return arrival, reply['result']
@@ -97,8 +97,10 @@ def start_lenses(send, receive_packet, path, names):
 
 def lens_results(receive_packet, requests, started):
     replies = []
+    last = 0
     for lens, request, sent in requests:
         arrival, resolved = checked_result(receive_packet, request)
+        last = max(last, arrival)
         if resolved['data'] != lens['data'] or resolved['range'] != lens['range']:
             raise AssertionError(('resolved wrong lens', lens, resolved))
         command = resolved['command']
@@ -106,10 +108,43 @@ def lens_results(receive_packet, requests, started):
         count = len(hits)
         if command['title'] != f"{count} call{'' if count == 1 else 's'}" or bool(command['command']) != bool(hits):
             raise AssertionError(('incorrect lens count', resolved))
-        replies.append(dict(symbol=lens['data']['symbol'], range=lens['range'], count=count, locations=hits,
+        replies.append(dict(symbol=lens['data']['symbol'], range=lens['range'], definition=lens['data']['memberDefinition'],
+                            count=count, locations=hits,
                             sent_s=round(sent - started, 4), arrival_s=round(arrival - started, 4),
                             ms=round((arrival - sent) * 1000, 2)))
-    return replies
+    return replies, last
+
+
+def measure_heartbeats(send, receive_packet, response_available, lenses, heartbeat, sent, current, repeat):
+    late = None
+    probes = []
+    deadline = time.monotonic() + 240
+    while True:
+        arrival, value = checked_result(receive_packet, heartbeat)
+        if value.get('label') != 'lens-heartbeat':
+            raise AssertionError(value)
+        probes.append((sent, arrival))
+        finished = [response_available(request) for _, request, _ in lenses]
+        if all(finished):
+            return probes, late
+        if late is None and any(finished) and all(response_available(request) for request, _ in current.values()):
+            late = repeat()
+        if time.monotonic() >= deadline:
+            raise TimeoutError('member code lenses did not finish')
+        time.sleep(.1)
+        sent = time.time()
+        heartbeat = send('completionItem/resolve', dict(label='lens-heartbeat'))
+
+
+def heartbeat_stats(probes, start, end):
+    # Include a probe sent into a blocked dispatcher even if its reply was
+    # delivered after the final lens. Exclude idle probes sent after that lens.
+    times = [1000 * (arrival - sent) for sent, arrival in probes if sent < end and arrival >= start]
+    if not times:
+        return dict(heartbeat_count=0, heartbeat_p50_ms=None, heartbeat_p95_ms=None, heartbeat_max_ms=None)
+    p95 = statistics.quantiles(times, n=100, method='inclusive')[94] if len(times) > 1 else times[0]
+    return dict(heartbeat_count=len(times), heartbeat_p50_ms=statistics.median(times),
+                heartbeat_p95_ms=p95, heartbeat_max_ms=max(times))
 
 
 def measure(send, receive_packet, path, peer, state, started, generated, lens_source=None, lens_names=(),
@@ -138,7 +173,9 @@ def measure(send, receive_packet, path, peer, state, started, generated, lens_so
     deep = send('textDocument/prepareTypeHierarchy', dict(textDocument=dict(uri=peer.as_uri()),
                 position=dict(line=0, character=0)))
     if lens_source is not None:
-        deep_arrival, _ = checked_result(receive_packet, deep)
+        # Initial full-package hydration can take several minutes on a busy host.
+        # Its completion is a prerequisite for the timed post-preparation batch.
+        deep_arrival, _ = checked_result(receive_packet, deep, timeout=600)
         before_scan = wait_idle(state, deep_arrival)
         lenses = start_lenses(send, receive_packet, lens_source, lens_names)
         time.sleep(.075)
@@ -146,7 +183,7 @@ def measure(send, receive_packet, path, peer, state, started, generated, lens_so
         heartbeat = send('completionItem/resolve', dict(label='lens-heartbeat'))
         open_probe()
 
-    def burst(version):
+    def burst(version, keys=None):
         fn, arg, _, number, line = cases[version - 1]
         area = dict(start=dict(line=row, character=0), end=dict(line=row + 1, character=0))
         queries = dict(full=('semanticTokens/full', {}),
@@ -157,6 +194,8 @@ def measure(send, receive_packet, path, peer, state, started, generated, lens_so
                        signature=('signatureHelp', dict(position=position(row, line, line.index(number)))))
         requests = {}
         for key, (method, params) in queries.items():
+            if keys is not None and key not in keys:
+                continue
             before = time.time()
             requests[key] = (send('textDocument/' + method, {**doc, **params}), before)
         return requests
@@ -185,8 +224,8 @@ def measure(send, receive_packet, path, peer, state, started, generated, lens_so
         data = {}
         for key, (request, before) in requests.items():
             arrival, reply = receive_packet(request)
-            timing = dict(ms=round((arrival - before) * 1000, 2), sent_s=round(before - started, 4),
-                          arrival_s=round(arrival - started, 4))
+            timing = dict(ms=round((arrival - before) * 1000, 2), sent_s=before - started,
+                          arrival_s=arrival - started)
             stats[key] = timing
             if 'error' in reply:
                 code = reply['error']['code']
@@ -228,28 +267,19 @@ def measure(send, receive_packet, path, peer, state, started, generated, lens_so
                 data[key] = result
         return stats, data
 
+    if lens_source is not None:
+        # Collect heartbeats before waiting on any editor provider. The reader
+        # timestamps every response as it arrives, including cancelled views.
+        probes, late = measure_heartbeats(send, receive_packet, response_available, lenses, heartbeat, probe_start,
+                                          rounds[-1], lambda: burst(3, ('viewport', 'hover')))
+        resolved, last_lens = lens_results(receive_packet, lenses, started)
+
     results = []
     for v, requests in enumerate(rounds, 1):
         timing, checked = collect(requests, v, obsolete=v < len(rounds))
         results.append(timing)
     if lens_source is None:
         deep_arrival, _ = checked_result(receive_packet, deep)
-    else:
-        beat_arrival, value = checked_result(receive_packet, heartbeat)
-        if value.get('label') != 'lens-heartbeat':
-            raise AssertionError(value)
-        probes = [1000 * (beat_arrival - probe_start)]
-        deadline = time.monotonic() + 240
-        while not all(response_available(request) for _, request, _ in lenses):
-            if time.monotonic() >= deadline:
-                raise TimeoutError('member code lenses did not finish')
-            time.sleep(.1)
-            sent = time.time()
-            arrival, value = checked_result(receive_packet, send('completionItem/resolve', dict(label='lens-heartbeat')))
-            if value.get('label') != 'lens-heartbeat':
-                raise AssertionError(value)
-            probes.append(1000 * (arrival - sent))
-        resolved = lens_results(receive_packet, lenses, started)
     activity = wait_idle(state, time.time())
 
     settled_timing, settled = collect(burst(3), 3)
@@ -270,15 +300,27 @@ def measure(send, receive_packet, path, peer, state, started, generated, lens_so
     if lens_source is not None:
         if closed not in checked['completion']:
             raise AssertionError('post-preparation completion omitted the known closed function')
-        last_lens = max(item['arrival_s'] for item in resolved)
+        beat_arrival = probes[0][1]
         last_edit = max(item['arrival_s'] for item in results[-1].values())
+        late_timing = None
+        late_busy = None
+        if late is not None:
+            late_timing, late_data = collect(late, 3)
+            if any(value != checked[key] for key, value in late_data.items()):
+                raise AssertionError('late viewport or hover differs from the verified current version')
+            overlapping = [item for item in late_timing.values() if item['sent_s'] + started < last_lens]
+            if overlapping:
+                late_busy = all(item['arrival_s'] + started < last_lens for item in overlapping)
         # All arrival times come from the independent stdout reader, even when
         # the client collects the corresponding response much later.
-        return dict(source=path.name, closed_completion=closed, versions=results, settled=settled_timing,
+        return dict(source=path.name, preparation_source=peer.name, lens_source=lens_source.name,
+                    closed_completion=closed, versions=results, settled=settled_timing,
+                    limits=json.loads((state / 'limits.json').read_text()),
                     prepared_s=round(before_scan[-1][0] - started, 4), lenses=resolved,
-                    heartbeat_ms=round(probes[0], 2), heartbeat_count=len(probes),
-                    heartbeat_median_ms=round(statistics.median(probes), 2), heartbeat_max_ms=round(max(probes), 2),
-                    final_version_finished_while_busy=max(last_edit, beat_arrival - started) < last_lens)
+                    heartbeat_ms=round(1000 * (beat_arrival - probe_start), 2), late_providers=late_timing,
+                    late_finished_while_busy=late_busy,
+                    **heartbeat_stats(probes, lenses[0][2], last_lens),
+                    final_version_finished_while_busy=max(started + last_edit, beat_arrival) < last_lens)
 
     for timing in results:
         for item in timing.values():

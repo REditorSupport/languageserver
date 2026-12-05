@@ -1056,4 +1056,11 @@ checks as the loading replay. A separate lightweight request measures transport
 latency, with repeat probes until all lenses finish. In this mode
 `--require-early` checks that the first heartbeat and all five current edit
 replies arrive while at least one lens is still outstanding. Select a lens
-batch long enough to overlap the edit.
+batch long enough to overlap the edit. `--max-heartbeat-ms MS` additionally
+enforces a per-probe budget for the entire batch. The JSON reports the sample
+count, p50, p95 and maximum for requests that overlap the lens work. A
+request blocked until after the last lens counts in full. A budgeted run
+requires at least one overlapping probe. When the current edit and at least
+one lens have replied with other lenses still outstanding, the client repeats
+viewport tokens and Hover on the unchanged edit. The JSON includes their
+arrival times and `--require-early` also checks these replies when sampled.
