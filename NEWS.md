@@ -1,5 +1,9 @@
 # languageserver (development version)
 
+- Go to Definition can follow an edited arithmetic read to an unshadowed
+  parameter or an unambiguous scalar binding in the same document while its
+  semantic analysis is pending.
+
 - Return folding ranges and ordinary document symbols from current plain R
   source during edits and startup. In large files, edits to an isolated
   arithmetic expression can reuse previously requested folds and outlines.

@@ -136,6 +136,15 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 return(FALSE)
             }
             if (!request$method %in% package_context_methods) return(TRUE)
+            if (identical(request$method, "textDocument/definition") && !is.null(document) &&
+                    !identical(document$version, document$parse_data$version)) {
+                early <- pending_local_definition(request$id, workspace, document,
+                    document$from_lsp_position(request$params$position))
+                if (!is.null(early)) {
+                    self$deliver(early)
+                    return(NULL)
+                }
+            }
             context <- package_request_uses_context(request, document, self$ClientCapabilities)
             if (is.na(context)) {
                 if (is.null(document$parse_failure)) return(FALSE)
