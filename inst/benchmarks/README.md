@@ -751,6 +751,35 @@ over 1 MiB or 65,536 source lines and expired parses use the ordinary provider
 fallback. A later edit can enable the fast path again.
 Background R analysis can still use a full syntax tree.
 
+### UTF-16 and Tree-sitter byte positions
+
+`position-differential.R` compares the installed converters across revisions.
+Run it with `record /tmp/positions.rds` against the preceding library and
+`compare /tmp/positions.rds` against the candidate, using the same R and locale.
+Its seeded inputs include positions between the two UTF-16 units of astral characters,
+combining marks, malformed byte sequences, and cache replacement by a new line.
+
+`Rscript --vanilla inst/benchmarks/position-lookups.R` times complete embedded
+Selection Range replies for distinct cursors on one physical line. It checks
+the selected text boundaries, an enclosing range, and stable reply bytes.
+Five timing batches of 20 warm requests on macOS arm64 (R 4.6.1) gave these
+median times against `e3269108`.
+
+| Source and cursor count | Parent | Indexed offsets |
+| --- | ---: | ---: |
+| Short ASCII, 32 cursors | 1.36 ms | 1.36 ms |
+| 262 KB ASCII, 32 cursors | 18.58 ms | 1.41 ms |
+| 262 KB mixed Unicode, 1 cursor | 1.18 ms | 0.15 ms |
+| 262 KB mixed Unicode, 32 cursors | 33.32 ms | 1.52 ms |
+
+The native converters walk ordered positions together. An open buffer can
+retain one long explicitly encoded line's byte and UTF-16 offsets at every
+128th code point. Unordered dense queries justify a direct table for their
+requested prefix. A document tree keeps a UTF-16 prefix count every 256 bytes
+of one long selected line, so returning parent ranges can skip distant text.
+An edit drops this directory when it alters that line; moving the unchanged
+line updates its row. All six replay response hashes matched the parent.
+
 ## Workspace startup
 
 `workspace-loading.py` generates 3,000 R files with 1,000 lines each and sends

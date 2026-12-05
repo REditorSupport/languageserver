@@ -353,13 +353,11 @@ ncodeunit <- function(s) {
 #' @param units 0-indexed UTF-16 code units
 #'
 #' @noRd
-code_point_from_unit <- function(line, units) {
-    if (any(is.infinite(units))) {
+code_point_from_unit <- function(line, units, cache = NULL) {
+    if (is.double(units) && any(is.infinite(units))) {
         units[is.infinite(units)] <- NA_integer_
     }
-    # Performance: Use C implementation for fast UTF-16 conversions
-    # This is called on every keystroke (completion, hover, signature help)
-    .Call("code_point_from_unit_c", PACKAGE = "languageserver", line, as.integer(units))
+    .Call("ls_position_columns", line, as.integer(units), 1L, cache, PACKAGE = "languageserver")
 }
 
 #' Determine code units given code points
@@ -368,14 +366,12 @@ code_point_from_unit <- function(line, units) {
 #' @param pts 0-indexed code points
 #'
 #' @noRd
-code_point_to_unit <- function(line, pts) {
-    if (any(is.infinite(pts))) {
+code_point_to_unit <- function(line, pts, cache = NULL) {
+    if (is.double(pts) && any(is.infinite(pts))) {
         pts[is.infinite(pts)] <- NA_integer_
     }
-    pts[pts < 0] <- 0
-    # Performance: Use C implementation for fast UTF-16 conversions
-    # This is called for every position in handlers and diagnostics
-    .Call("code_point_to_unit_c", PACKAGE = "languageserver", line, as.integer(pts))
+    if (is.double(pts)) pts[pts < 0] <- 0
+    .Call("ls_position_columns", line, as.integer(pts), 0L, cache, PACKAGE = "languageserver")
 }
 
 

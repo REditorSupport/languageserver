@@ -32,6 +32,8 @@ typedef struct {
     uint32_t line_count;
     size_t line_capacity;
     OutlineGrammar *outline_grammar;
+    uint32_t unit_row;
+    int *unit_blocks;
 } DocumentTree;
 
 static SEXP document_tag(void) {
@@ -52,6 +54,7 @@ static void destroy_document(SEXP ptr) {
     free(doc->text);
     free(doc->line_starts);
     free(doc->outline_grammar);
+    free(doc->unit_blocks);
     free(doc);
     R_ClearExternalPtr(ptr);
 }
@@ -199,6 +202,14 @@ SEXP ls_tree_edit(SEXP ptr, SEXP from, SEXP to, SEXP replacement) {
     doc->length = new_length;
     doc->line_count = new_count;
     if (doc->tree) ts_tree_edit(doc->tree, &edit);
+    if (doc->unit_blocks && doc->unit_row >= edit.start_point.row) {
+        if (doc->unit_row > edit.old_end_point.row) {
+            doc->unit_row = new_last + (doc->unit_row - edit.old_end_point.row);
+        } else {
+            free(doc->unit_blocks);
+            doc->unit_blocks = NULL;
+        }
+    }
     doc->dirty = true;
     return Rf_ScalarLogical(TRUE);
 }
@@ -549,6 +560,31 @@ static bool selection_at(const DocumentTree *doc, TSTreeCursor *cursor, TSNode r
         (TSPoint){point.row, point.column - 1}, span, semicolon);
 }
 
+/* Counts at byte-block boundaries include every scalar starting before
+ * that boundary, including a scalar divided by the block boundary. The
+ * queried TSPoint itself always starts on a character boundary. */
+enum { UNIT_BLOCK_BYTES = 256 };
+static void index_selection_line(DocumentTree *doc, uint32_t row) {
+    if (doc->unit_blocks && doc->unit_row == row) return;
+    uint32_t start = doc->line_starts[row], length = line_end(doc, row) - start;
+    if (length < 4096 || length > 4 * 1024 * 1024) return;
+    uint32_t blocks = length / UNIT_BLOCK_BYTES + 1;
+    int *ranks = realloc(doc->unit_blocks, (size_t)blocks * sizeof(*ranks));
+    if (!ranks) return;
+    doc->unit_blocks = ranks;
+    doc->unit_row = row;
+    int units = 0;
+    for (uint32_t b = 0; b < blocks; b++) {
+        ranks[b] = units;
+        uint32_t stop = (b + 1) * UNIT_BLOCK_BYTES;
+        if (stop > length) stop = length;
+        for (uint32_t i = b * UNIT_BLOCK_BYTES; i < stop; i++) {
+            unsigned char ch = (unsigned char)doc->text[start + i];
+            if ((ch & 0xc0) != 0x80) units += ch >= 0xf0 ? 2 : 1;
+        }
+    }
+}
+
 /* Endpoints are visited in source order, so a deeply nested expression
  * written on one line only needs one UTF-8 scan per set of endpoints. */
 static void selection_endpoint(const DocumentTree *doc, TSPoint point, TSPoint *previous,
@@ -558,6 +594,11 @@ static void selection_endpoint(const DocumentTree *doc, TSPoint point, TSPoint *
         *units = 0;
     }
     uint32_t line = doc->line_starts[point.row];
+    uint32_t block = point.column / UNIT_BLOCK_BYTES;
+    if (doc->unit_blocks && point.row == doc->unit_row && block * UNIT_BLOCK_BYTES > previous->column) {
+        *units = doc->unit_blocks[block];
+        previous->column = block * UNIT_BLOCK_BYTES;
+    }
     for (uint32_t i = previous->column; i < point.column; i++) {
         unsigned char ch = (unsigned char)doc->text[line + i];
         if ((ch & 0xc0) != 0x80) *units += ch >= 0xf0 ? 2 : 1;
@@ -984,6 +1025,10 @@ static SEXP select_ranges(SEXP ptr, SEXP position, size_t limit) {
     if (!selection_at(doc, &cursor, root, at, point, &token, &semicolon)) {
         ts_tree_cursor_delete(&cursor);
         return R_NilValue;
+    }
+    if (point.column >= UNIT_BLOCK_BYTES ||
+            (token.end_point.row == point.row && token.end_point.column >= UNIT_BLOCK_BYTES)) {
+        index_selection_line(doc, point.row);
     }
 
     /* One range per ancestor, with room for R's leaf wrapper and forcond
