@@ -71,6 +71,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
     inherit = LanguageBase,
     private = list(
         ready_reply_uris = NULL,
+        lens_scan_ready = FALSE,
+        input_batch_full = FALSE,
         ready_reply_methods = NULL,
         workspace_document_queue = NULL,
         demanded_documents = NULL,
@@ -376,7 +378,10 @@ LanguageServer <- R6::R6Class("LanguageServer",
             reference_scan <- if (request$method %in% c("textDocument/references", "textDocument/rename", "codeLens/resolve")) {
                 new.env(parent = emptyenv())
             }
-            ready <- private$check_package_request(request, workspace, document, reference_scan, missing_read)
+            # Visible lenses can arrive in a burst. Their package-candidate
+            # checks also belong in the work queue, after buffered edits.
+            ready <- if (identical(request$method, "codeLens/resolve")) FALSE else
+                private$check_package_request(request, workspace, document, reference_scan, missing_read)
             if (is.null(ready)) return(TRUE)
             if (ready) return(FALSE)
 
@@ -384,12 +389,18 @@ LanguageServer <- R6::R6Class("LanguageServer",
             # Reuse the existing cancellation, document-generation and workspace
             # identity checks. Only open buffers carry versioned editor state.
             editor <- if (isTRUE(document$is_open)) document
-            self$index_requests$set(request_id_key(request$id), list(
+            key <- request_id_key(request$id)
+            self$index_requests$set(key, list(
                 id = request$id, method = request$method, package_request = request, reference_scan = reference_scan,
                 missing_read = missing_read,
                 indexes = list(list(index = index, workspace = workspace)), workspace = workspace,
                 workspace_index = index, package_uri = uri, uri = editor$uri, document = editor, version = editor$version,
                 open = editor$is_open, content = editor$content))
+            if (!is.null(editor) && request$method %in% c("textDocument/completion", "completionItem/resolve",
+                    "textDocument/hover", "textDocument/signatureHelp", "textDocument/definition", "textDocument/documentHighlight")) {
+                if (is.null(self$editor_index_requests)) self$editor_index_requests <- collections::ordered_dict()
+                self$editor_index_requests$set(key, TRUE)
+            }
             if (!is.null(editor) && !identical(editor$version, editor$parse_data$version) &&
                     is.function(self$parse_task_manager$promote)) self$parse_task_manager$promote(uri)
             TRUE
@@ -544,6 +555,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
         pending_replies = NULL,
         semantic_refreshes = NULL,
         index_requests = NULL,
+        editor_index_requests = NULL,
         context_replies = NULL,
         text_document_content = NULL,
         initialize = function(host, port) {
@@ -1397,6 +1409,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
         input_wait_timeout = function(max_timeout = 0.01) {
             if (isTRUE(self$shutdown_requested)) return(max_timeout)
             if (!is.null(private$ready_reply_uris) && private$ready_reply_uris$size()) return(0)
+            if (private$lens_scan_ready) return(0)
             timeout <- max_timeout
             for (manager in list(self$parse_task_manager, self$diagnostics_task_manager,
                     self$resolve_task_manager, self$member_task_manager, self$formatting_task_manager, self$index_task_manager)) {
@@ -1475,12 +1488,22 @@ LanguageServer <- R6::R6Class("LanguageServer",
         },
 
         process_index_requests = function(max_requests = 20L, time_budget_ms = 5) {
+            private$lens_scan_ready <- FALSE
             if (is.null(self$index_requests)) return(invisible(NULL))
             deadline <- proc.time()[[3L]] + time_budget_ms / 1000
             processed <- 0L
-            for (key in utils::head(self$index_requests$keys(), max_requests)) {
+            keys <- utils::head(self$index_requests$keys(), max_requests)
+            # A ready editor dependency should not wait one time slice per
+            # visible lens. Rotate editor waiters too, including unresolved ones.
+            editor <- self$editor_index_requests
+            if (!is.null(editor) && editor$size()) {
+                first <- utils::head(editor$keys(), min(4L, max_requests))
+                keys <- utils::head(union(first, keys), max_requests)
+            }
+            for (key in keys) {
                 if (processed && proc.time()[[3L]] >= deadline) break
                 processed <- processed + 1L
+                interactive <- !is.null(editor) && isTRUE(editor$pop(key, FALSE))
                 # Rotate pending requests so a ready local parse is not held
                 # behind an older batch of long-running workspace queries.
                 request <- self$index_requests$pop(key, NULL)
@@ -1507,9 +1530,22 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 }
                 if (!current) {
                     self$index_requests$remove(key)
-                    if (!is.null(request$workspace)) request$workspace$index$prune_pending <- TRUE
+                    if (!is.null(request$workspace) && is.null(request$lens_scan)) request$workspace$index$prune_pending <- TRUE
                     self$deliver(ResponseErrorMessage$new(request$id, "RequestCancelled",
                             "Workspace or document changed while indexing"))
+                    next
+                }
+                if (private$input_batch_full && (!is.null(request$lens_scan) || identical(request$method, "codeLens/resolve"))) next
+                if (!is.null(request$lens_scan)) {
+                    reply <- tryCatch(advance_code_lens_scan(request, deadline, self$parse_task_manager), error = function(e) {
+                        ResponseErrorMessage$new(request$id, "InternalError", conditionMessage(e))
+                    })
+                    if (is.null(reply)) {
+                        if (!isTRUE(request$lens_scan$waiting)) private$lens_scan_ready <- TRUE
+                    } else {
+                        self$index_requests$remove(key)
+                        self$deliver(reply)
+                    }
                     next
                 }
                 if (!is.null(request$package_request)) {
@@ -1526,7 +1562,10 @@ LanguageServer <- R6::R6Class("LanguageServer",
                             self$deliver(ResponseErrorMessage$new(request$id, "InternalError", conditionMessage(e)))
                             NULL
                         })
-                    if (identical(ready, FALSE)) next
+                    if (identical(ready, FALSE)) {
+                        if (interactive) editor$set(key, TRUE)
+                        next
+                    }
                     self$index_requests$remove(key)
                     if (isTRUE(ready)) super$handle_request(request$package_request)
                     next
@@ -1622,6 +1661,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 self$handle_raw(data)
                 processed <- processed + 1L
             }
+            private$input_batch_full <- processed == max_messages
             processed
         },
         run = function() {

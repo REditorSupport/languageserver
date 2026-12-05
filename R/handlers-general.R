@@ -114,8 +114,9 @@ cancel_request <- function(self, params) {
         check_implementation_requests(self, cancel_id = request_id)
     }
     if (!is.null(self$index_requests)) {
+        if (!is.null(self$editor_index_requests)) self$editor_index_requests$pop(request_key, NULL)
         request <- self$index_requests$pop(request_key, NULL)
-        if (!is.null(request$workspace)) request$workspace$index$prune_pending <- TRUE
+        if (!is.null(request$workspace) && is.null(request$lens_scan)) request$workspace$index$prune_pending <- TRUE
         if (!is.null(request)) self$deliver(ResponseErrorMessage$new(request$id, "RequestCancelled", "Request cancelled by client"))
     }
     for (uri in self$pending_replies$keys()) {

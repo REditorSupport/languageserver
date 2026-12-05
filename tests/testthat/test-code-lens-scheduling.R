@@ -1,0 +1,272 @@
+LensInputServer <- R6::R6Class("LensInputServer", inherit = PolicyServer,
+    public = list(
+        input = NULL,
+        fetch = function(...) if (!is.null(self$input) && self$input$size()) self$input$pop()
+    ))
+
+lens_package_fixture <- function(editing = c("#' @param value_hint A value to display.",
+        "stat <- function(value_hint) value_hint", "stat(3L)")) {
+    root <- withr::local_tempdir(.local_envir = parent.frame())
+    dir.create(file.path(root, "R"))
+    writeLines("Package: lensschedule", file.path(root, "DESCRIPTION"))
+    paths <- file.path(root, "R", c("owner.R", "peer.R", "editing.R"))
+    owner <- c("Counter <- R6::R6Class('Counter', public = list(", "    get = function(value) value", "))",
+        "plain <- function(x) x + 1L", "plain(20L)", "Counter$new()$get(1L)", "Counter$new()$get(2L)")
+    peer <- c("Other <- R6::R6Class('Other', public = list(get = function(...) NULL))",
+        "Other$new()$get(3L)", "plain(4L)", "other <- list(get = function(...) NULL)",
+        "other$get(5L)", "Other$new()$get(6L)", "Other$new()$get(7L)")
+    for (i in seq_along(paths)) writeLines(list(owner, peer, editing)[[i]], paths[[i]])
+    w <- policy_workspace(root)
+    s <- LensInputServer$new(w)
+    s$input <- collections::queue()
+    s$register_handlers()
+    s$load_workspace(w)
+    doc <- policy_open(s, paths[[1L]])
+    edit <- policy_open(s, paths[[3L]])
+    policy_drain(s)
+    while (s$resolve_task_manager$tasks$size()) s$resolve_task_manager$finish()
+    expect_identical(w$index$package_documents, "full")
+    expect_true(w$index$complete())
+    expect_true(w$documents$has(path_to_uri(paths[[2L]])))
+    list(server = s, doc = doc, edit = edit, peer = path_to_uri(paths[[2L]]))
+}
+
+lens_response <- function(server, id) {
+    matches <- Filter(function(x) identical(x$id, id), server$replies)
+    if (length(matches)) {
+        expect_length(matches, 1L)
+        matches[[1L]]
+    }
+}
+
+# Count the actual receiver proofs. A zero budget still advances one unit and
+# makes yielding deterministic on both fast machines and slow check workers.
+lens_proof_counter <- function() {
+    count <- new.env(parent = emptyenv())
+    count$value <- 0L
+    original <- member_navigation_access
+    testthat::local_mocked_bindings(member_navigation_access = function(...) {
+        count$value <- count$value + 1L
+        original(...)
+    }, .package = "languageserver", .env = parent.frame())
+    count
+}
+
+lens_step <- function(server, count) {
+    before <- count$value
+    server$process_index_requests(time_budget_ms = 0)
+    expect_lte(count$value - before, 1L)
+}
+
+lens_finish <- function(server, count, ids) {
+    for (i in seq_len(500L)) {
+        if (is.null(server$index_requests) || !server$index_requests$size()) break
+        lens_step(server, count)
+    }
+    expect_true(is.null(server$index_requests) || !server$index_requests$size())
+    lapply(ids, function(id) {
+        reply <- lens_response(server, id)
+        expect_false(is.null(reply))
+        reply
+    })
+}
+
+lens_commands <- function(f, lenses) {
+    symbols <- vapply(lenses, function(lens) lens$data$symbol, "")
+    expect_setequal(symbols, c("get", "plain"))
+    expected <- list(get = list(uri = rep(f$doc$uri, 2L), lines = c(6L, 7L), col = 15L, end = 18L),
+        plain = list(uri = c(f$doc$uri, f$peer), lines = c(5L, 3L), col = 1L, end = 6L))
+    for (name in names(expected)) {
+        data <- expected[[name]]
+        command <- lenses[[match(name, symbols)]]$command
+        expect_identical(command$title, "2 calls")
+        expect_identical(command$command, "editor.action.peekLocations")
+        sites <- command$arguments[[3L]]
+        expect_length(sites, 2L)
+        ranges <- lapply(sites, `[[`, "range")
+        paths <- vapply(data$uri, function(uri) vscode_command_uri(uri)$path, "", USE.NAMES = FALSE)
+        expect_equal(vapply(sites, function(x) x$uri$path, ""), paths)
+        expect_equal(vapply(ranges, `[[`, integer(1L), "startLineNumber"), data$lines)
+        expect_equal(vapply(ranges, `[[`, integer(1L), "endLineNumber"), data$lines)
+        expect_equal(vapply(ranges, `[[`, integer(1L), "startColumn"), rep(data$col, 2L))
+        expect_equal(vapply(ranges, `[[`, integer(1L), "endColumn"), rep(data$end, 2L))
+    }
+}
+
+test_that("prepared R6 CodeLens resolves yield to another editor and keep exact call locations", {
+    policy_settings(index_mode = "full", diagnostics = FALSE, member_completion = FALSE, s3_dispatch = FALSE)
+    f <- lens_package_fixture()
+    s <- f$server
+    s$ClientCapabilities <- list(textDocument = list(codeLens = list(resolveSupport = list(properties = "command"))))
+    request <- function(id, method, params) s$handle_request(Request$new(id, method, params))
+    request(1L, "textDocument/codeLens", list(textDocument = list(uri = f$doc$uri)))
+    lenses <- lens_response(s, 1L)$result
+    expect_true(all(vapply(lenses, function(lens) is.null(lens$command), logical(1L))))
+    member <- Filter(function(lens) !is.null(lens$data$memberDefinition), lenses)[[1L]]
+    ordinary <- Filter(function(lens) is.null(lens$data$memberDefinition), lenses)[[1L]]
+    count <- lens_proof_counter()
+    steps <- 0L
+    advance <- advance_code_lens_scan
+    testthat::local_mocked_bindings(advance_code_lens_scan = function(...) {
+        steps <<- steps + 1L
+        advance(...)
+    }, .package = "languageserver")
+    enqueue <- function(id, method, params) s$input$push(Request$new(id, method, params)$to_json())
+    for (id in 2:7) enqueue(id, "codeLens/resolve", member)
+    enqueue(8L, "codeLens/resolve", ordinary)
+    expect_identical(s$process_input(max_messages = 3L), 3L)
+    expect_identical(count$value, 0L)
+    lens_step(s, count)
+    expect_identical(steps, 0L)
+    expect_true(is.null(lens_response(s, 2L)))
+
+    # The next input batch contains both previously queued CodeLens requests
+    # and fresh interactive requests, just as when VS Code switches editors.
+    edit <- list(textDocument = list(uri = f$edit$uri))
+    enqueue(10L, "textDocument/semanticTokens/full", edit)
+    enqueue(11L, "textDocument/hover", c(edit, list(position = position(1L, 31L))))
+    before <- count$value
+    expect_identical(s$process_input(), 6L)
+    expect_identical(count$value, before)
+    expect_gt(length(lens_response(s, 10L)$result$data), 0L)
+    expect_match(paste(lens_response(s, 11L)$result$contents, collapse = " "), "A value to display", fixed = TRUE)
+    expect_true(all(vapply(2:8, function(id) is.null(lens_response(s, id)), logical(1L))))
+    lens_step(s, count)
+    expect_identical(steps, 1L)
+    for (id in 3:7) s$input$push(Notification$new("$/cancelRequest", list(id = id))$to_json())
+    expect_identical(s$process_input(), 5L)
+    expect_true(all(vapply(3:7, function(id) identical(lens_response(s, id)$error$code, ErrorCodes$RequestCancelled), logical(1L))))
+    finished <- lens_finish(s, count, c(2L, 8L))
+    expect_gt(count$value, 1L)
+    lens_commands(f, lapply(finished, `[[`, "result"))
+})
+
+test_that("eager CodeLens requests yield and unfinished scans cancel once on cancellation or edit", {
+    policy_settings(index_mode = "full", diagnostics = FALSE, member_completion = FALSE, s3_dispatch = FALSE)
+    f <- lens_package_fixture()
+    s <- f$server
+    s$ClientCapabilities <- list(textDocument = list(codeLens = list(resolveSupport = list(properties = "range"))))
+    params <- list(textDocument = list(uri = f$doc$uri))
+    send <- function(id) s$handle_request(Request$new(id, "textDocument/codeLens", params))
+    count <- lens_proof_counter()
+    send(1L)
+    expect_true(is.null(lens_response(s, 1L)))
+    expect_identical(count$value, 0L)
+    lens_commands(f, lens_finish(s, count, 1L)[[1L]]$result)
+    expect_gt(count$value, 1L)
+
+    send(2L)
+    lens_step(s, count)
+    cancel_request(s, list(id = 2L))
+    expect_identical(lens_response(s, 2L)$error$code, ErrorCodes$RequestCancelled)
+    send(3L)
+    lens_step(s, count)
+    expect_true(is.null(lens_response(s, 3L)))
+    updated <- c(f$doc$content, "Counter$new()$get(8L)")
+    change <- list(textDocument = list(uri = f$doc$uri, version = 2L),
+        contentChanges = list(list(text = paste(updated, collapse = "\n"))))
+    s$handle_notification(Notification$new("textDocument/didChange", change))
+    expect_identical(f$doc$version, 2L)
+    s$parse_task_manager$finish()
+    expect_identical(f$doc$parse_data$version, 2L)
+    stale <- lens_finish(s, count, 3L)[[1L]]
+    expect_identical(stale$error$code, ErrorCodes$RequestCancelled)
+    send(4L)
+    current <- lens_finish(s, count, 4L)[[1L]]$result
+    member <- Filter(function(lens) !is.null(lens$data$memberDefinition), current)[[1L]]
+    expect_identical(member$data$version, 2L)
+    expect_identical(member$command$title, "3 calls")
+    expect_identical(anyDuplicated(vapply(s$replies, `[[`, integer(1L), "id")), 0L)
+})
+
+test_that("a peer edit replaces locations already copied by a pending call lens", {
+    policy_settings(index_mode = "full", diagnostics = FALSE, member_completion = FALSE, s3_dispatch = FALSE)
+    f <- lens_package_fixture(editing = rep("plain(8L)", 150L))
+    s <- f$server
+    s$handle_request(Request$new(1L, "textDocument/codeLens", list(textDocument = list(uri = f$doc$uri))))
+    lens <- Filter(function(lens) identical(lens$data$symbol, "plain"), lens_response(s, 1L)$result)[[1L]]
+    state <- new.env(parent = emptyenv())
+    state$copied <- 0L
+    original <- indexed_reference_locations
+    testthat::local_mocked_bindings(indexed_reference_locations = function(index, uri, selected) {
+        if (identical(uri, f$edit$uri)) state$copied <- state$copied + length(selected)
+        original(index, uri, selected)
+    }, .package = "languageserver")
+    s$handle_request(Request$new(2L, "codeLens/resolve", lens))
+    count <- lens_proof_counter()
+    for (i in seq_len(100L)) {
+        if (state$copied) break
+        lens_step(s, count)
+    }
+    expect_gt(state$copied, 0L)
+    expect_lt(state$copied, 150L)
+    expect_true(is.null(lens_response(s, 2L)))
+    change <- list(textDocument = list(uri = f$edit$uri, version = 2L),
+        contentChanges = list(list(text = "# new line\nplain(999L)")))
+    s$handle_notification(Notification$new("textDocument/didChange", change))
+    expect_identical(f$doc$version, 1L)
+    expect_identical(f$edit$version, 2L)
+    # A busy parse worker must not allow a scan to publish the old offsets
+    # or a partial count obtained by silently skipping the unparsed source.
+    for (i in seq_len(12L)) lens_step(s, count)
+    expect_true(is.null(lens_response(s, 2L)))
+    s$parse_task_manager$finish()
+    expect_identical(f$edit$parse_data$version, 2L)
+    result <- lens_finish(s, count, 2L)[[1L]]$result
+    expect_identical(result$command$title, "3 calls")
+    sites <- result$command$arguments[[3L]]
+    peer <- Filter(function(x) identical(x$uri$path, vscode_command_uri(f$edit$uri)$path), sites)
+    expect_length(peer, 1L)
+    expect_identical(peer[[1L]]$range$startLineNumber, 2L)
+    for (name in c("doc", "peer")) {
+        uri <- if (name == "doc") f$doc$uri else f$peer
+        hit <- Filter(function(x) identical(x$uri$path, vscode_command_uri(uri)$path), sites)
+        expect_length(hit, 1L)
+        expect_identical(hit[[1L]]$range$startLineNumber, if (name == "doc") 5L else 3L)
+    }
+})
+
+test_that("a newly parsed package owner releases Signature Help ahead of the CodeLens backlog", {
+    policy_settings(index_mode = "auto", diagnostics = FALSE, member_completion = FALSE, s3_dispatch = FALSE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: lenspriority", file.path(root, "DESCRIPTION"))
+    caller <- file.path(root, "R", "caller.R")
+    helper <- file.path(root, "R", "helper.R")
+    writeLines(c("plain <- function() 1L", "plain()", "closed_named_helper(4L)"), caller)
+    writeLines("closed_named_helper <- function(from_owner, extra = 3L) from_owner", helper)
+    w <- policy_workspace(root)
+    s <- PolicyServer$new(w)
+    s$register_handlers()
+    s$load_workspace(w)
+    doc <- policy_open(s, caller)
+    policy_drain(s)
+    while (s$resolve_task_manager$tasks$size()) s$resolve_task_manager$finish()
+    expect_identical(w$index$package_documents, "catalog")
+    expect_false(w$documents$has(path_to_uri(helper)))
+
+    params <- list(textDocument = list(uri = doc$uri))
+    s$handle_request(Request$new(1L, "textDocument/codeLens", params))
+    lens <- lens_response(s, 1L)$result[[1L]]
+    expect_identical(lens$data$symbol, "plain")
+    for (id in 2:7) s$handle_request(Request$new(id, "codeLens/resolve", lens))
+    expect_true(all(vapply(s$index_requests$values(), function(request) !is.null(request$package_request), logical(1L))))
+    s$process_index_requests(time_budget_ms = Inf)
+    expect_true(all(vapply(s$index_requests$values(), function(request) !is.null(request$lens_scan), logical(1L))))
+    s$handle_request(Request$new(8L, "textDocument/signatureHelp", c(params, list(position = position(2L, 21L)))))
+    expect_true(is.null(lens_response(s, 8L)))
+    expect_equal(s$index_requests$size(), 7L)
+    s$process_workspace_documents(max_documents = 1L)
+    s$parse_task_manager$finish()
+    expect_false(w$index$document_pending(path_to_uri(helper)))
+
+    # A zero budget admits one queued request. The six older lens scans are
+    # runnable too, but the editor has been waiting just for this owner.
+    s$process_index_requests(time_budget_ms = 0)
+    signature <- lens_response(s, 8L)$result$signatures[[1L]]
+    expect_identical(signature$label, "closed_named_helper(from_owner, extra = 3L)")
+    expect_true(all(vapply(2:7, function(id) is.null(lens_response(s, id)), logical(1L))))
+    expect_equal(s$index_requests$size(), 6L)
+    for (id in 2:7) cancel_request(s, list(id = id))
+    expect_equal(s$index_requests$size(), 0L)
+})
