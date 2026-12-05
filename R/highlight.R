@@ -4,6 +4,11 @@ DocumentHighlightKind <- list(
     Write = 3
 )
 
+highlight_parse_current <- function(document) {
+    !is.null(document$parse_data) && identical(document$version, document$parse_data$version) &&
+        identical(document$content, document$parsed_content)
+}
+
 document_highlight_xpath <- paste(
     "//SYMBOL[not(preceding-sibling::OP-DOLLAR) and text() = '{token_quote}']",
     "//SYMBOL_FUNCTION_CALL[not(preceding-sibling::OP-DOLLAR) and text() = '{token_quote}']",
