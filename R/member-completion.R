@@ -1825,7 +1825,7 @@ member_resolve_cursor <- function(uri, workspace, document, point, cursor, name 
     # fields can have identical shapes even when declared on different lines.
     if (origins) {
         budget$origin_name <- origin_name
-        budget$declarations <- new.env(parent = emptyenv())
+        budget$declarations <- if (is.null(audit$declarations)) new.env(parent = emptyenv()) else audit$declarations
         budget$document <- document
         budget$documents <- workspace$documents
         budget$s7_implementation <- isTRUE(cursor$s7_implementation)
