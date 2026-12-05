@@ -742,6 +742,119 @@ done:
     return out;
 }
 
+/* A standalone arithmetic read cannot introduce a binding or modify another
+ * statement's syntax. Bound both the line and the amount of tree traversal
+ * before using this proof on the request thread. */
+#define READ_TOKEN_LIMIT 128
+
+SEXP ls_tree_read_expression(SEXP ptr, SEXP position) {
+    DocumentTree *doc = get_document(ptr);
+    int row = Rf_asInteger(position);
+    if (!doc || row < 0 || (uint32_t)row >= doc->line_count) return R_NilValue;
+    uint32_t first = doc->line_starts[row], end = line_end(doc, row);
+    if (end - first > 4096) return R_NilValue;
+    while (first < end && blank(doc->text[first])) first++;
+    while (end > first && blank(doc->text[end - 1])) end--;
+    if (first == end) return R_NilValue;
+    TSTree *tree = current_tree(doc);
+    if (!tree) return R_NilValue;
+    TSNode root = ts_tree_root_node(tree), parameters = {0}, statement = {0};
+    if (ts_node_has_error(root)) return R_NilValue;
+    TSTreeCursor cursor = ts_tree_cursor_new(root);
+    bool direct = false;
+    for (unsigned depth = 0; depth < 64; depth++) {
+        TSNode node = ts_tree_cursor_current_node(&cursor);
+        if (direct && ts_node_start_byte(node) == first && ts_node_end_byte(node) == end) {
+            statement = node;
+            break;
+        }
+        const char *type = ts_node_type(node);
+        direct = !strcmp(type, "program") || !strcmp(type, "braced_expression");
+        if (!strcmp(type, "function_definition")) {
+            /* A local binding can shadow a formal from an outer function. */
+            if (!ts_node_is_null(parameters)) break;
+            parameters = ts_node_child_by_field_name(node, "parameters", 10);
+        } else if (!direct) {
+            if (strcmp(type, "binary_operator")) break;
+            TSNode lhs = ts_node_child_by_field_name(node, "lhs", 3);
+            TSNode rhs = ts_node_child_by_field_name(node, "rhs", 3);
+            TSNode op = ts_node_child_by_field_name(node, "operator", 8);
+            if (ts_node_is_null(lhs) || ts_node_is_null(rhs) || ts_node_is_null(op) ||
+                    strcmp(ts_node_type(lhs), "identifier") || strcmp(ts_node_type(rhs), "function_definition") ||
+                    (strcmp(ts_node_type(op), "<-") && strcmp(ts_node_type(op), "="))) break;
+        }
+        if (ts_tree_cursor_goto_first_child_for_byte(&cursor, first) < 0) break;
+    }
+    ts_tree_cursor_delete(&cursor);
+    if (ts_node_is_null(statement)) return R_NilValue;
+
+    TSNode formals[READ_TOKEN_LIMIT];
+    unsigned nformals = 0;
+    if (!ts_node_is_null(parameters)) {
+        unsigned n = ts_node_named_child_count(parameters);
+        if (n > READ_TOKEN_LIMIT) return R_NilValue;
+        for (unsigned i = 0; i < n; i++) {
+            TSNode param = ts_node_named_child(parameters, i);
+            if (strcmp(ts_node_type(param), "parameter")) continue;
+            TSNode name = ts_node_child_by_field_name(param, "name", 4);
+            if (ts_node_is_null(name) || doc->text[ts_node_start_byte(name)] == '`') return R_NilValue;
+            formals[nformals++] = name;
+        }
+    }
+
+    TSNode tokens[READ_TOKEN_LIMIT];
+    int kinds[READ_TOKEN_LIMIT], count = 0;
+    cursor = ts_tree_cursor_new(statement);
+    for (;;) {
+        TSNode node = ts_tree_cursor_current_node(&cursor);
+        const char *type = ts_node_type(node);
+        if (!strcmp(type, "binary_operator") || !strcmp(type, "unary_operator")) {
+            if (ts_tree_cursor_goto_first_child(&cursor)) continue;
+            goto decline;
+        }
+        if (count == READ_TOKEN_LIMIT || ts_node_is_missing(node)) goto decline;
+        uint32_t start = ts_node_start_byte(node), width = ts_node_end_byte(node) - start;
+        int kind;
+        if (!strcmp(type, "identifier") && doc->text[start] != '`') {
+            /* The pipe placeholder and ... have distinct R token modifiers. */
+            if (doc->text[start] == '_' || (width >= 2 && !memcmp(doc->text + start, "..", 2))) goto decline;
+            kind = 0;
+            for (unsigned i = 0; i < nformals; i++) {
+                uint32_t name = ts_node_start_byte(formals[i]);
+                if (ts_node_end_byte(formals[i]) - name == width &&
+                        !memcmp(doc->text + name, doc->text + start, width)) kind = 1;
+            }
+        } else if (!strcmp(type, "integer") || !strcmp(type, "float") || !strcmp(type, "complex")) {
+            kind = 2;
+        } else if (width == 1 && strchr("+-*/^", doc->text[start])) {
+            kind = 3;
+        } else goto decline;
+        tokens[count] = node;
+        kinds[count++] = kind;
+        while (!ts_tree_cursor_goto_next_sibling(&cursor)) {
+            if (!ts_tree_cursor_goto_parent(&cursor)) goto finished;
+        }
+    }
+decline:
+    ts_tree_cursor_delete(&cursor);
+    return R_NilValue;
+finished:
+    ts_tree_cursor_delete(&cursor);
+    SEXP values = PROTECT(Rf_allocMatrix(INTSXP, 3, count));
+    TSPoint previous = {(uint32_t)row, 0};
+    int units = 0, point[2];
+    for (int i = 0; i < count; i++) {
+        selection_endpoint(doc, ts_node_start_point(tokens[i]), &previous, &units, point);
+        int col = units;
+        selection_endpoint(doc, ts_node_end_point(tokens[i]), &previous, &units, point);
+        INTEGER(values)[3*i] = col;
+        INTEGER(values)[3*i + 1] = units - col;
+        INTEGER(values)[3*i + 2] = kinds[i];
+    }
+    UNPROTECT(1);
+    return values;
+}
+
 SEXP ls_tree_selection(SEXP ptr, SEXP position) {
     DocumentTree *doc = get_document(ptr);
     TSPoint point;
