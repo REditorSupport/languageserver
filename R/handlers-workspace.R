@@ -277,6 +277,7 @@ workspace_did_change_watched_files <- function(self, params) {
             logger$info("load", path)
             doc <- Document$new(uri, language = "r", version = NULL, content = read_text_lines(path))
             existing <- workspace$documents$get(uri, NULL)
+            workspace_track_source(existing)
             workspace$documents$set(uri, doc)
             if (!is.null(existing)) s3_release_hint_document(self, workspace, uri, existing)
             self$text_sync(uri, document = doc, parse = TRUE)
