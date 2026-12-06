@@ -1,3 +1,10 @@
+test_that("Package metadata sorts paths returned in the native encoding", {
+    paths <- file.path("caf\u00e9", c("b.rdb", "a.rdb"))
+    native <- iconv(paths, from = "UTF-8", to = "", mark = FALSE)
+    skip_if(anyNA(native), "Path is unavailable in this locale")
+    expect_identical(package_metadata_sort(native), rev(paths))
+})
+
 test_that("Persistent package models survive reads and recover from corrupt cache files", {
     # Starts subprocesses; too slow and timing-sensitive for CRAN machines.
     skip_on_cran()

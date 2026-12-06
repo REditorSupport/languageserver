@@ -1370,7 +1370,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                     directory, all.files = TRUE, no.. = TRUE,
                     full.names = TRUE), error = function(e) character())
                 if (!length(entries)) next
-                entries <- sort(entries, method = "radix")
+                entries <- sort(enc2utf8(entries), method = "radix")
                 info <- file.info(entries)
                 # Discovery roots are absolute, so list.files() returns absolute
                 # paths too. Batch the fs calculations instead of repeatedly
