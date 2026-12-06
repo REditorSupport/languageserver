@@ -514,6 +514,15 @@ text_document_document_highlight  <- function(self, id, params) {
     workspace <- self$get_workspace(uri)
     document <- workspace$documents$get(uri, NULL)
     if (is.null(document)) return(self$deliver(Response$new(id = id, result = NULL)))
+    if (reply_parse_failure(self, id, document)) return(invisible(NULL))
+    if (!highlight_parse_current(document)) {
+        # The client may ask only once at this cursor position. Old ranges
+        # and an empty answer from a missing parse both clear its decorations.
+        queue <- self$pending_replies$get(uri)[["textDocument/documentHighlight"]]
+        queue$push(list(id = id, version = document$version, params = params))
+        if (is.function(self$parse_task_manager$promote)) self$parse_task_manager$promote(uri)
+        return(invisible(NULL))
+    }
     point <- document$from_lsp_position(params$position)
     self$deliver(document_highlight_reply(id, uri, workspace, document, point))
 }

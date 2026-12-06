@@ -314,6 +314,11 @@ member_navigation_prefix_indices <- function(index, name) {
     member_navigation_indices(index, prefixes)
 }
 
+member_navigation_formal_tags <- function(index, name) {
+    candidates <- member_navigation_prefix_indices(index, name)
+    candidates[index$kind[candidates] == "tag"]
+}
+
 member_navigation_key <- function(loc) {
     if (is.null(loc)) return("")
     paste(loc$uri, loc$range$start$line, loc$range$start$character,
@@ -934,8 +939,7 @@ member_navigation_occurrences <- function(workspace, owner, name, uris, formal =
             candidates <- member_navigation_call_indices(idx, name)
             tags <- integer()
         } else if (formal) {
-            candidates <- member_navigation_prefix_indices(idx, name)
-            candidates <- candidates[idx$kind[candidates] == "tag"]
+            candidates <- member_navigation_formal_tags(idx, name)
             tags <- integer()
         } else {
             hits <- member_navigation_indices(idx, name)

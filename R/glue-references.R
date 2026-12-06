@@ -69,6 +69,11 @@ glue_reference_catalog <- function(document) {
     catalog
 }
 
+glue_reference_groups <- function(catalog, name) {
+    if (is.null(name)) return(seq_along(catalog$groups))
+    union(catalog$uncertain, get0(name, catalog$by_name, inherits = FALSE, ifnotfound = integer()))
+}
+
 # Fully parse only the selected expressions. Plain reads and calls need a
 # token table; closure/assignment scopes and recovery use the provider parser.
 #' @inheritParams server-objects
@@ -156,8 +161,7 @@ glue_reference_tokens <- function(document, fragment) {
 glue_reference_facts <- function(document, name = NULL, call_row = NULL) {
     catalog <- glue_reference_catalog(document)
     if (is.null(catalog)) return(list())
-    groups <- if (is.null(name)) seq_along(catalog$groups) else union(catalog$uncertain,
-        get0(name, catalog$by_name, inherits = FALSE, ifnotfound = integer()))
+    groups <- glue_reference_groups(catalog, name)
     call_row <- call_row[!is.na(call_row) & call_row > 0L]
     if (length(call_row)) groups <- intersect(groups, catalog$call_group[call_row])
     selected <- as.integer(unlist(catalog$groups[groups], use.names = FALSE))
