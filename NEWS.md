@@ -1,5 +1,9 @@
 # languageserver (development version)
 
+- Go to Definition can follow an edited arithmetic read to an unshadowed
+  parameter or an unambiguous scalar binding in the same document while its
+  semantic analysis is pending.
+
 - Fix startup and workspace indexing when the R library or workspace path
   contains non-ASCII characters (#943).
 

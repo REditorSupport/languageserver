@@ -1199,29 +1199,34 @@ semantic_pending_full <- function(parsed, document, workspace = NULL) {
     result
 }
 
-# An old statement is safe to replace in a larger viewport only if it was
-# itself an independent read. Checking the enclosing R expression protects
-# continuations and multiline strings whose physical line looks like code.
-semantic_read_scope <- function(parsed, text, row) {
+# Verify using the accepted R index that the previous text occupied one
+# complete root or direct brace statement. Matching the full physical range
+# excludes strings, continued assignments, and argument subexpressions.
+read_statement_row <- function(parsed, text, row) {
     if (nchar(text, type = "bytes") > 4096L ||
-            !grepl("^[[:alnum:]_.+*/^[:blank:]-]+$", text)) return(NULL)
+            !grepl("^[[:alnum:]_.+*/^[:blank:]-]+$", text)) return(0L)
     first <- as.integer(regexpr("[^[:blank:]]", text))
-    if (first < 1L) return(NULL)
+    if (first < 1L) return(0L)
     last <- nchar(sub("[[:blank:]]+$", "", text))
     syntax <- parsed$syntax_data
     node <- navigation_token(parsed, row + 1L, first, prefer_start = TRUE)
     for (depth in seq_len(64L)) {
         if (!length(node) || !node || syntax$line1[[node]] != row + 1L ||
-                syntax$line2[[node]] != row + 1L) return(NULL)
+                syntax$line2[[node]] != row + 1L) return(0L)
         parent <- syntax$parent_row[[node]]
         if (syntax$token[[node]] == "expr" && syntax$col1[[node]] == first && syntax$col2[[node]] == last) {
-            if (!parent) return(character())
-            child <- syntax$children[[syntax$child_start[[parent]]]]
-            if (syntax$token[[child]] == "'{'") break
+            if (!parent || syntax$token[[syntax$children[[syntax$child_start[[parent]]]]]] == "'{'") return(node)
         }
         node <- parent
     }
-    if (depth == 64L) return(NULL)
+    0L
+}
+
+semantic_read_scope <- function(parsed, text, row) {
+    node <- read_statement_row(parsed, text, row)
+    if (!node) return(NULL)
+    syntax <- parsed$syntax_data
+    parent <- syntax$parent_row[[node]]
     # In a large file the changed line can be parsed independently once we
     # know the original statement boundary and the formals in scope. Other
     # ancestors can introduce a loop variable, a nested scope or a mask.
@@ -1247,6 +1252,17 @@ semantic_read_scope <- function(parsed, text, row) {
     NULL
 }
 
+# Parse the changed read with the formals of its verified enclosing scope.
+# The resulting token spans use the editor's UTF-16 columns.
+tree_read_fragment <- function(text, scope) {
+    if (nchar(text, type = "bytes") > 4096L) return(NULL)
+    fragment <- if (length(scope)) c(paste0("function(", paste(scope, collapse = ","), ") {"), text, "}") else text
+    tree <- tree_sitter_foreground(fragment)
+    if (is.null(tree)) return(NULL)
+    on.exit(tree_sitter_release(list(tree)))
+    .Call("ls_tree_read_expression", tree, as.integer(length(scope) > 0L), PACKAGE = "languageserver")
+}
+
 # Serve a bounded row from the current tree. Only merge neighboring rows
 # from an accepted snapshot when the edit preserved their semantic context.
 semantic_tree_range <- function(document, parsed, range) {
@@ -1267,11 +1283,7 @@ semantic_tree_range <- function(document, parsed, range) {
         semantic_read_scope(parsed, document$parsed_content[[row + 1L]], row)
     }
     if (!is.null(scope)) {
-        fragment <- if (length(scope)) c(paste0("function(", paste(scope, collapse = ","), ") {"), text, "}") else text
-        tree <- tree_sitter_foreground(fragment)
-        if (is.null(tree)) return(NULL)
-        on.exit(tree_sitter_release(list(tree)), add = TRUE)
-        spans <- .Call("ls_tree_read_expression", tree, as.integer(length(scope) > 0L), PACKAGE = "languageserver")
+        spans <- tree_read_fragment(text, scope)
     } else {
         if (!one_line || first != row) return(NULL)
         session <- document_tree_session(document, row)
