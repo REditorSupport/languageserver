@@ -133,12 +133,29 @@ test_that("CLI descendants stop on cancellation, supersession, shutdown, worker 
     }
     for (mode in c("cancel", "supersede", "stop", "worker_death", "timeout")) {
         marker <- file.path(withr::local_tempdir(), "ready.rds")
-        request <- cli_fixture_request(timeout = if (mode == "timeout") 1.5 else 30)
+        request <- cli_fixture_request(timeout = 30)
+        args <- list(request = request, arguments = c("--vanilla", script, marker))
+        target <- package_call(backend_cli_run)
+        if (mode == "timeout") {
+            # Exercise timeout cleanup once both real processes are observable.
+            # Slow R startup must not consume the deadline before the fixture is ready.
+            args$expire <- paste0(marker, ".expire")
+            target <- function(request, arguments, expire) {
+                runner <- getFromNamespace("backend_cli_run", "languageserver")
+                clock <- function() {
+                    now <- base::proc.time()
+                    if (file.exists(expire)) now[[3L]] <- now[[3L]] + request$timeout + 1
+                    now
+                }
+                environment(runner) <- list2env(list(proc.time = clock), parent = environment(runner))
+                runner(request, arguments)
+            }
+        }
         manager <- TaskManager$new(paste("CLI", mode), use_session = TRUE,
             min_idle_sessions = 0, max_running_tasks = 1)
         withr::defer(manager$stop())
-        manager$add_task("cli", create_task(package_call(backend_cli_run),
-                list(request = request, arguments = c("--vanilla", script, marker)),
+        outcome <- new.env(parent = emptyenv())
+        manager$add_task("cli", create_task(target, args, error = function(e) outcome$error <- conditionMessage(e),
                 track_descendants = TRUE))
         deadline <- Sys.time() + 10
         while (!file.exists(marker) && Sys.time() < deadline) {
@@ -148,12 +165,11 @@ test_that("CLI descendants stop on cancellation, supersession, shutdown, worker 
         }
         expect_true(file.exists(marker), info = mode)
         if (!file.exists(marker)) next
-        # Timeout may have already reaped the tree. Use the creation times
-        # recorded by the live fixture rather than looking up or reusing PIDs.
+        # Use recorded creation times to distinguish the fixture from a reused PID.
         tree <- readRDS(marker)
         handles <- Map(ps::ps_handle, tree$pids, tree$started)
         withr::defer(for (handle in handles) try(ps::ps_kill(handle), silent = TRUE))
-        if (mode != "timeout") expect_true(all(vapply(handles, alive, logical(1L))), info = mode)
+        expect_true(all(vapply(handles, alive, logical(1L))), info = mode)
         Sys.sleep(0.05)
         manager$check_tasks()
         switch(mode,
@@ -162,13 +178,15 @@ test_that("CLI descendants stop on cancellation, supersession, shutdown, worker 
             stop = manager$stop(),
             worker_death = manager$.__enclos_env__$private$running_tasks$get("cli")$
                 .__enclos_env__$private$session$kill(grace = 0, close_connections = FALSE),
-            timeout = NULL)
+            timeout = file.create(args$expire))
         deadline <- Sys.time() + 5
-        while (any(vapply(handles, alive, logical(1L))) && Sys.time() < deadline) {
+        while ((any(vapply(handles, alive, logical(1L))) || (mode == "timeout" && manager$has("cli"))) &&
+                Sys.time() < deadline) {
             manager$check_tasks()
             Sys.sleep(0.02)
         }
         expect_false(any(vapply(handles, alive, logical(1L))), info = mode)
+        if (mode == "timeout") expect_match(outcome$error, "timed out")
         manager$stop()
     }
 })
