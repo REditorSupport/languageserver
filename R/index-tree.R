@@ -13,8 +13,17 @@ index_tree_parse <- function(content, records) {
         if (!.Call("ls_source_index_agrees", expressions, targets, spans, PACKAGE = "languageserver")) return(NULL)
     }
 
-    items <- lapply(seq_along(expressions), function(i) list(expr = expressions[[i]],
-        start = spans[1:2, i], end = spans[3:4, i]))
+    # Direct Tree-sitter assignments have no computed targets, registrations
+    # or function declarations. Group their chronological S3 records by
+    # interned target once, sharing the physical positions with the items.
+    keys <- if (!is.null(records[[3L]])) unique(targets)
+    groups <- if (length(keys)) match(targets, keys)
+    projected <- .Call("ls_source_index_items", expressions, spans, groups, PACKAGE = "languageserver")
+    binding_index <- if (length(keys)) {
+        histories <- list2env(stats::setNames(projected[[2L]], keys), parent = emptyenv(), hash = TRUE, size = 29L)
+        list(histories = as.list(histories, all.names = TRUE), functions = list(), imports = list(),
+            registrations = list(), aliases = unique(targets[projected[[3L]]]))
+    }
     binding <- which(!is.na(targets))
     # Last assignments win while the first occurrence fixes result order.
     last_assignment <- function(ids) {
@@ -43,8 +52,9 @@ index_tree_parse <- function(content, records) {
         })
         names(functions) <- targets[ids]
     }
+    catalog <- if (length(keys)) projected[[4L]] else catalog_declaration_file(expressions)
     list(definitions = definitions, functions = functions, s4_declarations = list(),
-        catalog_declarations = catalog_declaration_file(expressions),
+        catalog_declarations = catalog,
         source_specs = index_source_specs(expressions), reference_tags = index_reference_tags(expressions),
-        member_data = list(items = items))
+        member_data = list(items = projected[[1L]], binding_index = binding_index))
 }
