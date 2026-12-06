@@ -68,18 +68,22 @@ member_lookup <- function(x, key) {
     if (is.null(x) || !is.character(key) || length(key) != 1L || is.na(key) || !nzchar(key)) {
         return(NULL)
     }
-    # Lists and environments return NULL for absent names. Avoid scanning
-    # large namespace maps twice for each syntax node.
-    if (is.list(x) || is.environment(x)) return(x[[key]])
+    # All three lookups return NULL for a missing name. Avoid scanning the
+    # whole table before asking the paged view for one record.
+    if (is.list(x) || is.environment(x) || inherits(x, "member_metadata_records")) return(x[[key]])
     if (!key %in% names(x)) return(NULL)
     x[[key]]
+}
+
+member_metadata_view <- function(metadata, package) {
+    if (is.function(metadata$view)) metadata$view(package) else metadata$get(package)
 }
 
 member_namespace_index <- function(index, package) {
     value <- member_lookup(index$namespace_indices, package)
     if (is.null(value) && identical(package, index$package)) return(index)
     if (isTRUE(value$.metadata_lazy)) {
-        value <- index$namespace_metadata$get(package)
+        value <- member_metadata_view(index$namespace_metadata, package)
         index$namespace_indices[package] <- list(value)
     }
     value
@@ -1333,7 +1337,7 @@ member_infer <- function(
         env
     }
     apply_function <- function(key = NULL, self = NULL, actuals = list(),
-        fn = NULL, lexical = package_env, dispatch = NULL, r6_initialize = FALSE, fallback_result = NULL) {
+        fn = NULL, lexical = member_record_values(package_env), dispatch = NULL, r6_initialize = FALSE, fallback_result = NULL) {
         # A local function looks up attached objects when its body runs.
         # Its captured assignments still carry their own evaluation positions.
         if (is.null(key) && !is.null(lexical$.__member_position__) && length(index$attachment_history)) {
@@ -1412,7 +1416,7 @@ member_infer <- function(
         }
         delegated <- member_lookup(index$delegation, key)
         if (!is.null(delegated) && !is.null(self)) {
-            scope <- package_env
+            scope <- member_record_values(package_env)
             scope[delegated$receiver] <- list(self)
             if (!is.null(delegated$variable)) scope[delegated$variable] <- list(member_value(function_key = delegated$original))
             for (name in names(delegated$captures)) scope[name] <- list(infer(delegated$captures[[name]], scope))
@@ -2166,7 +2170,7 @@ member_infer <- function(
         # Keep package evaluation isolated, but resolve a visible source S3
         # method in the caller's dispatch context before crossing namespaces.
         namespace_call <- function(values) {
-            env <- package_index$package_roots
+            env <- member_record_values(package_index$package_roots)
             target <- callee
             target$metadata <- NULL
             env$.__member_callee__ <- target

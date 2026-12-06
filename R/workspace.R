@@ -60,11 +60,20 @@ workspace_document_uris <- function(workspace, uri = NULL) {
     }
 }
 
+workspace_track_source <- function(doc, clock = NULL) {
+    if (!inherits(doc, "Document") || identical(doc$source_clock, clock)) return(invisible(NULL))
+    document_source_changed(doc)
+    doc$source_clock <- clock
+    document_source_changed(doc)
+    invisible(NULL)
+}
+
 # Release dependencies from either side when a source is removed or replaced.
 #' @inheritParams server-objects
 #' @noRd
 workspace_remove_document <- function(self, workspace, uri) {
-    doc <- workspace$documents$remove(uri)
+    doc <- workspace$documents$pop(uri)
+    workspace_track_source(doc)
     s3_release_hint_document(self, workspace, uri, doc)
     doc
 }
@@ -191,6 +200,7 @@ ByteLruCache <- R6::R6Class(
             private$max_entries <- max(as.integer(max_entries), 1L)
         },
         has = function(key) private$entries$has(key),
+        peek = function(key, default = NULL) private$entries$get(key, default),
         get = function(key, default = NULL) {
             if (!private$entries$has(key)) return(default)
             value <- private$entries$pop(key)
@@ -258,6 +268,50 @@ MemberMetadataCache <- R6::R6Class(
             }
             TRUE
         },
+        decoded_part = function(id, raw) {
+            if (private$indexes$has(id)) return(private$indexes$get(id))
+            value <- member_page_values(raw)
+            private$indexes$set(id, value)
+            value
+        },
+        page_reader = function(key, revision, field) {
+            prefix <- paste0(":", revision, ":", field, ":")
+            force(key)
+            function(i, raw) {
+                # Old request-local snapshots still read their original pages,
+                # but cannot put them back into the cache after replacement.
+                if (!identical(private$snapshots$peek(key)$revision, revision)) return(member_page_values(raw))
+                private$decoded_part(paste0(prefix, i), raw)
+            }
+        },
+        restore = function(key, entry, lazy) {
+            if (!length(entry$maps)) return(member_page_values(entry$compressed))
+            header_key <- paste0(":", entry$revision, ":header")
+            value <- if (lazy) private$decoded_part(header_key, entry$compressed) else member_page_values(entry$compressed)
+            fields <- intersect(entry$fields, member_metadata_catalog_fields)
+            value[fields] <- entry$catalog[fields]
+            for (name in names(entry$maps)) {
+                map <- entry$maps[[name]]
+                if (lazy) {
+                    value[[name]] <- member_record_view(map, private$page_reader(key, entry$revision, name))
+                } else {
+                    value[[name]] <- stats::setNames(do.call(c, lapply(map$pages, member_page_values)), names(map$slots))
+                }
+            }
+            value[entry$fields]
+        },
+        discard_parts = function() {
+            live <- vapply(private$snapshots$keys(), function(key) {
+                as.character(private$snapshots$peek(key)$revision)
+            }, "")
+            for (id in private$indexes$keys()) {
+                if (startsWith(id, ":")) {
+                    if (!sub("^:([0-9]+):.*", "\\1", id) %in% live) private$indexes$remove(id)
+                } else if (!private$snapshots$has(id)) {
+                    private$indexes$remove(id)
+                }
+            }
+        },
         summary_cache = function(key) {
             cache <- private$summaries$pop(key, NULL)
             if (is.null(cache)) cache <- new.env(parent = emptyenv())
@@ -272,7 +326,9 @@ MemberMetadataCache <- R6::R6Class(
         initialize = function(max_bytes, max_entries = 16L) {
             private$cache_identity <- new.env(parent = emptyenv())
             private$snapshots <- ByteLruCache$new(max_bytes, max_entries)
-            private$indexes <- ByteLruCache$new(max_bytes, max_entries)
+            # Full decoded indexes and small pages share the same byte limit.
+            # The number of full indexes is bounded by the resident snapshots.
+            private$indexes <- ByteLruCache$new(max_bytes, max_entries * 8)
             private$summaries <- collections::ordered_dict()
             private$max_summary_bytes <- min(max(as.numeric(max_bytes), 0), 4 * 1024^2)
         },
@@ -284,9 +340,17 @@ MemberMetadataCache <- R6::R6Class(
             if (private$indexes$has(key)) return(private$indexes$get(key))
             # Snapshots were validated on insertion. Restoring their unchanged
             # syntax need not hash every package definition on each request.
-            value <- unserialize(memDecompress(snapshot$compressed, "gzip"))
+            value <- private$restore(key, snapshot, lazy = FALSE)
             value$cache <- cache
             private$indexes$set(key, value)
+            value
+        },
+        view = function(key, default = NULL) {
+            entry <- private$snapshots$get(key, NULL)
+            if (is.null(entry)) return(default)
+            if (!length(entry$maps)) return(self$get(key, default))
+            value <- private$restore(key, entry, lazy = TRUE)
+            value$cache <- private$summary_cache(key)
             value
         },
         catalog = function(key) {
@@ -305,25 +369,19 @@ MemberMetadataCache <- R6::R6Class(
             snapshot$cache <- NULL
             # Selection, imports and dispatch need only this compact catalog.
             # Keep it in the snapshot budget without decoding function bodies.
-            fields <- c("package", "identity", "generation", "roots", "exports", "namespace_exports", "namespace_roots", "classes", "class_scope", "symbol_scope",
-                "s4_classes", "s4_dependencies", "s7_dependencies", "s7_capabilities", "dataset_only", "namespace_attempted",
-                "bounded_s7_exports", "error", "preparation_error",
-                "subset_registry", "subset_registry_complete")
-            entry <- list(
-                compressed = memCompress(serialize(snapshot, NULL), "gzip"),
-                catalog = snapshot[intersect(fields, names(snapshot))]
-            )
-            entry$catalog$functions <- Filter(function(name) {
+            catalog <- snapshot[intersect(member_metadata_catalog_fields, names(snapshot))]
+            catalog$functions <- Filter(function(name) {
                 member_head(snapshot$definitions[[name]], "function")
             }, intersect(snapshot$exports, names(snapshot$definitions)))
+            entry <- member_metadata_storage(snapshot, catalog, private$semantic_revision)
             private$snapshots$set(key, entry, protect)
             private$indexes$remove(key)
             private$summaries$pop(key, NULL)
             if (self$has(key)) {
                 value$cache <- private$summary_cache(key)
-                private$indexes$set(key, value, protect)
+                if (!length(entry$maps)) private$indexes$set(key, value, protect)
             }
-            for (expired in setdiff(private$indexes$keys(), self$keys())) private$indexes$remove(expired)
+            private$discard_parts()
             for (expired in setdiff(private$summaries$keys(), self$keys())) private$summaries$remove(expired)
             invisible(value)
         },
@@ -331,6 +389,7 @@ MemberMetadataCache <- R6::R6Class(
             if (self$has(key)) private$semantic_revision <- private$semantic_revision + 1L
             private$snapshots$remove(key)
             private$indexes$remove(key)
+            private$discard_parts()
             private$summaries$pop(key, NULL)
             invisible(NULL)
         },
@@ -494,9 +553,12 @@ Workspace <- R6::R6Class("Workspace",
         analysis_caches = NULL,
         s3_metadata = NULL,
         s3_revision = 0L,
+        source_clock = NULL,
         s3_hint_workers = NULL,
 
         initialize = function(root, open_documents_only = FALSE, package_context = NULL) {
+            self$source_clock <- new.env(parent = emptyenv())
+            self$source_clock$revision <- 0
             self$package_context <- package_context
             self$open_documents_only <- open_documents_only
             self$root <- root
@@ -958,7 +1020,7 @@ Workspace <- R6::R6Class("Workspace",
         # An embedded workspace has no closed-file index. Drop aggregate
         # namespaces immediately because their symbol maps retain parse data.
         remove_open_document = function(uri) {
-            self$documents$remove(uri)
+            workspace_track_source(self$documents$pop(uri))
             self$global_env <- GlobalEnv$new(self$documents)
             private$refresh_scope_cache(self$documents$keys())
             self$diagnostics_globals_cache <- NULL
@@ -1091,6 +1153,7 @@ Workspace <- R6::R6Class("Workspace",
 
         update_parse_data = function(uri, parse_data) {
             doc <- self$documents$get(uri)
+            workspace_track_source(doc, self$source_clock)
             previous_parse <- doc$parse_data
             if (is.null(previous_parse)) previous_parse <- doc$superseded_parse_data
             diagnostics_changed <- !identical(previous_parse$nonfuncts, parse_data$nonfuncts) ||

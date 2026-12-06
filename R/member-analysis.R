@@ -131,7 +131,8 @@ member_package_context_required <- function(document, workspace) {
     data <- document$parse_data$member_data
     if (!isTRUE(workspace$index$enabled)) return(FALSE)
     isTRUE(data$package_classes) || (!is.null(data$document_package) &&
-            (isTRUE(data$has_type_hints) || workspace$index$package_has_type_hints(document$uri)))
+            (isTRUE(data$has_type_hints) || workspace$index$package_has_type_hints(document$uri) ||
+                    (is.function(workspace$index$package_has_r6) && workspace$index$package_has_r6(document$uri))))
 }
 
 #' @inheritParams server-objects document
@@ -202,13 +203,37 @@ member_local_binding <- function(expr, bindings, referenced = member_syntax_name
 
 member_local_value <- function(value, index, budget, depth = 0L, trail = character(),
     receiver = NULL, context = NULL) {
-    if (is.null(value$binding_expr) && is.null(value$hint_types) && is.null(value$binding_choices)) return(value)
+    if (is.null(value$binding_expr) && is.null(value$hint_types) && is.null(value$binding_choices) &&
+            is.null(value$binding_r6_write) && is.null(value$binding_direct_write)) return(value)
     cache <- value$binding_cache
     if (!is.null(cache) && exists("value", cache, inherits = FALSE) &&
             (!isTRUE(budget$track_returns) || isTRUE(cache$tracked) ||
                     !isTRUE(cache$value$reason %in% c("unknown_branch", "unknown_union_result")))) return(cache$value)
     before <- budget$advisory_reads
-    result <- if (!is.null(value$binding_choices)) {
+    # Cursor recovery defers writes only to a local with no live alias or
+    # context-binding change. A direct write retains the evaluator and
+    # lexical bindings from its original program point. Compound R6 writes
+    # retain the pre-write binding and affected fields. Both are forced on
+    # demand against this proof's remaining budget. Exhausted or transient
+    # results are never memoized, and the workspace-bearing direct snapshot
+    # must never enter a persistent receiver cache.
+    write <- value$binding_r6_write
+    result <- if (!is.null(value$binding_direct_write)) {
+        update <- value$binding_direct_write
+        scope <- update$env
+        original <- update$index
+        object <- member_infer(as.name(update$name), original, scope, budget = budget)
+        rhs <- member_infer(update$rhs, original, scope, budget = budget)
+        changed <- member_write_container(object, update$field, rhs, update$name, update$origin, original, scope)
+        if (is.null(changed)) {
+            old <- member_completion_value(scope[[update$name]], original, budget)
+            changed <- member_r6_written_value(old, update$field, FALSE)
+        }
+        changed %s3_or% member_value(reason = "unknown_local_write")
+    } else if (!is.null(write)) {
+        old <- member_completion_value(write$before, index, budget)
+        member_r6_written_value(old, write$fields, write$dynamic) %s3_or% member_value(reason = "unknown_local_write")
+    } else if (!is.null(value$binding_choices)) {
         limit <- if (is.null(budget$depth_limit)) 64L else budget$depth_limit
         budget$remaining <- budget$remaining - 1L
         if (budget$remaining < 0L || depth >= limit || isTRUE(budget$exhausted)) {
@@ -335,6 +360,9 @@ member_receiver_cacheable <- function(value, index, budget) {
 }
 
 member_receiver_cache_value <- function(value, index, budget) {
+    # A deferred cursor write retains the evaluator and lexical state of the
+    # source site for this proof. Never serialize that state into a document.
+    if (isTRUE(budget$has_deferred_write)) return(NULL)
     # Source dispatch depends on registrations in other open documents.
     # Unversioned donors also provide only request-local evidence.
     if (!is.null(budget$member_s3_context) || isTRUE(budget$unversioned_s3_sources) ||

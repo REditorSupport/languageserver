@@ -648,6 +648,27 @@ Profiling also verified byte-identical serialization of actual 20,000-symbol
 responses: flat symbols fell from 6,677 to 38.7 ms, and hierarchical symbols from
 9,061 to 38.9 ms. Serializing 200 completion items fell from 19.9 to 0.18 ms.
 
+### Post-edit structural and binding requests
+
+```sh
+python3 inst/benchmarks/typing.py /path/to/library --binding-edits --rounds 5
+```
+
+This stdio replay opens a 1,505-line R script, then alternates a function-body
+read between two scalar bindings and changes the literal on the same line.
+Selection, folding, viewport semantic tokens and Go to Definition are requested
+together. Each JSON row reports the elapsed milliseconds when the reader
+decoded each reply. Open and post-edit timing starts at the corresponding
+notification. Accepted timing starts at the first request of the repeat batch.
+Diagnostics and indexing are off by default.
+
+A full semantic-token request gates the repeat batch. Both the identifier and
+literal change inside the function, so single-token and trailing-line reuse
+cannot satisfy the barrier. The replay checks that its token positions describe
+the new text, compares all four early replies to the accepted replies, and
+checks the definition URI and range, fold ranges, selected literal and token
+roles. Run the same script against each installed revision for comparison.
+
 ## Reproduce
 
 Install the baseline and updated revisions into separate libraries, and run
@@ -730,6 +751,35 @@ over 1 MiB or 65,536 source lines and expired parses use the ordinary provider
 fallback. A later edit can enable the fast path again.
 Background R analysis can still use a full syntax tree.
 
+### UTF-16 and Tree-sitter byte positions
+
+`position-differential.R` compares the installed converters across revisions.
+Run it with `record /tmp/positions.rds` against the preceding library and
+`compare /tmp/positions.rds` against the candidate, using the same R and locale.
+Its seeded inputs include positions between the two UTF-16 units of astral characters,
+combining marks, malformed byte sequences, and cache replacement by a new line.
+
+`Rscript --vanilla inst/benchmarks/position-lookups.R` times complete embedded
+Selection Range replies for distinct cursors on one physical line. It checks
+the selected text boundaries, an enclosing range, and stable reply bytes.
+Five timing batches of 20 warm requests on macOS arm64 (R 4.6.1) gave these
+median times against `e3269108`.
+
+| Source and cursor count | Parent | Indexed offsets |
+| --- | ---: | ---: |
+| Short ASCII, 32 cursors | 1.36 ms | 1.36 ms |
+| 262 KB ASCII, 32 cursors | 18.58 ms | 1.41 ms |
+| 262 KB mixed Unicode, 1 cursor | 1.18 ms | 0.15 ms |
+| 262 KB mixed Unicode, 32 cursors | 33.32 ms | 1.52 ms |
+
+The native converters walk ordered positions together. An open buffer can
+retain one long explicitly encoded line's byte and UTF-16 offsets at every
+128th code point. Unordered dense queries justify a direct table for their
+requested prefix. A document tree keeps a UTF-16 prefix count every 256 bytes
+of one long selected line, so returning parent ranges can skip distant text.
+An edit drops this directory when it alters that line; moving the unchanged
+line updates its row. All six replay response hashes matched the parent.
+
 ## Workspace startup
 
 `workspace-loading.py` generates 3,000 R files with 1,000 lines each and sends
@@ -805,6 +855,22 @@ latency. On the 1,000-call dense reference and rename fixture, master at
 `d1d1e53` returns one location for the first query. With interpolation support
 the same query returns 45, including the declaration.
 
+### Parser scheduling during sustained editing
+
+The parser normally starts ready editor buffers first, followed by closed
+sources needed by a live request and then speculative disk files. With two or
+more workers, at most one fewer than the pool size may parse disk files.
+An urgent request may displace a running speculative file after its cancellation
+grace. The retry keeps the original queue age and may finish without a second
+scheduling interruption. A replacement or cancellation of the file still wins.
+
+Eight starts that bypass the oldest eligible disk file give it the next
+available background turn. The same bound is applied separately when installing
+completed results so a stream of editor callbacks cannot hide a finished disk
+parse. On a single worker a protected disk attempt can delay a new editor parse
+for the remainder of that file. These bounds count scheduling opportunities;
+they do not impose a wall-clock deadline on an individual parse.
+
 ### Package metadata under limited worker concurrency
 
 Run the same package fixture on Windows, macOS or Linux with an installed build.
@@ -868,3 +934,122 @@ from eight to six. Source indexing took 3.14 and 2.98 s respectively. Median
 time to drain every queue rose from 13.93 to 25.14 s. Both builds returned
 all 48 symbols and the open-file outline. The RAM value models admission;
 it does not constrain system memory. Summed RSS can count the same shared pages in multiple processes.
+
+### Structural queries on a retained syntax tree
+
+Run `Rscript --vanilla inst/benchmarks/retained-structure.R` with `R_LIBS`
+pointing at the installed revision. It measures a current Tree-sitter walk,
+projection to 375 FoldingRange records and a declaration rename followed by
+Folding. In two alternating macOS arm64 launches per revision, the native
+walk took 0.95–1.05 ms on the preceding stack and 0.50 ms with numeric
+symbol and field dispatch for arithmetic bodies. With ordinary call bodies
+it took 0.80 and 0.25 ms. Rename plus Folding took 6.40–6.70 and 3.40 ms
+for arithmetic bodies, and 10.45–10.95 and 4.20–4.35 ms for call bodies.
+
+`python3 inst/benchmarks/typing.py /path/to/library --structure-edits --rounds 7`
+replays whole declaration-name edits over stdio in a 3,900-line file with
+260 functions. It requests Selection and Folding together, checks the
+selected identifier and compares every fold to the accepted semantic
+version before sending the next edit. Across two launches per revision,
+median edit-to-decoded Folding was 349.4 ms on the preceding stack and
+7.3 ms when the structural provider reused the current tree. Selection
+was 1.65 and 1.59 ms. All four launches transferred 1,140,600 bytes.
+
+The larger-document path requires an already-current tree, a grammar shape
+the native walker can certify, plain ranges and bounded output. Larger
+files requiring R grammar validation or a new foreground parse continue
+through semantic analysis.
+
+### Indexed source candidates
+
+`Rscript inst/benchmarks/workspace-postings.R 5000 200` times the real
+candidate selector against in-memory summaries with 20 common and 200
+additional distinct names per file. It verifies every returned URI before
+and after a single-file certificate changes. Set `R_LIBS` to the revision.
+This isolates the lookup from file I/O, worker parsing and editor transport.
+The final line reports the marginal retained R heap for the exact-symbol and
+reference indexes together, measured by releasing both after lookup while
+keeping the underlying summaries alive. In a 5,000-file run with 200 extra
+names per file, these indexes retained 2.74 MiB, including 2.49 MiB of masks.
+
+For the stdio replay, run `python3 inst/benchmarks/workspace-loading.py LIB
+--reference-postings --files 1200 --requests 13 --root FIXTURE --cache-dir CACHE`
+on each installation. Use the same dedicated fixture and separate initially
+empty caches. The replay verifies all eight expected URI/ranges, measures
+the first References reply after Workspace Symbols and the open outline are
+available, and reports the median of the next twelve requests.
+
+In the 5,000-file, 200-distinct-name fixture on macOS arm64, first candidate
+lookup took 393 ms on `e3269108` and 33 ms with the transposed Bloom filters.
+Repeated lookup took 348 ms and 0.18 ms. Publishing one certificate change
+and running the query took 378 ms and 0.57 ms. The native filter tests 64
+files at once and verifies positive matches against shared name vectors.
+Filter storage is bounded at 1 KiB per file plus two 64-bit flags per block.
+An updated certificate rebuilds at most one block. Membership changes
+reassign the file ordinals and clear the affected directory.
+
+For the separate 1,200-file stdio workload, first References took 498 and
+348 ms on the cold launches; medians of the next twelve replies were 75 and
+4.8 ms. In fresh processes using each revision's persisted cache, first
+References took 570 and 391 ms and repeat medians were 77 and 5.6 ms.
+All requests returned the same eight complete locations. Each revision had
+one cold and one warm launch with the same fixture. The source inventory
+still took about 8–9 s cold and 5–6 s warm.
+
+### Editing while a package workspace is loading
+
+Run the following from the source checkout using the installation under test.
+
+```sh
+python3 inst/benchmarks/workspace-loading.py /path/to/library --provider-edits \
+  --root /tmp/rls-edit-fixture --cache-dir /tmp/rls-edit-cache --require-early
+```
+
+The default replay generates 48 package files in a dedicated directory. To
+exercise an existing UTF-8 package, use its root and add
+`--source R/completion.R` (or another source). The existing-source mode reads
+the disk files and changes only the text supplied over JSON-RPC. Keep the
+cache outside the workspace. Use separate caches per revision and the same
+fixture path when comparing installations.
+
+A peer document requests package-wide type hierarchy preparation. Once the
+observer sees a running namespace or member worker, the client submits two
+incremental edits and concurrent full and viewport tokens, completion, Hover
+and Signature Help for each version. Distinct callee names, formals, UTF-16
+positions and numeric literals check successful replies; older requests can
+also return explicit cancellation. A mixed completion prefix checks both a
+local formal and a known closed function, including completeness and the
+settled result. Frame-arrival timestamps record each provider separately.
+`--require-early` additionally checks that the latest edit returns all five
+responses while workspace preparation is still busy. The JSON includes
+per-provider latencies, observed worker activity, effective limits and the
+time of the competing request. Each worker sample spans about 100 ms.
+
+To measure editor requests while resolving member code lenses after package
+preparation, run this from the languageserver checkout.
+
+```sh
+python3 inst/benchmarks/workspace-loading.py /path/to/library --provider-edits \
+  --root "$PWD" --cache-dir /tmp/rls-lens-cache --peer R/completion.R \
+  --post-preparation R/workspace.R --source R/highlight.R --require-early
+```
+
+After the package-wide request and three idle samples, the client opens the
+lens source and resolves the first member declaration matching each name in
+`--lens-names` (default `has,get,set,remove,clear,size`). It opens and edits
+the other document 75 ms later. The replay checks the advertised call count
+against each Peek Locations command and records all ranges so two revisions
+can be compared. The probe uses the same version, UTF-16 range and closed-name
+checks as the loading replay. A separate lightweight request measures transport
+latency, with repeat probes until all lenses finish. In this mode
+`--require-early` checks that the first heartbeat and all five current edit
+replies arrive while at least one lens is still outstanding. Select a lens
+batch long enough to overlap the edit. `--max-heartbeat-ms MS` additionally
+enforces a per-probe budget for the entire batch. The JSON reports the sample
+count, p50, p95 and maximum for requests that overlap the lens work, plus
+the slowest probe’s send time relative to the first lens request. A
+request blocked until after the last lens counts in full. A budgeted run
+requires at least one overlapping probe. When the current edit and at least
+one lens have replied with other lenses still outstanding, the client repeats
+viewport tokens and Hover on the unchanged edit. The JSON includes their
+arrival times and `--require-early` also checks these replies when sampled.

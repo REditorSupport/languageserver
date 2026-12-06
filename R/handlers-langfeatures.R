@@ -321,8 +321,13 @@ text_document_completion  <- function(self, id, params) {
         ))
         return(invisible(NULL))
     }
-    self$deliver(completion_reply(id, uri, workspace, document, point,
-            self$ClientCapabilities$textDocument$completion, namespace = namespace))
+    pending <- is.null(namespace) && (current || isTRUE(workspace$index$package_documents %in% c("catalog", "loading"))) &&
+        is.function(self$resolve_task_manager$has) && self$resolve_task_manager$has(uri) &&
+        check_scope(uri, document, point) && identical(completion_token(document, point)$accessor, "")
+    reply <- completion_reply(id, uri, workspace, document, point,
+        self$ClientCapabilities$textDocument$completion, namespace = namespace, pending_namespaces = current && pending)
+    if (pending && !isTRUE(reply$result$isIncomplete)) reply$result$isIncomplete <- TRUE
+    self$deliver(reply)
 }
 
 #' `completionItem/resolve` request handler
@@ -371,7 +376,10 @@ text_document_hover  <- function(self, id, params) {
         ))
         return(invisible(NULL))
     }
-    self$deliver(hover_reply(id, uri, workspace, document, point))
+    reply <- hover_reply(id, uri, workspace, document, point)
+    if (!length(reply$result$contents) && is.function(self$wait_missing_package_read) &&
+            self$wait_missing_package_read(id, "textDocument/hover", params, document)) return(invisible(NULL))
+    self$deliver(reply)
 }
 
 #' `textDocument/signatureHelp` request handler
@@ -406,7 +414,10 @@ text_document_signature_help  <- function(self, id, params) {
         ))
         return(invisible(NULL))
     }
-    self$deliver(signature_reply(id, uri, workspace, document, point, self$ClientCapabilities, call = call))
+    reply <- signature_reply(id, uri, workspace, document, point, self$ClientCapabilities, call = call)
+    if (!length(reply$result$signatures) && is.function(self$wait_missing_package_read) &&
+            self$wait_missing_package_read(id, "textDocument/signatureHelp", params, document)) return(invisible(NULL))
+    self$deliver(reply)
 }
 
 #' `textDocument/definition` request handler
@@ -470,16 +481,27 @@ text_document_implementation <- function(self, id, params) {
 #' Handler to the `textDocument/references` [Request].
 #' @noRd
 text_document_references  <- function(self, id, params) {
-    textDocument <- params$textDocument
-    uri <- uri_escape_unicode(textDocument$uri)
+    reference_request(self, id, params, "textDocument/references")
+}
+
+# Full-index requests can be served immediately or after a workspace scan.
+# The catalog dispatcher calls the same reply path once it has verified and
+# materialized all possible sources for the request.
+reference_request <- function(self, id, params, method) {
+    uri <- uri_escape_unicode(params$textDocument$uri)
     workspace <- self$get_workspace(uri)
     document <- workspace$documents$get(uri, NULL)
     if (is.null(document)) return(self$deliver(Response$new(id = id, result = NULL)))
     if (is.function(self$queue_index_request) &&
-            self$queue_index_request(id, "textDocument/references", params, list(workspace), uri)) return(invisible(NULL))
+            self$queue_index_request(id, method, params, list(workspace), uri)) return(invisible(NULL))
+    self$deliver(reference_request_reply(method, id, uri, workspace, document, params))
+}
+
+reference_request_reply <- function(method, id, uri, workspace, document, params, formal_uris = NULL) {
     point <- document$from_lsp_position(params$position)
-    self$deliver(references_reply(id, uri, workspace, document, point,
-            include_declaration = !isFALSE(params$context$includeDeclaration)))
+    if (identical(method, "textDocument/rename")) return(rename_reply(id, uri, workspace, document, point, params$newName))
+    references_reply(id, uri, workspace, document, point, include_declaration = !isFALSE(params$context$includeDeclaration),
+        formal_uris = formal_uris)
 }
 
 #' `textDocument/documentHighlight` request handler
@@ -553,11 +575,14 @@ text_document_code_lens  <- function(self, id, params) {
     document <- workspace$documents$get(uri, NULL)
     if (is.null(document)) return(self$deliver(Response$new(id = id, result = NULL)))
 
-    reply <- code_lens_reply(
-        id, uri, workspace, document, self$ClientCapabilities)
+    # Build the inexpensive descriptions first. Clients which require eager
+    # commands use the same interruptible scan as codeLens/resolve.
+    reply <- code_lens_reply(id, uri, workspace, document)
     if (is.null(reply)) {
         queue <- self$pending_replies$get(uri)[["textDocument/codeLens"]]
         queue$push(list(id = id, version = document$version, params = params))
+    } else if (length(reply$result) && code_lens_eager(self$ClientCapabilities)) {
+        queue_code_lens_scan(self, id, workspace, uri, reply$result, single = FALSE)
     } else {
         self$deliver(reply)
     }
@@ -570,7 +595,7 @@ text_document_code_lens  <- function(self, id, params) {
 code_lens_resolve  <- function(self, id, params) {
     uri <- params$data$uri
     workspace <- self$get_workspace(uri)
-    self$deliver(code_lens_resolve_reply(id, workspace, params))
+    queue_code_lens_scan(self, id, workspace, uri, list(params), single = TRUE)
 }
 
 
@@ -732,16 +757,7 @@ text_document_on_type_formatting  <- function(self, id, params) {
 #' Handler to the `textDocument/rename` [Request].
 #' @noRd
 text_document_rename <- function(self, id, params) {
-    textDocument <- params$textDocument
-    uri <- uri_escape_unicode(textDocument$uri)
-    workspace <- self$get_workspace(uri)
-    document <- workspace$documents$get(uri, NULL)
-    if (is.null(document)) return(self$deliver(Response$new(id = id, result = NULL)))
-    if (is.function(self$queue_index_request) &&
-            self$queue_index_request(id, "textDocument/rename", params, list(workspace), uri)) return(invisible(NULL))
-    point <- document$from_lsp_position(params$position)
-    newName <- params$newName
-    self$deliver(rename_reply(id, uri, workspace, document, point, newName))
+    reference_request(self, id, params, "textDocument/rename")
 }
 
 #' `textDocument/prepareRename` request handler
@@ -957,7 +973,7 @@ text_document_semantic_tokens_full <- function(self, id, params) {
             params = params
         ))
     } else {
-        self$deliver(reply)
+        deliver_package_tokens(self, reply, workspace, document)
     }
 }
 
@@ -980,7 +996,7 @@ text_document_semantic_tokens_delta <- function(self, id, params) {
                 params = params
             ))
     } else {
-        self$deliver(reply)
+        deliver_package_tokens(self, reply, workspace, document)
     }
 }
 
@@ -1002,6 +1018,6 @@ text_document_semantic_tokens_range <- function(self, id, params) {
             params = params
         ))
     } else {
-        self$deliver(reply)
+        deliver_package_tokens(self, reply, workspace, document, full = FALSE)
     }
 }

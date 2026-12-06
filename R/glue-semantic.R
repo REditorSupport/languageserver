@@ -141,7 +141,7 @@ glue_semantic_native_calls <- function(workspace, document, row) {
     bare <- keep & s$child_start[head] == s$child_end[head]
     for (nm in unique(name[bare])) {
         index <- parsed$reference_index
-        owner <- if (is.function(workspace$guess_namespace)) workspace$guess_namespace(nm, isf = TRUE, uri = document$uri)
+        owner <- glue_highlight_owner(workspace, document, nm)
         if (any(index$is_definition[reference_indices(index, nm)]) ||
                 (length(owner) && !identical(owner, glue_template_packages[[nm]]))) keep[bare & name == nm] <- FALSE
     }
@@ -219,6 +219,7 @@ glue_semantic_parameters <- function(mapped, workspace, document, fragments, key
         }
         calls <- unique(row[ids])
         if (!length(calls)) next
+        if (!is.null(document$glue_semantic_cache)) document$glue_semantic_cache$uses_workspace <- TRUE
         sites <- glue_reference_occurrences(workspace, document, nm, calls)
         selected <- Filter(function(site) {
             !is.null(site$fragment) && !isTRUE(site$definition) && !isTRUE(site$function_position) && !isTRUE(site$argument_tag) &&

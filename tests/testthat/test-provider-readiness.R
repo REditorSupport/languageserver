@@ -777,6 +777,46 @@ test_that("ordinary calls inside functions remain responsive without bypassing s
     expect_true(s3_metadata_waiting(quoted_alias$server, quoted_alias$uri, quoted_alias$document, list(row = 2L, col = 15L)))
 })
 
+test_that("a local function called inside another function can answer before package metadata", {
+    fixture <- readiness_fixture(c("library(pending)", "probe <- function(x, step = 2L) x + step",
+            "driver <- function(current_arg) {", "    glue::glue('value {current_arg}')",
+            '    "🚀"; probe(current_arg, 987654L)', "}"))
+    row <- 4L
+    line <- fixture$document$line0(row)
+    cursor <- function(name, offset) {
+        col <- as.integer(regexpr(name, line, fixed = TRUE)) - 1L + offset
+        readiness_params(fixture, row, code_point_to_unit(line, col))
+    }
+    server <- fixture$server
+    text_document_signature_help(server, 1L, cursor("987654L", 1L))
+    text_document_hover(server, 2L, cursor("probe", 1L))
+    text_document_completion(server, 3L, cursor("current_arg", 3L))
+    expect_identical(vapply(server$replies, `[[`, integer(1L), "id"), 1:3)
+    expect_match(server$replies[[1L]]$result$signatures[[1L]]$label, "step = 2L", fixed = TRUE)
+    expect_identical(server$replies[[1L]]$result$activeParameter, 1L)
+    expect_match(paste(server$replies[[2L]]$result$contents, collapse = " "), "probe(x, step = 2L)", fixed = TRUE)
+    expect_true("current_arg" %in% vapply(server$replies[[3L]]$result$items, `[[`, "", "label"))
+    expect_true(all(vapply(server$pending_replies$get(fixture$uri), function(queue) queue$size() == 0L, logical(1L))))
+})
+
+test_that("local generics and uncertain callees still wait for S3 metadata", {
+    ordinary <- "probe <- function(x) x"
+    cases <- list(
+        c("probe <- function(x) UseMethod('probe')", "f <- function() probe(1)"),
+        c(ordinary, "f <- function(`probe`) probe(1)"),
+        c(ordinary, "f <- function() { probe <- base::summary; probe(1) }"),
+        c(ordinary, "f <- function() { base::assign('probe', base::summary); probe(1) }"),
+        c("write <- base::assign", ordinary, "f <- function() { write('probe', base::summary); probe(1) }"),
+        c(ordinary, "x <- source('mask.R')", "f <- function() probe(1)"),
+        c(ordinary, "f <- function() with(mask, probe(1))")
+    )
+    for (lines in cases) {
+        fixture <- readiness_fixture(lines)
+        point <- list(row = length(lines) - 1L, col = as.integer(regexpr("probe(1)", tail(lines, 1L), fixed = TRUE)) + 5L)
+        expect_true(s3_metadata_waiting(fixture$server, fixture$uri, fixture$document, point), info = tail(lines, 1L))
+    }
+})
+
 test_that("pending attached packages can mask ordinary functions with S3 generics", {
     fixture <- readiness_fixture(c("library(masking)", "findInterval(data.frame(x = 1), )",
             "base::findInterval(1, c(0, 2))"))

@@ -1,83 +1,3 @@
-policy_settings <- function(...) {
-    values <- utils::modifyList(list(index_mode = "auto", index_persistent_cache = FALSE), list(...))
-    old <- stats::setNames(lapply(names(values), lsp_settings$get), names(values))
-    withr::defer(for (name in names(old)) lsp_settings$set(name, old[[name]]), envir = parent.frame())
-    for (name in names(values)) lsp_settings$set(name, values[[name]])
-}
-
-policy_manager <- function() {
-    manager <- new.env(parent = emptyenv())
-    manager$tasks <- collections::ordered_dict()
-    manager$add_task <- function(id, task) {
-        if (is.null(task)) manager$tasks$pop(id, NULL) else manager$tasks$set(id, task)
-    }
-    manager$cancel <- function(id) manager$tasks$pop(id, NULL)
-    manager$promote <- function(...) NULL
-    manager$has <- function(id) manager$tasks$has(id)
-    manager$finish <- function() {
-        if (!manager$tasks$size()) return(invisible(NULL))
-        task <- manager$tasks$pop(manager$tasks$keys()[[1L]])$.__enclos_env__$private
-        result <- do.call(task$target, task$args)
-        if (is.function(task$callback)) task$callback(result)
-        invisible(NULL)
-    }
-    manager
-}
-
-PolicyServer <- R6::R6Class("PolicyServer", inherit = LanguageServer,
-    private = list(finalize = function() NULL),
-    public = list(
-        replies = NULL,
-        initialize = function(workspace) {
-            self$workspaces <- collections::dict()
-            self$workspaces$set(DEFAULT_WORKSPACE, workspace)
-            self$workspace_cache <- collections::dict()
-            self$index_task_manager <- policy_manager()
-            self$parse_task_manager <- policy_manager()
-            self$resolve_task_manager <- policy_manager()
-            self$pending_replies <- collections::dict()
-            self$replies <- list()
-            self$request_handlers <- list(`textDocument/completion` = text_document_completion,
-                `textDocument/hover` = text_document_hover, `textDocument/signatureHelp` = text_document_signature_help)
-        },
-        deliver = function(response, ...) {
-            if (!is.null(response$id)) self$replies[[length(self$replies) + 1L]] <- response
-        }
-    ))
-
-policy_workspace <- function(root) {
-    testthat::with_mocked_bindings(Workspace$new(root),
-        workspace_startup_packages = function() startup_packages,
-        workspace_startup_s3 = provider_startup_s3, .package = "languageserver")
-}
-
-policy_open <- function(server, path, content = read_text_lines(path)) {
-    workspace <- server$get_workspace(path_to_uri(path))
-    doc <- Document$new(path_to_uri(path), "r", 1L, content)
-    doc$did_open()
-    workspace$documents$set(doc$uri, doc)
-    server$text_sync(doc$uri, doc, parse = TRUE)
-    doc
-}
-
-policy_drain <- function(server, limit = 500L) {
-    for (i in seq_len(limit)) {
-        for (workspace in server$workspaces$values()) workspace$index$process_batch()
-        server$process_workspace_documents(time_budget_ms = Inf)
-        server$index_task_manager$finish()
-        server$parse_task_manager$finish()
-        server$process_context_replies()
-        server$process_pending_replies(time_budget_ms = Inf)
-        server$process_index_requests()
-        if (server$index_task_manager$tasks$size() == 0L && server$parse_task_manager$tasks$size() == 0L &&
-                all(vapply(server$workspaces$values(), function(ws) ws$index$complete(), logical(1L)))) {
-            for (workspace in server$workspaces$values()) server$prune_index_documents(workspace)
-            return(invisible(NULL))
-        }
-    }
-    stop("indexing did not settle")
-}
-
 test_that("auto chooses package indexing and lazy standalone indexing", {
     policy_settings()
     root <- withr::local_tempdir()
@@ -381,6 +301,32 @@ test_that("disabling the index retains open editors and follows package source c
     expect_false(workspace$type_hierarchy_cache$has("old"))
 })
 
+test_that("a package viewport can answer before its parse and workspace inventory", {
+    policy_settings(diagnostics = FALSE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: viewportfixture", file.path(root, "DESCRIPTION"))
+    caller <- file.path(root, "R", "caller.R")
+    peer <- file.path(root, "R", "peer.R")
+    writeLines(c("# glue::glue() appears only in this comment", "f <- function(x) {", "    x + 1L", "}"), caller)
+    writeLines("peer <- function() 42L", peer)
+    w <- policy_workspace(root)
+    server <- PolicyServer$new(w)
+    server$register_handlers()
+    server$load_workspace(w)
+    doc <- policy_open(server, caller)
+    area <- range(position(2L, 0L), position(3L, 0L))
+    request <- Request$new(1L, "textDocument/semanticTokens/range", list(textDocument = list(uri = doc$uri), range = area))
+    server$handle_request(request)
+    expect_null(doc$parse_data)
+    expect_equal(server$replies[[1L]]$result$data,
+        c(2L, 4L, 1L, 7L, 0L, 0L, 2L, 1L, 21L, 0L, 0L, 2L, 2L, 19L, 0L))
+    policy_drain(server)
+    expect_identical(server$replies[[1L]]$result$data, semantic_data_for_range(doc$parse_data$semantic_data, area)$encoded)
+    expect_identical(w$index$package_documents, "catalog")
+    expect_false(w$documents$has(path_to_uri(peer)))
+})
+
 test_that("automatic package inventory serves symbols and promotes an exact closed definition", {
     policy_settings(diagnostics = FALSE)
     root <- withr::local_tempdir()
@@ -430,9 +376,22 @@ test_that("automatic package inventory serves symbols and promotes an exact clos
     server$handle_request(references)
     policy_drain(server)
     server$process_index_requests()
-    expect_true(w$documents$has(uris[[3L]]))
-    expect_identical(w$index$package_documents, "full")
+    expect_false(w$documents$has(uris[[3L]]))
+    expect_identical(w$index$package_documents, "catalog")
     expect_setequal(vapply(server$replies[[4L]]$result, `[[`, "", "uri"), uris[1:2])
+})
+
+test_that("inlay requests with no visible argument need only the current document", {
+    f <- provider_fixture(c("f <- function(x, y) x + y", "value <- 1", "f(10, 20)"))
+    doc <- f$document
+    area <- range(position(1L, 0L), position(2L, 0L))
+    request <- list(method = "textDocument/inlayHint", params = list(range = area))
+    expect_false(package_request_uses_context(request, doc, list(), f$workspace))
+    expect_length(inlay_hint_reply(1L, f$uri, f$workspace, doc, area)$result, 0L)
+    request$params$range <- range(position(2L, 0L), position(3L, 0L))
+    expect_true(package_request_uses_context(request, doc, list(), f$workspace))
+    doc$apply_content_changes(2L, list(list(range = area, text = "a <- 22\n")))
+    expect_true(is.na(package_request_uses_context(request, doc, list(), f$workspace)))
 })
 
 test_that("cancelled closed definition requests cannot reply to a newer document", {
@@ -516,4 +475,526 @@ test_that("closed peer promotion preserves alternate-spelling editor overlays", 
     expect_identical(s$replies[[2L]]$result$uri, alias)
     expect_equal(s$replies[[2L]]$result$range$start$line, 1)
     expect_equal(w$index$summaries$get(disk)$definitions$peer$range$start$line, 1)
+})
+
+test_that("literal source R6 classes preserve class/member records and promote their exact owner", {
+    policy_settings(diagnostics = FALSE, member_completion = TRUE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: memberfixture", file.path(root, "DESCRIPTION"))
+    writeLines("exportPattern('^[A-Z]')", file.path(root, "NAMESPACE"))
+    paths <- file.path(root, "R", c("caller.R", "Widget.R", "Spare.R"))
+    uris <- vapply(paths, path_to_uri, "", USE.NAMES = FALSE)
+    text <- c('Widget <- R6::R6Class("LocalWidget",', "    public = list(value = 1L, gain = function(x) self$value),",
+        "    private = list(secret = 2L), active = list(limit = function() 3L))")
+    writeLines("Widget$new()$gain", paths[[1L]])
+    writeLines(text, paths[[2L]])
+    writeLines(sub("Widget", "Spare", text, fixed = TRUE), paths[[3L]])
+    w <- policy_workspace(root)
+    s <- PolicyServer$new(w)
+    s$register_handlers()
+    s$load_workspace(w)
+    caller <- policy_open(s, paths[[1L]])
+    policy_drain(s)
+    expect_setequal(w$documents$keys(), uris[[1L]])
+    summary <- w$index$summaries$get(uris[[2L]])
+    parsed <- parse_document(uris[[2L]], text, include_xml = FALSE)
+    expected <- class_search_definitions(as.list(parsed$definitions), parsed$class_data$declarations)
+    expect_identical(class_search_definitions(summary$definitions, summary$class_declarations), expected)
+    expect_identical(summary$class_declarations, parsed$class_data$declarations)
+    expect_true(w$index$package_has_r6(caller$uri))
+    expect_true(summary$catalog_declarations)
+    expect_identical(expected$Widget$kind, SymbolKind$Class)
+    expect_identical(expected$gain$containerName, "Widget")
+    request <- function(method, col, id) {
+        s$handle_request(list(id = id, method = method,
+                params = list(textDocument = list(uri = caller$uri), position = position(0L, col))))
+        policy_drain(s)
+        tail(s$replies, 1L)[[1L]]$result
+    }
+    definition <- request("textDocument/definition", 15L, 1L)
+    expect_identical(definition$uri, uris[[2L]])
+    expect_equal(definition$range, expected$gain$range)
+    expect_setequal(w$documents$keys(), uris[1:2])
+    completion <- request("textDocument/completion", 15L, 2L)
+    items <- completion$items
+    labels <- vapply(items, `[[`, "", "label")
+    item <- items[[match("gain", labels)]]
+    expect_identical(item$kind, CompletionItemKind$Method)
+    expect_match(item$detail, "gain(x)", fixed = TRUE)
+    expect_identical(w$index$package_documents, "catalog")
+
+    # A same-named consumer variable, another constructor shape and names
+    # inside a literal cannot certify this class's owner.
+    for (line in c("Widget$new(source)$gain", "other$gain", "'Widget$new()$gain'")) {
+        alt <- Document$new(caller$uri, "r", 9L, line)
+        alt$did_open()
+        pd <- parse_document(alt$uri, line, include_xml = FALSE)
+        pd$version <- 9L
+        alt$update_parse_data(pd)
+        expect_null(package_r6_member_candidate(w$index, alt, position(0L, nchar(line))))
+    }
+    # The generator's unfinished top-level accessor can use the current tree.
+    gen <- Document$new(caller$uri, "r", 9L, "Widget$")
+    gen$did_open()
+    pd <- parse_document(gen$uri, gen$content, include_xml = FALSE)
+    pd$version <- 9L
+    gen$update_parse_data(pd)
+    expect_identical(package_r6_member_candidate(w$index, gen, position(0L, 7L)), uris[[2L]])
+
+    # The already-promoted owner is now edited through the normal open/close
+    # notifications. Reopening its disk source must restore the method range.
+    text_document_did_open(s, list(textDocument = list(uri = uris[[2L]], languageId = "r", version = 2L,
+                text = paste(c("# unsaved", text), collapse = "\n"))))
+    policy_drain(s)
+    moved <- request("textDocument/definition", 15L, 3L)
+    expect_equal(moved$range$start$line, definition$range$start$line + 1)
+    text_document_did_close(s, list(textDocument = list(uri = uris[[2L]])))
+    policy_drain(s)
+    expect_identical(request("textDocument/definition", 15L, 4L), definition)
+})
+
+test_that("only literal R6 declaration shapes qualify for the source catalog", {
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: classfixture", file.path(root, "DESCRIPTION"))
+    path <- file.path(root, "R", "class.R")
+    cases <- list(
+        plain = 'C <- R6::R6Class("C", public = list(x = 1, run = function(x) x))',
+        imported = 'C <- R6Class("C", public = list(x = 1))',
+        alias = c("make <- R6::R6Class", 'C <- make("C")'),
+        opaque = 'C <- R6::R6Class("C", public = members)',
+        dynamic = 'C <- R6::R6Class("C", public = list(x = build()))',
+        parent = 'C <- R6::R6Class("C", inherit = Base)',
+        control = c('C <- R6::R6Class("C")', 'C$set("public", "field", 1)'),
+        s4 = 'C <- methods::setClass("C", slots = c(x = "integer"))',
+        s7 = 'C <- S7::new_class("C")')
+    flags <- vapply(cases, function(lines) {
+        writeLines(lines, path)
+        isTRUE(index_shallow_summary(path, lines, root)$catalog_declarations)
+    }, logical(1L))
+    expect_identical(names(flags)[flags], "plain")
+    writeLines(cases$plain, path)
+    cache <- file.path(root, "index.rds")
+    policy_settings(index_persistent_cache = TRUE)
+    index <- WorkspaceIndex$new(root, cache_path = cache)
+    one <- index$update_path(path)
+    index$save_cache()
+    restore <- WorkspaceIndex$new(root, cache_path = cache)
+    restore$load_cache()
+    uri <- path_to_uri(path)
+    expect_identical(restore$summaries$get(uri)$class_declarations, one$class_declarations)
+    expect_true(restore$package_has_r6(uri))
+    restore$remove(uri)
+    expect_false(restore$package_has_r6(uri))
+})
+
+test_that("ordinary package references and call lenses promote only possible source owners", {
+    policy_settings(diagnostics = FALSE, member_completion = TRUE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: refcatalog", file.path(root, "DESCRIPTION"))
+    writeLines('exportPattern("^[a-z]")', file.path(root, "NAMESPACE"))
+    lines <- list(owner = "pending_fun <- function(x) x", caller = "caller <- function() pending_fun(1)",
+        extra = "extra <- function() pending_fun(2)", masked = "masked <- function(pending_fun) pending_fun(9)",
+        escaped = "escaped <- function() `pending_\\x66un`(3)",
+        alias = "alias <- function() { fn <- pending_fun; fn(4) }", spare = "spare <- function() 0",
+        glue = 'via_glue <- function() glue::glue("{pending_fun(5)}")',
+        mask = "via_mask <- function(df) with(df, pending_fun)")
+    paths <- file.path(root, "R", paste0(names(lines), ".R"))
+    uris <- stats::setNames(vapply(paths, path_to_uri, "", USE.NAMES = FALSE), names(lines))
+    for (i in seq_along(lines)) writeLines(lines[[i]], paths[[i]])
+    w <- policy_workspace(root)
+    s <- PolicyServer$new(w)
+    s$register_handlers()
+    s$load_workspace(w)
+    caller <- policy_open(s, paths[[2L]])
+    policy_drain(s)
+    expect_setequal(w$documents$keys(), uris[["caller"]])
+    # The source request must never wait for the unrelated package job.
+    s$resolve_task_manager$has_work <- function() TRUE
+    s$resolve_task_manager$has <- function(...) TRUE
+    count <- length(s$replies)
+    request <- list(id = 1L, method = "textDocument/references",
+        params = list(textDocument = list(uri = caller$uri), position = position(0L, 24L), context = list(includeDeclaration = TRUE)))
+    s$handle_request(request)
+    policy_drain(s)
+    refs <- tail(s$replies, 1L)[[1L]]
+    expect_gt(length(s$replies), count)
+    expect_null(refs$error)
+    expect_setequal(vapply(refs$result, `[[`, "", "uri"), unname(uris[c("owner", "caller", "extra", "escaped", "alias", "glue")]))
+    expect_length(refs$result, 6L)
+    # All candidates are now current. Checking this fact must not deliver a
+    # References response; dispatch still owns parameters and the reply ID.
+    verified <- new.env(parent = emptyenv())
+    before <- length(s$replies)
+    expect_true(s$.__enclos_env__$private$package_request_ready(request, w, caller, verified))
+    expect_true(verified$verified)
+    expect_length(s$replies, before)
+    uses <- request
+    uses$id <- 11L
+    uses$params$context$includeDeclaration <- FALSE
+    s$handle_request(uses)
+    result <- tail(s$replies, 1L)[[1L]]
+    expect_identical(result$id, 11L)
+    expect_length(result$result, 5L)
+    expect_false(uris[["owner"]] %in% vapply(result$result, `[[`, "", "uri"))
+    expect_true(w$documents$has(uris[["mask"]]))
+    mask <- w$documents$get(uris[["mask"]])
+    column <- regexpr("pending_fun", mask$content, fixed = TRUE)[[1L]] + 2L
+    expect_null(package_reference_candidates(w, mask, list(position = position(0L, column))))
+    glue <- w$documents$get(uris[["glue"]])
+    embedded <- regexpr("pending_fun", glue$content, fixed = TRUE)[[1L]] + 2L
+    expect_null(package_reference_candidates(w, glue, list(position = position(0L, embedded))))
+    expect_identical(w$index$package_documents, "catalog")
+    expect_false(w$documents$has(uris[["spare"]]))
+    request$method <- "textDocument/rename"
+    request$id <- 2L
+    request$params$newName <- "new_name"
+    s$handle_request(request)
+    policy_drain(s)
+    edits <- tail(s$replies, 1L)[[1L]]
+    # The existing data-mask guard still has the complete ambiguous file
+    # available, even when its spelling could be reached from another scope.
+    expect_identical(edits$error$code, ErrorCodes$RequestFailed)
+    expect_match(edits$error$message, "data-mask")
+    expect_identical(w$index$package_documents, "catalog")
+    lens_params <- list(range = list(start = position(0L, 0L), end = position(0L, 0L)),
+        data = list(symbol = "pending_fun", uri = uris[["owner"]]))
+    invoked <- new.env(parent = emptyenv())
+    invoked$count <- 0L
+    handler <- s$request_handlers[["codeLens/resolve"]]
+    s$request_handlers[["codeLens/resolve"]] <- function(server, id, params) {
+        invoked$count <- invoked$count + 1L
+        handler(server, id, params)
+    }
+    s$handle_request(list(id = 3L, method = "codeLens/resolve", params = lens_params))
+    policy_drain(s)
+    lens <- tail(s$replies, 1L)[[1L]]
+    expect_identical(lens$result$command$title, "3 calls")
+    expect_identical(invoked$count, 1L)
+    unlink(paths[[match("mask", names(lines))]])
+    workspace_did_change_watched_files(s, list(changes = list(list(uri = uris[["mask"]], type = FileChangeType$Deleted))))
+    policy_drain(s)
+    request$id <- 4L
+    s$handle_request(request)
+    policy_drain(s)
+    edits <- tail(s$replies, 1L)[[1L]]
+    expect_null(edits$error)
+    expect_setequal(names(edits$result$changes), unname(uris[c("owner", "caller", "extra", "escaped", "alias", "glue")]))
+    expect_identical(w$index$package_documents, "catalog")
+    expect_false(w$documents$has(uris[["spare"]]))
+})
+
+test_that("reference prefilters are bounded and leave special forms available for verification", {
+    names_for <- function(x) index_reference_names(parse(text = x, keep.source = FALSE), x)
+    expect_true("wanted" %in% names_for("f <- function() `wan\\x74ed`()")$names)
+    expect_true("wanted" %in% names_for("f <- function(x = wanted()) x")$names)
+    expect_true("wanted" %in% names_for("f <- function() { alias <- wanted; alias() }")$names)
+    expect_null(names_for('f <- function() glue::glue("{wanted()}")'))
+    expect_true(names_for("f <- function(x) with(x, wanted)")$lexical_only)
+    expect_true(names_for('f <- function() get("wanted")')$lexical_only)
+    expect_null(names_for(paste0("f <- function() {", paste0("v", seq_len(2200L), collapse = ";"), "}")))
+    expect_null(index_reference_names(expression(x), rep("", 65537L)))
+})
+
+test_that("ordinary package Hover and Signature Help return while unrelated metadata is queued", {
+    policy_settings(diagnostics = FALSE)
+    for (signature in c(FALSE, TRUE)) {
+        root <- withr::local_tempdir()
+        dir.create(file.path(root, "R"))
+        writeLines("Package: localfixture", file.path(root, "DESCRIPTION"))
+        paths <- file.path(root, "R", c("caller.R", "peer.R"))
+        lines <- if (signature) {
+            c("helper <- function(a, b = 2L) a + b", "helper(1L, 3L)")
+        } else {
+            c("#' @param arg input", "helper <- function(arg) {", "  local <- 1L", "  arg + local", "}")
+        }
+        writeLines(lines, paths[[1L]])
+        writeLines("peer <- function(x) x", paths[[2L]])
+        w <- policy_workspace(root)
+        server <- PolicyServer$new(w)
+        server$register_handlers()
+        server$load_workspace(w)
+        doc <- policy_open(server, paths[[1L]])
+        policy_drain(server)
+        peer <- path_to_uri(paths[[2L]])
+        server$member_task_manager <- policy_manager()
+        for (manager in list(server$resolve_task_manager, server$member_task_manager)) {
+            manager$has_work <- function() TRUE
+            manager$tasks$set(peer, TRUE)
+        }
+        method <- if (signature) "textDocument/signatureHelp" else "textDocument/hover"
+        positions <- if (signature) list(position(1L, 11L)) else list(position(1L, 20L),
+            position(3L, 3L), position(3L, 9L))
+        query <- function(id, point) {
+            server$handle_request(list(id = id, method = method, params = list(
+                textDocument = list(uri = doc$uri), position = point)))
+            reply <- server$replies[[length(server$replies)]]
+            expect_identical(reply$id, id)
+            expect_null(reply$error)
+            reply$result
+        }
+        initial <- lapply(seq_along(positions), function(i) query(i, positions[[i]]))
+        expect_identical(w$index$package_documents, "catalog")
+        expect_false(w$documents$has(peer))
+        expect_true(server$resolve_task_manager$has(peer))
+        expect_true(server$member_task_manager$has(peer))
+        if (signature) {
+            expect_match(initial[[1L]]$signatures[[1L]]$label, "helper(a, b = 2L)", fixed = TRUE)
+            expect_equal(initial[[1L]]$activeParameter, 1L)
+        } else {
+            expect_match(paste(initial[[2L]]$contents, collapse = " "), "function(arg)", fixed = TRUE)
+            expect_match(paste(initial[[3L]]$contents, collapse = " "), "local <- 1L", fixed = TRUE)
+        }
+        server$resolve_task_manager$tasks$remove(peer)
+        server$member_task_manager$tasks$remove(peer)
+        w$index$package_documents <- "full"
+        server$load_index_document(w, peer)
+        policy_drain(server)
+        for (i in seq_along(positions)) expect_identical(query(i + 10L, positions[[i]]), initial[[i]])
+    }
+})
+
+test_that("package local provider shortcuts preserve ambiguous and metadata-dependent cases", {
+    workspace <- list(index = list(catalog_complete = function() TRUE, multiple_definition_files = function(...) FALSE,
+        package_has_type_hints = function(...) FALSE, package_has_hint_inheritance = function(...) FALSE,
+        package_has_r6 = function(...) FALSE))
+    check <- function(content, method, row, col, ws = workspace) {
+        doc <- provider_fixture(content)$document
+        package_local_provider(paste0("textDocument/", method), doc, position(row, col), ws)
+    }
+    signature <- function(content, ws = workspace) check(c(content, "helper(1L, 2L)"), "signatureHelp",
+        length(content), 11L, ws)
+    helper <- "helper <- function(a, b) a + b"
+    for (prefix in list(c(helper, "remove(helper)"), c(helper, "another <- assign('helper', 2L)"),
+            c(helper, "helper <- function(a) a"), "helper <- function(a, b) UseMethod('helper')", "helper <- other")) {
+        expect_false(signature(prefix))
+    }
+    other <- workspace
+    other$index$multiple_definition_files <- function(...) TRUE
+    expect_false(signature(helper, other))
+    other$index$multiple_definition_files <- function(...) FALSE
+    other$index$package_has_r6 <- function(...) TRUE
+    expect_false(signature(helper, other))
+    expect_false(check(c("f <- function(arg) {", "  with(data, arg)", "}"), "hover", 1L, 15L))
+    expect_false(check(c("f <- function(arg) {", "  arg <- 2L", "  arg", "}"), "hover", 2L, 3L))
+    expect_false(check(c("state <- 1L", "state"), "hover", 1L, 2L))
+    expect_false(check(c("f <- function(arg) {", "  obj$arg", "}"), "hover", 1L, 7L))
+})
+
+test_that("package formal references use caller readiness without waiting for package metadata", {
+    policy_settings(diagnostics = FALSE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: formalfixture", file.path(root, "DESCRIPTION"))
+    lines <- list(owner = "api <- function(long_arg) long_arg", caller = "caller <- function() api(long_arg = 2)",
+        nested = "outer <- function() { inner <- function(no_peer) no_peer; inner(no_peer = 1) }",
+        other = "other <- function() NULL")
+    paths <- file.path(root, "R", paste0(names(lines), ".R"))
+    names(paths) <- names(lines)
+    for (i in seq_along(lines)) writeLines(lines[[i]], paths[[i]])
+    w <- policy_workspace(root)
+    s <- PolicyServer$new(w)
+    s$register_handlers()
+    s$load_workspace(w)
+    owner <- policy_open(s, paths[["owner"]])
+    nested <- policy_open(s, paths[["nested"]])
+    policy_drain(s)
+    s$resolve_task_manager$has_work <- function() TRUE
+    s$resolve_task_manager$has <- function(...) TRUE
+    ask <- function(id, document, name) {
+        at <- regexpr(name, document$content, fixed = TRUE)[[1L]]
+        s$handle_request(list(id = id, method = "textDocument/references", params = list(
+            textDocument = list(uri = document$uri), position = position(0L, at), context = list(includeDeclaration = TRUE))))
+    }
+    ask(1L, nested, "no_peer")
+    expect_length(s$replies, 1L)
+    expect_length(s$replies[[1L]]$result, 3L)
+    expect_false(w$documents$has(path_to_uri(paths[["caller"]])))
+    ask(2L, owner, "long_arg")
+    expect_length(s$replies, 1L)
+    pending <- s$index_requests$get(request_id_key(2L))
+    expect_identical(pending$formal_query$callee, "api")
+    expect_null(pending$package_request)
+    policy_drain(s)
+    expect_length(s$replies, 2L)
+    refs <- s$replies[[2L]]$result
+    expect_length(refs, 3L)
+    expect_setequal(vapply(refs, `[[`, "", "uri"), c(owner$uri, path_to_uri(paths[["caller"]])))
+    expect_identical(w$index$package_documents, "catalog")
+})
+
+test_that("external scratch buffers see the active workspace catalog and resolve its owners", {
+    policy_settings()
+    root <- withr::local_tempdir()
+    scratch <- withr::local_tempfile(fileext = ".R")
+    dirs <- c(root, file.path(root, "nested"))
+    paths <- file.path(dirs, "R", "api.R")
+    labels <- c("first_api", "nested_api")
+    for (i in seq_along(dirs)) {
+        dir.create(file.path(dirs[[i]], "R"), recursive = TRUE)
+        writeLines("Package: example", file.path(dirs[[i]], "DESCRIPTION"))
+        writeLines(paste(labels[[i]], "<- function(value) value"), paths[[i]])
+    }
+    idx <- WorkspaceIndex$new(root)
+    idx$package_documents <- "catalog"
+    for (path in paths) idx$update_path(path)
+    uri <- path_to_uri(scratch)
+    expect_setequal(idx$package_completion_labels(uri)$functions, labels)
+    expect_identical(package_named_sources(idx, list(uri = uri), "nested_api", TRUE), path_to_uri(paths[[2L]]))
+    expect_identical(idx$package_completion_labels(path_to_uri(paths[[1L]]))$functions, "first_api")
+    expect_length(package_named_sources(idx, list(uri = path_to_uri(paths[[1L]])), "nested_api", TRUE), 0L)
+    expect_null(idx$package_completion_labels(path_to_uri(file.path(root, "scripts", "local.R"))))
+})
+
+test_that("admitting a package-wide parse yields between source files for editor requests", {
+    policy_settings(diagnostics = FALSE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: fixture", file.path(root, "DESCRIPTION"))
+    paths <- file.path(root, "R", paste0("api", seq_len(12L), ".R"))
+    for (i in seq_along(paths)) writeLines(paste0("api", i, " <- function(x) x"), paths[[i]])
+    workspace <- policy_workspace(root)
+    server <- PolicyServer$new(workspace)
+    server$register_handlers()
+    server$load_workspace(workspace)
+    doc <- policy_open(server, paths[[1L]])
+    policy_drain(server)
+    index <- workspace$index
+    server$handle_request(Request$new(1L, "textDocument/prepareTypeHierarchy", list(
+        textDocument = list(uri = doc$uri), position = position(0L, 0L))))
+    expect_identical(index$package_documents, "loading")
+    expect_false(index$complete())
+    expect_false(index$indexing_status()$done)
+    expect_length(server$replies, 0L)
+    cursor <- index$package_promotion
+    expect_identical(cursor$next_file, 1L)
+    server$process_workspace_documents(max_documents = 1L, time_budget_ms = Inf)
+    expect_identical(cursor$next_file, 2L)
+    server$handle_request(Request$new(2L, "textDocument/semanticTokens/full", list(textDocument = list(uri = doc$uri))))
+    expect_identical(server$replies[[1L]]$id, 2L)
+    expect_gt(length(server$replies[[1L]]$result$data), 0L)
+    expect_identical(cursor$next_file, 2L)
+    policy_drain(server)
+    expect_null(index$package_promotion)
+    expect_true(index$complete())
+    expect_identical(server$replies[[2L]]$id, 1L)
+})
+
+test_that("catalog and full package Rename return the same complete edits and failures", {
+    policy_settings(diagnostics = FALSE, index_persistent_cache = TRUE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: renamefixture", file.path(root, "DESCRIPTION"))
+    writeLines('exportPattern("^[a-z]")', file.path(root, "NAMESPACE"))
+    sources <- list(
+        owner = c("api <- function(x) x", "masked_api <- function(x) x",
+            "#' @param value An input.", "donor <- function(value) value", "dual_api <- function() 1"),
+        ambiguous = "ambiguous <- function(data) with(data, dual_api)",
+        escaped = "escaped <- function() `a\\x70i`(1)",
+        glue = 'render <- function() glue::glue("{api(2)}")',
+        inserted = "inserted <- function() 1",
+        removed = "removed <- function() api(99)",
+        masked = "masked <- function(data) with(data, masked_api)",
+        conflict = "taken <- function() 3",
+        capture = "capture <- function(local_name) api(local_name)",
+        inherit = c("#' @inheritParams donor value", "wrapper <- function(value) donor(value = value)"),
+        spare = "spare <- function() 7")
+    paths <- stats::setNames(file.path(root, "R", paste0(names(sources), ".R")), names(sources))
+    uris <- vapply(paths, path_to_uri, "")
+    for (name in names(sources)) writeLines(sources[[name]], paths[[name]])
+
+    replay <- function(mode, cache, warm) {
+        lsp_settings$set("index_mode", mode)
+        ws <- policy_workspace(root)
+        ws$index <- WorkspaceIndex$new(root, cache_path = cache)
+        server <- PolicyServer$new(ws)
+        server$register_handlers()
+        discover <- index_worker_discover
+        cached_uris <- character()
+        testthat::local_mocked_bindings(index_worker_discover = function(...) {
+            page <- discover(...)
+            restored <- Filter(Negate(is.null), page$summaries)
+            cached_uris <<- c(cached_uris, vapply(restored, `[[`, "", "uri"))
+            page
+        }, .package = "languageserver")
+        expect_identical(file.exists(cache), warm)
+        server$load_workspace(ws)
+        policy_drain(server)
+        expect_identical(uris[["spare"]] %in% cached_uris, warm)
+        if (!warm) ws$index$save_cache()
+        expect_true(file.exists(cache))
+        for (name in c("owner", "inserted", "removed")) {
+            server$handle_raw(Notification$new("textDocument/didOpen", list(textDocument = list(
+                uri = uris[[name]], languageId = "r", version = 1L, text = paste(sources[[name]], collapse = "\n"))))$to_json())
+        }
+        change <- function(name, version, text) {
+            server$handle_raw(Notification$new("textDocument/didChange", list(textDocument = list(
+                uri = uris[[name]], version = version), contentChanges = list(list(text = text))))$to_json())
+        }
+        change("inserted", 2L, paste0("inserted <- function() { '", intToUtf8(0x1f600), "'; api(3) }"))
+        change("removed", 2L, "removed <- function() 0")
+        policy_drain(server)
+        expect_identical(ws$index$package_documents, if (mode == "auto") "catalog" else "full")
+        expect_identical(ws$documents$has(uris[["spare"]]), mode == "full")
+
+        ask <- function(row, col, new) {
+            id <- length(server$replies) + 1L
+            request <- Request$new(id, "textDocument/rename", list(textDocument = list(uri = uris[["owner"]]),
+                    position = position(row, col), newName = new))
+            server$handle_raw(request$to_json())
+            policy_drain(server, reply_count = id)
+            expect_length(server$replies, id)
+            reply <- jsonlite::fromJSON(server$replies[[id]]$to_json(), simplifyVector = FALSE)
+            expect_identical(reply$id, id)
+            # JSON object keys are unordered. Preserve every edit in each URI's array.
+            changes <- reply$result$changes
+            if (length(changes)) reply$result$changes <- changes[order(names(changes))]
+            reply
+        }
+        result <- list(simple = ask(0L, 1L, "fresh"), capture = ask(0L, 1L, "local_name"),
+            occupied = ask(0L, 1L, "taken"), mask = ask(1L, 2L, "another"),
+            dual = ask(4L, 1L, "taken"))
+        expect_identical(ws$documents$has(uris[["spare"]]), mode == "full")
+        # A new free use in an unsaved peer must block capture even if Rename
+        # arrives in the same input batch, before a worker accepts the new text.
+        change("inserted", 3L, "inserted <- function() future_name()")
+        result$pending <- ask(0L, 1L, "future_name")
+        result$invalid <- ask(0L, 1L, NULL)
+        result$topic <- ask(3L, 1L, "new-topic")
+        result$selector <- ask(3L, 20L, "amount")
+        result
+    }
+
+    # Seed the cache from disk before opening overlays. A fresh server reads
+    # that same snapshot on the warm run; each mode has its own cache.
+    run_mode <- function(mode) {
+        cache <- file.path(withr::local_tempdir(), "index.rds")
+        list(cold = replay(mode, cache, FALSE), warm = replay(mode, cache, TRUE))
+    }
+    full <- run_mode("full")
+    catalog <- run_mode("auto")
+    expect_identical(full$cold, full$warm)
+    expect_identical(catalog$cold, full$cold)
+    expect_identical(catalog$warm, full$warm)
+
+    changes <- full$cold$simple$result$changes
+    expect_setequal(names(changes), unname(uris[c("owner", "inserted", "escaped", "glue", "capture")]))
+    expect_identical(unname(lengths(changes)), rep(1L, 5L))
+    expect_identical(changes[[uris[["escaped"]]]][[1L]]$newText, "fresh")
+    expect_identical(changes[[uris[["inserted"]]]][[1L]]$range$start$character, 31L)
+    expect_identical(changes[[uris[["glue"]]]][[1L]]$newText, "fresh")
+    for (case in c("capture", "occupied", "pending", "mask", "selector")) {
+        expect_null(full$cold[[case]]$result)
+        expect_equal(full$cold[[case]]$error$code, ErrorCodes$RequestFailed)
+    }
+    expect_match(full$cold$mask$error$message, "data-mask")
+    # Both ambiguous.R and conflict.R can reject dual_api -> taken.
+    expect_match(full$cold$dual$error$message, "data-mask")
+    topic <- full$cold$topic$result$changes
+    expect_setequal(names(topic), unname(uris[c("owner", "inherit")]))
+    expect_setequal(vapply(topic[[uris[["inherit"]]]], `[[`, "", "newText"), c("new-topic", "`new-topic`"))
+    expect_match(full$cold$selector$error$message, "@inheritParams selector")
+    expect_equal(full$cold$invalid$error$code, ErrorCodes$InvalidParams)
 })

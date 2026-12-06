@@ -1,5 +1,13 @@
 # languageserver (development version)
 
+- CodeLens call counts yield to edits, hover, and other editor requests while
+  searching a prepared workspace. Cancelling a lens drops its remaining work.
+
+- During package startup, semantic tokens, name completion, hover and signature
+  help can answer from the open buffer and available package information.
+  A closed declaration is loaded on demand. Background file parses leave
+  capacity for edits, including when an unrelated package lookup is running.
+
 - Go to Definition can follow an edited arithmetic read to an unshadowed
   parameter or an unambiguous scalar binding in the same document while its
   semantic analysis is pending.

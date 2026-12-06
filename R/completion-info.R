@@ -4,7 +4,7 @@
 #' @inheritParams workspace-view
 #' @noRd
 completion_symbol_info <- function(uri, workspace, document, point, token, items,
-    resolved = NULL, parse_data = document$parse_data) {
+    resolved = NULL, parse_data = document$parse_data, catalog = NULL) {
     state <- new.env(parent = emptyenv())
     state$context <- resolved
     state$ready <- is.list(resolved)
@@ -68,6 +68,10 @@ completion_symbol_info <- function(uri, workspace, document, point, token, items
                     }
                     if (!is.null(ns)) signature <- tryCatch(ns$get_signature(label), error = function(e) NULL)
                 }
+                if (is.null(signature) && is.null(value) && identical(type, "function") &&
+                        identical(package, WORKSPACE) && is.null(item$data$uri)) {
+                    signature <- completion_catalog_signature(catalog$source, label)
+                }
             } else {
                 if (identical(type, "function") && package %in% loaded && !is.null(workspace$namespaces)) {
                     ns <- workspace$namespaces$get(package, NULL)
@@ -94,4 +98,24 @@ completion_symbol_info <- function(uri, workspace, document, point, token, items
         items[[i]] <- completion_item_label_details(item, signature = signature, tip = tip)
     }
     items
+}
+
+# The shallow index already has source-free formals. Format ordinary headers
+# only for shortlisted items with one source owner. A selected complex header
+# can use the regular completion resolver after its source has been promoted.
+completion_catalog_signature <- function(source, name) {
+    if (is.null(source) || source$definition_counts$get(name, 0L) != 1L) return(NULL)
+    owner <- source$functions$get(name, NULL)
+    if (length(owner) != 1L) return(NULL)
+    fn <- source$summaries$get(owner, NULL)$functions[[name]]
+    if (!is.function(fn)) return(NULL)
+    args <- formals(fn)
+    if (length(args) > 32L || sum(nchar(names(args), type = "bytes")) > 2048L) return(NULL)
+    simple <- vapply(as.list(args), function(arg) {
+        if (missing(arg)) return(TRUE)
+        if (is.symbol(arg)) return(nchar(as.character(arg), type = "bytes") <= 256L)
+        is.atomic(arg) && length(arg) <= 1L && (!is.character(arg) || isTRUE(nchar(arg, type = "bytes") <= 256L))
+    }, logical(1L))
+    if (!all(simple)) return(NULL)
+    get_signature(name, call("function", args, NULL))
 }

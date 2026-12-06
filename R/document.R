@@ -1,3 +1,10 @@
+# Shared only with the owning workspace. Source-only readers need to notice
+# a peer edit before its parse arrives, without treating metadata as an edit.
+document_source_changed <- function(doc) {
+    clock <- doc$source_clock
+    if (!is.null(clock)) clock$revision <- clock$revision + 1
+}
+
 Document <- R6::R6Class(
     "Document",
     public = list(
@@ -8,12 +15,14 @@ Document <- R6::R6Class(
         nline = 0,
         content = NULL,
         tree_cache = NULL,
+        position_cache = NULL,
         # An open version can reuse its accepted structure (TRUE), have fresh
         # per-provider facts, or remember a declined foreground scan (FALSE).
         structural_snapshot = NULL,
         call_scan_cache = NULL,
         signature_call_cache = NULL,
         parse_data = NULL,
+        source_clock = NULL,
         superseded_parse_data = NULL,
         completion_outline = NULL,
         parse_generation = 0L,
@@ -64,13 +73,18 @@ Document <- R6::R6Class(
         },
 
         did_open = function() {
+            if (!self$is_open) document_source_changed(self)
             self$is_open <- TRUE
+            if (is.null(self$position_cache)) self$position_cache <- .Call("ls_position_cache", PACKAGE = "languageserver")
         },
 
         did_close = function() {
+            if (self$is_open) document_source_changed(self)
             self$is_open <- FALSE
             if (identical(self$tree_cache$owner, self)) tree_sitter_release(self$tree_cache$trees)
             self$tree_cache <- NULL
+            if (!is.null(self$position_cache)) .Call("ls_position_cache_clear", self$position_cache, PACKAGE = "languageserver")
+            self$position_cache <- NULL
             self$structural_snapshot <- NULL
             self$single_edit_line <- NULL
             self$pending_semantic_result <- NULL
@@ -122,6 +136,7 @@ Document <- R6::R6Class(
                 }
             }
             text_changed <- !identical(self$content, content)
+            if (text_changed || !identical(self$version, version)) document_source_changed(self)
             if (text_changed) {
                 self$structural_snapshot <- NULL
                 self$inlay_hint_data <- inlay_hint_apply_change(self$inlay_hint_data, change, self$content)
@@ -196,14 +211,15 @@ Document <- R6::R6Class(
                     character()
                 }
                 tree_edit <- if (!is.null(self$tree_cache)) list(
-                    start = tree_byte_point(start, start_line),
-                    end = tree_byte_point(end, end_line),
+                    start = tree_byte_point(start, start_line, self$position_cache),
+                    end = tree_byte_point(end, end_line, self$position_cache),
                     text = paste(replacement, collapse = "\n"))
                 self$set_content(version, c(before, changed, after), change, tree_edit)
             }
         },
 
         update_parse_data = function(parse_data) {
+            if (!identical(self$parse_data, parse_data)) document_source_changed(self)
             accept_read_edit_caches(self, parse_data)
             self$read_edit <- NULL
             self$glue_semantic_cache <- NULL
@@ -350,7 +366,7 @@ Document <- R6::R6Class(
             text <- self$line0(position$line)
             list(
                 row = position$line,
-                col = code_point_from_unit(text, position$character)
+                col = code_point_from_unit(text, position$character, self$position_cache)
             )
         },
 
@@ -359,7 +375,7 @@ Document <- R6::R6Class(
             text <- self$line0(row)
             position(
                 line = row,
-                character = code_point_to_unit(text, col)
+                character = code_point_to_unit(text, col, self$position_cache)
             )
         }
     )
@@ -1318,8 +1334,18 @@ drain_pending_replies <- function(self, uri, version, max_replies = Inf, first =
             self$deliver(ResponseErrorMessage$new(item$id, "RequestCancelled",
                     "Request superseded by a newer parse result"))
         } else {
-            handler <- self$request_handlers[[names(queues)[[selected]]]]
-            tryCatchStack(handler(self, item$id, item$params), error = function(e) {
+            method <- names(queues)[[selected]]
+            tryCatchStack({
+                if (method %in% c("textDocument/completion", "textDocument/hover", "textDocument/signatureHelp") &&
+                        isTRUE(workspace$index$package_documents %in% c("catalog", "loading")) &&
+                        is.function(self$handle_request)) {
+                    # The new parse may name a closed source (e.g. an R6
+                    # owner). Re-evaluate admission with this version.
+                    self$handle_request(Request$new(item$id, method, item$params))
+                } else {
+                    self$request_handlers[[method]](self, item$id, item$params)
+                }
+            }, error = function(e) {
                 self$deliver(ResponseErrorMessage$new(item$id, "InternalError", to_string(e)))
             })
         }
@@ -1392,7 +1418,7 @@ parse_task <- function(self, uri, document, delay = 0, retry = TRUE) {
         }
     }
 
-    create_task(
+    task <- create_task(
         target = package_call(parse_document),
         args = list(
             uri = uri,
@@ -1426,6 +1452,8 @@ parse_task <- function(self, uri, document, delay = 0, retry = TRUE) {
         },
         delay = delay
     )
+    if (inherits(task, "Task")) task$background_parse <- !isTRUE(was_open)
+    task
 }
 
 #' @inheritParams server-objects

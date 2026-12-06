@@ -71,8 +71,11 @@ LanguageServer <- R6::R6Class("LanguageServer",
     inherit = LanguageBase,
     private = list(
         ready_reply_uris = NULL,
+        lens_scan_ready = FALSE,
+        input_batch_full = FALSE,
         ready_reply_methods = NULL,
         workspace_document_queue = NULL,
+        demanded_documents = NULL,
         workspace_document_keys = NULL,
         workspace_progress = NULL,
         metadata_progress = NULL,
@@ -81,10 +84,28 @@ LanguageServer <- R6::R6Class("LanguageServer",
         members_first = FALSE,
         diagnostics_workspaces = NULL,
         parse_retries = NULL,
+        init_document_queue = function() {
+            if (is.null(private$workspace_document_queue)) {
+                private$workspace_document_queue <- collections::queue()
+                private$demanded_documents <- collections::queue()
+                private$workspace_document_keys <- collections::dict()
+            }
+        },
         #' @inheritParams server-objects
         #' @noRd
-        queue_workspace_document = function(workspace, uri) {
+        queue_workspace_document = function(workspace, uri, request = NULL) {
             if (!is.null(workspace$index) && workspace$index$parse_failed(uri)) return(invisible(NULL))
+            key <- paste(workspace$root, uri)
+            previous <- if (!is.null(private$workspace_document_keys)) private$workspace_document_keys$get(key, NULL)
+            if (identical(previous$workspace, workspace) && identical(previous$index, workspace$index)) {
+                if (!is.null(request) && is.null(previous$request)) {
+                    previous$request <- request
+                    private$workspace_document_keys$set(key, previous)
+                    private$demanded_documents$push(previous)
+                }
+                return(invisible(NULL))
+            }
+            if (!is.null(request)) private$demand_workspace_parse(uri, request)
             document <- workspace$documents$get(uri, NULL)
             if (!is.null(document)) {
                 if (isTRUE(document$is_open) ||
@@ -101,24 +122,67 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 }
             }
             if (!is.null(package_open_alias(workspace, uri))) return(invisible(NULL))
-            if (is.null(private$workspace_document_queue)) {
-                private$workspace_document_queue <- collections::queue()
-                private$workspace_document_keys <- collections::dict()
-            }
-            key <- paste(workspace$root, uri)
-            previous <- private$workspace_document_keys$get(key, NULL)
-            if (!identical(previous$workspace, workspace) || !identical(previous$index, workspace$index)) {
-                entry <- list(workspace = workspace, index = workspace$index, uri = uri, key = key,
-                    reload = !is.null(document))
-                private$workspace_document_keys$set(key, entry)
-                private$workspace_document_queue$push(entry)
-                if (!is.null(workspace$index)) workspace$index$queue_document(uri)
-            }
+            private$init_document_queue()
+            entry <- list(workspace = workspace, index = workspace$index, uri = uri, key = key,
+                reload = !is.null(document), request = request)
+            private$workspace_document_keys$set(key, entry)
+            if (is.null(request)) private$workspace_document_queue$push(entry) else private$demanded_documents$push(entry)
+            if (!is.null(workspace$index)) workspace$index$queue_document(uri)
             invisible(NULL)
+        },
+        demand_workspace_parse = function(uri, request) {
+            manager <- self$parse_task_manager
+            if (is.function(manager$demand_source)) {
+                key <- request_id_key(request$id)
+                manager$demand_source(uri, key, function() {
+                    pending <- if (!is.null(self$index_requests)) self$index_requests$get(key, NULL)
+                    if (!identical(pending$package_request, request) || !identical(pending$workspace$index, pending$workspace_index) ||
+                            !identical(self$get_workspace(pending$package_uri), pending$workspace)) return(FALSE)
+                    doc <- pending$document
+                    is.null(doc) || (identical(doc$version, pending$version) && identical(doc$is_open, pending$open) &&
+                            identical(pending$workspace$documents$get(pending$uri, NULL), doc))
+                })
+            } else if (is.function(manager$promote)) {
+                manager$promote(uri)
+            }
         },
         # The catalog can answer ordinary searches while exact cross-file
         # requests promote the semantic documents they need.
-        package_request_ready = function(request, workspace, document) {
+        package_source_ready = function(request, workspace, uri) {
+            id <- request$id
+            if (workspace$index$parse_failed(uri)) {
+                self$deliver(ResponseErrorMessage$new(id, "InternalError", "Could not parse the requested source"))
+                return(NULL)
+            }
+            editor <- workspace$documents$get(uri, NULL)
+            if (!isTRUE(editor$is_open)) editor <- package_open_alias(workspace, uri)
+            if (isTRUE(editor$is_open)) {
+                if (identical(editor$version, editor$parse_data$version) && identical(editor$content, editor$parsed_content)) return(TRUE)
+                if (reply_parse_failure(self, id, editor)) return(NULL)
+                if (is.function(self$parse_task_manager$promote)) self$parse_task_manager$promote(editor$uri)
+                return(FALSE)
+            }
+            private$queue_workspace_document(workspace, uri, request)
+            !workspace$index$document_pending(uri)
+        },
+        load_package_context = function(workspace) {
+            index <- workspace$index
+            if (identical(index$package_documents, "catalog")) {
+                index$package_documents <- "loading"
+                peers <- index$active_package_source_uris()
+                if (length(peers)) {
+                    # Validating every file here would run on the request
+                    # handler's stack. Admit peers in the normal loader slice.
+                    cursor <- new.env(parent = emptyenv())
+                    cursor$uris <- peers
+                    cursor$next_file <- 1L
+                    index$package_promotion <- cursor
+                    private$init_document_queue()
+                    private$workspace_document_queue$push(list(workspace = workspace, index = index, cursor = cursor))
+                }
+            }
+        },
+        package_request_ready = function(request, workspace, document, reference_scan = NULL, missing_read = FALSE) {
             index <- workspace$index
             if (is.null(document) && !is.null(request$params$textDocument$uri)) {
                 # A client may address an indexed peer directly, without an
@@ -132,26 +196,113 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 }
                 if (!index$files$has(index_canonical_uri(uri)) || is.null(index$package_root_for_uri(uri)) ||
                         index$parse_failed(uri)) return(TRUE)
-                private$queue_workspace_document(workspace, uri)
+                private$queue_workspace_document(workspace, uri, request)
                 return(FALSE)
             }
             if (!request$method %in% package_context_methods) return(TRUE)
-            if (identical(request$method, "textDocument/definition") && !is.null(document) &&
-                    !identical(document$version, document$parse_data$version)) {
-                early <- pending_local_definition(request$id, workspace, document,
-                    document$from_lsp_position(request$params$position))
-                if (!is.null(early)) {
-                    self$deliver(early)
+            # Ordinary open-buffer reads go through their own parse and
+            # metadata waiters. The catalog can supply a known missing
+            # owner in either state, even while a different request is
+            # promoting the rest of the package.
+            name <- package_open_read_name(request, document, workspace)
+            current <- !is.null(document$parse_data) && identical(document$version, document$parse_data$version)
+            if (isTRUE(document$is_open) && !current && identical(request$method, "textDocument/completion")) {
+                # The normal handler can already complete names, namespaces
+                # and verified member-prefix edits. It queues a document
+                # retry if the new syntax needs a semantic lookup.
+                return(TRUE)
+            }
+            if (!is.null(name)) {
+                if (!nzchar(name)) return(TRUE)
+                parsed <- document$parse_data
+                if (!current && request$method %in% c("textDocument/hover", "textDocument/signatureHelp")) {
+                    if (reply_parse_failure(self, request$id, document)) return(NULL)
+                    enqueue_latest_reply(self, document$uri, request$method,
+                        list(id = request$id, version = document$version, params = request$params))
                     return(NULL)
                 }
+                if (current && is.null(parsed$definitions[[name]]) &&
+                        index$has_definition(name)) {
+                    point <- request$params$position
+                    local <- if (!is.null(point)) {
+                        at <- document$from_lsp_position(point)
+                        navigation_definitions(parsed, at$row + 1L, at$col + 1L, name, last = TRUE)
+                    }
+                    if (length(local)) return(TRUE)
+                    function_only <- request$method %in% c("textDocument/signatureHelp", "textDocument/completion") ||
+                        identical(request$params$data$type, "function")
+                    owners <- package_named_sources(index, document, name, function_only)
+                    if (length(owners)) {
+                        ready <- TRUE
+                        for (owner in owners) {
+                            available <- private$package_source_ready(request, workspace, owner)
+                            if (is.null(available)) return(NULL)
+                            ready <- ready && available
+                        }
+                        return(ready)
+                    }
+                }
+                if (!missing_read || !is.null(parsed$definitions[[name]])) return(TRUE)
+                if (!index$catalog_complete()) return(FALSE)
+                # No source declaration supplied the missing name. Loading
+                # the remaining attachments may enrich a later request; their
+                # metadata is not a prerequisite for an ordinary editor reply.
+                private$load_package_context(workspace)
+                return(TRUE)
             }
-            context <- package_request_uses_context(request, document, self$ClientCapabilities)
+            context <- package_request_uses_context(request, document, self$ClientCapabilities, workspace)
             if (is.na(context)) {
                 if (is.null(document$parse_failure)) return(FALSE)
             } else if (!context) {
                 return(TRUE)
             }
-            if (identical(index$package_documents, "catalog")) {
+            if (request$method %in% c("textDocument/references", "textDocument/rename", "codeLens/resolve")) {
+                if (request$method != "codeLens/resolve" && !is.null(document) && !is.null(request$params$position)) {
+                    if (is.null(document$parse_failure) && !identical(document$version, document$parse_data$version)) return(FALSE)
+                    formal <- package_reference_formal_scope(document, request$params$position)
+                    if (identical(formal, "document")) return(TRUE)
+                    if (identical(formal, "package") && request$method == "textDocument/references") {
+                        if (!index$catalog_complete()) return(FALSE)
+                        # The existing package-formal handler verifies indirect
+                        # tags across every source and can finish before unrelated
+                        # full parses. It falls back to complete source on ambiguity.
+                        root <- index$package_root_for_uri(document$uri)
+                        if (!is.null(root)) {
+                            for (peer in index$package_source_uris(root)) private$queue_workspace_document(workspace, peer)
+                            return(TRUE)
+                        }
+                    }
+                }
+                if (!index$catalog_complete()) return(FALSE)
+                # Avoid rescanning the catalog on every poll. Once the queued
+                # sources settle, recompute from current overlays and summaries
+                # before publishing, including any newly relevant files.
+                if (!is.null(reference_scan) &&
+                        any(vapply(reference_scan$waiting, index$document_pending, logical(1L)))) return(FALSE)
+                candidates <- if (request$method == "codeLens/resolve") {
+                    package_lens_candidates(workspace, document, request$params)
+                } else {
+                    package_reference_candidates(workspace, document, request$params)
+                }
+                if (!is.null(candidates)) {
+                    for (uri in candidates) private$queue_workspace_document(workspace, uri)
+                    waiting <- candidates[vapply(candidates, index$document_pending, logical(1L))]
+                    if (length(waiting)) {
+                        if (!is.null(reference_scan)) reference_scan$waiting <- waiting
+                        return(FALSE)
+                    }
+                    if (any(vapply(candidates, index$parse_failed, logical(1L)))) {
+                        self$deliver(ResponseErrorMessage$new(request$id, "InternalError", "Could not parse a required reference source"))
+                        return(NULL)
+                    }
+                    # References and Rename have already satisfied their index
+                    # dependency. CodeLens can simply enter its normal handler.
+                    if (request$method != "codeLens/resolve") reference_scan$verified <- TRUE
+                    return(TRUE)
+                }
+            }
+            if (identical(index$package_documents, "catalog") ||
+                    request$method %in% c("textDocument/completion", "textDocument/definition")) {
                 if (identical(request$method, "textDocument/definition") && !is.null(document) &&
                         is.null(document$parse_failure) &&
                         !identical(document$version, document$parse_data$version)) return(FALSE)
@@ -159,18 +310,15 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 target <- if (identical(request$method, "textDocument/definition")) {
                     package_definition_candidate(index, document, request$params$position)
                 }
+                if (is.null(target) && request$method %in% c("textDocument/completion", "textDocument/definition")) {
+                    target <- package_r6_member_candidate(index, document, request$params$position)
+                }
                 if (!is.null(target)) {
                     if (!length(target)) return(TRUE)
-                    if (index$parse_failed(target)) {
-                        self$deliver(ResponseErrorMessage$new(request$id, "InternalError", "Could not parse the definition source"))
-                        return(NULL)
-                    }
-                    private$queue_workspace_document(workspace, target)
-                    return(!index$document_pending(target))
+                    return(private$package_source_ready(request, workspace, target))
                 }
-                index$package_documents <- "loading"
-                for (peer in index$active_package_source_uris()) private$queue_workspace_document(workspace, peer)
             }
+            private$load_package_context(workspace)
             if (!index$complete()) return(FALSE)
             # A closed source can attach a package that supplies another
             # document's bare name or member. Finish those newly demanded
@@ -185,7 +333,14 @@ LanguageServer <- R6::R6Class("LanguageServer",
             TRUE
         },
 
-        wait_package_request = function(request) {
+        check_package_request = function(request, workspace, document, reference_scan, ...) {
+            ready <- private$package_request_ready(request, workspace, document, reference_scan, ...)
+            if (!isTRUE(ready) || !isTRUE(reference_scan$verified)) return(ready)
+            self$deliver(reference_request_reply(request$method, request$id, document$uri, workspace, document, request$params))
+            NULL
+        },
+
+        wait_package_request = function(request, missing_read = FALSE) {
             semantic <- request$method %in% package_context_methods
             if (!semantic && !startsWith(request$method, "textDocument/")) return(FALSE)
             params <- request$params
@@ -203,6 +358,15 @@ LanguageServer <- R6::R6Class("LanguageServer",
             if (!identical(index$package_documents, "catalog") && !identical(index$package_documents, "loading")) return(FALSE)
             document <- workspace$documents$get(uri, NULL)
             if (!semantic && !is.null(document)) return(FALSE)
+            if (identical(request$method, "textDocument/definition") && !is.null(document) &&
+                    !identical(document$version, document$parse_data$version)) {
+                early <- pending_local_definition(request$id, workspace, document,
+                    document$from_lsp_position(params$position))
+                if (!is.null(early)) {
+                    self$deliver(early)
+                    return(TRUE)
+                }
+            }
             if (is.null(document) && !is.null(params$textDocument)) {
                 alias <- package_open_alias(workspace, uri)
                 if (!is.null(alias)) {
@@ -211,7 +375,13 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     return(TRUE)
                 }
             }
-            ready <- private$package_request_ready(request, workspace, document)
+            reference_scan <- if (request$method %in% c("textDocument/references", "textDocument/rename", "codeLens/resolve")) {
+                new.env(parent = emptyenv())
+            }
+            # Visible lenses can arrive in a burst. Their package-candidate
+            # checks also belong in the work queue, after buffered edits.
+            ready <- if (identical(request$method, "codeLens/resolve")) FALSE else
+                private$check_package_request(request, workspace, document, reference_scan, missing_read)
             if (is.null(ready)) return(TRUE)
             if (ready) return(FALSE)
 
@@ -219,11 +389,20 @@ LanguageServer <- R6::R6Class("LanguageServer",
             # Reuse the existing cancellation, document-generation and workspace
             # identity checks. Only open buffers carry versioned editor state.
             editor <- if (isTRUE(document$is_open)) document
-            self$index_requests$set(request_id_key(request$id), list(
-                id = request$id, method = request$method, package_request = request,
+            key <- request_id_key(request$id)
+            self$index_requests$set(key, list(
+                id = request$id, method = request$method, package_request = request, reference_scan = reference_scan,
+                missing_read = missing_read,
                 indexes = list(list(index = index, workspace = workspace)), workspace = workspace,
                 workspace_index = index, package_uri = uri, uri = editor$uri, document = editor, version = editor$version,
                 open = editor$is_open, content = editor$content))
+            if (!is.null(editor) && request$method %in% c("textDocument/completion", "completionItem/resolve",
+                    "textDocument/hover", "textDocument/signatureHelp", "textDocument/definition", "textDocument/documentHighlight")) {
+                if (is.null(self$editor_index_requests)) self$editor_index_requests <- collections::ordered_dict()
+                self$editor_index_requests$set(key, TRUE)
+            }
+            if (!is.null(editor) && !identical(editor$version, editor$parse_data$version) &&
+                    is.function(self$parse_task_manager$promote)) self$parse_task_manager$promote(uri)
             TRUE
         },
 
@@ -231,15 +410,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             if (request$method == "workspace/symbol") {
                 self$deliver(workspace_symbol_reply(request$id, request$workspaces, request$params$query))
             } else {
-                point <- request$document$from_lsp_position(request$params$position)
-                reply <- if (request$method == "textDocument/rename") {
-                    rename_reply(request$id, request$uri, request$workspace, request$document, point, request$params$newName)
-                } else {
-                    references_reply(request$id, request$uri, request$workspace, request$document, point,
-                        include_declaration = !isFALSE(request$params$context$includeDeclaration),
-                        formal_uris = request$formal_uris)
-                }
-                self$deliver(reply)
+                self$deliver(reference_request_reply(request$method, request$id, request$uri, request$workspace,
+                        request$document, request$params, request$formal_uris))
             }
             invisible(NULL)
         },
@@ -310,6 +482,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             if (!parsed_current || isTRUE(parsed$parse_error)) doc$member_refresh <- TRUE
             waiting <- s3_forget_hint_waiters(source, uri)
             workspace_remove_document(self, source, uri)
+            workspace_track_source(target$documents$get(uri, NULL))
             target$documents$set(uri, doc)
             if (!is.null(source$index) && isTRUE(source$index$enabled)) {
                 source$index$remove(uri)
@@ -381,7 +554,9 @@ LanguageServer <- R6::R6Class("LanguageServer",
         backend_poll_time = -Inf,
         backend_poll_queue = NULL,
         pending_replies = NULL,
+        semantic_refreshes = NULL,
         index_requests = NULL,
+        editor_index_requests = NULL,
         context_replies = NULL,
         text_document_content = NULL,
         initialize = function(host, port) {
@@ -402,37 +577,41 @@ LanguageServer <- R6::R6Class("LanguageServer",
             self$inputcon <- inputcon
             self$outputcon <- outputcon
 
+            # Yield between expensive callbacks so the event loop can serve editor requests.
+            callback_budget_ms <- 5
             resources <- worker_resources()
             self$parse_task_manager <- TaskManager$new(
                 "parse", worker_cores = resources$cores,
                 use_session = TRUE, process_recent_first = TRUE,
                 cpu_load = 0.5, max_running_tasks = 4,
                 cancellation_grace = 0.1,
-                session_init = quote(loadNamespace("languageserver"))
+                session_init = quote(loadNamespace("languageserver")), reserve_editor = TRUE,
+                callback_budget_ms = callback_budget_ms
             )
             self$diagnostics_task_manager <- TaskManager$new(
                 "diagnostics", worker_cores = resources$cores,
                 use_session = TRUE, process_recent_first = TRUE,
-                cpu_load = 0.25, max_running_tasks = 2, min_idle_sessions = 0
+                cpu_load = 0.25, max_running_tasks = 2, min_idle_sessions = 0,
+                callback_budget_ms = callback_budget_ms
             )
 
             # Share equivalent package requests; each cache miss still runs in
             # an isolated process so package hooks cannot leak between jobs.
-            self$resolve_task_manager <- SharedTaskManager$new("resolve", worker_cores = resources$cores, cache_ttl = 600, serialize_cache = TRUE)
+            self$resolve_task_manager <- SharedTaskManager$new("resolve", worker_cores = resources$cores, cache_ttl = 600, serialize_cache = TRUE, callback_budget_ms = callback_budget_ms)
             # Member models can be much slower than namespace/S3 metadata.
             # Keep their workers out of the latency-sensitive resolve queue.
             private$metadata_budget <- metadata_worker_budget(resources$cores, resources$available)
             self$member_task_manager <- SharedTaskManager$new("members", worker_cores = resources$cores,
                 process_recent_first = TRUE, cpu_load = 0.25, max_running_tasks = member_worker_limit(available = resources$available),
-                cache_ttl = 600, serialize_cache = TRUE)
+                cache_ttl = 600, serialize_cache = TRUE, callback_budget_ms = callback_budget_ms)
 
             self$formatting_task_manager <- TaskManager$new(
                 "formatting", use_session = TRUE, worker_cores = resources$cores,
-                max_running_tasks = 1, min_idle_sessions = 0
+                max_running_tasks = 1, min_idle_sessions = 0, callback_budget_ms = callback_budget_ms
             )
             self$index_task_manager <- TaskManager$new(
                 "index", use_session = TRUE, worker_cores = resources$cores,
-                max_running_tasks = 1, min_idle_sessions = 0
+                max_running_tasks = 1, min_idle_sessions = 0, callback_budget_ms = callback_budget_ms
             )
             self$formatting_requests <- collections::dict()
             self$implementation_requests <- collections::dict()
@@ -457,6 +636,22 @@ LanguageServer <- R6::R6Class("LanguageServer",
             })
             if (!waiting) super$handle_request(request)
         },
+        # Retry an empty ordinary Hover/Signature result against its current
+        # document first. Only an unresolved name needs wider package work.
+        wait_missing_package_read = function(id, method, params, document) {
+            workspace <- self$get_workspace(document$uri)
+            if (!isTRUE(document$is_open) || !isTRUE(workspace$index$package_documents %in% c("catalog", "loading"))) {
+                return(FALSE)
+            }
+            request <- Request$new(id, method, params)
+            name <- package_open_read_name(request, document, workspace)
+            if (is.null(name) || !nzchar(name)) return(FALSE)
+            if (!identical(document$version, document$parse_data$version)) {
+                enqueue_latest_reply(self, document$uri, method, list(id = id, version = document$version, params = params))
+                return(TRUE)
+            }
+            private$wait_package_request(request, missing_read = TRUE)
+        },
         handle_notification = function(notification) {
             if (isTRUE(self$shutdown_requested) && !identical(notification$method, "exit")) {
                 return(invisible(NULL))
@@ -477,16 +672,17 @@ LanguageServer <- R6::R6Class("LanguageServer",
         },
         process_events = function() {
             self$parse_task_manager$check_tasks()
+            # A current editor snapshot can release several requests. Serve
+            # those and start ready parses before unpacking background results.
+            self$process_parse_retries()
+            self$process_pending_replies()
+            self$parse_task_manager$run_tasks()
             self$diagnostics_task_manager$check_tasks()
             check_implementation_requests(self)
             self$resolve_task_manager$check_tasks()
             if (!is.null(self$member_task_manager)) self$member_task_manager$check_tasks()
             self$formatting_task_manager$check_tasks()
             if (!is.null(self$index_task_manager)) self$index_task_manager$check_tasks()
-            self$process_parse_retries()
-            self$process_pending_replies()
-            # Start latency-sensitive parse work before diagnostics.
-            self$parse_task_manager$run_tasks()
             for (workspace in self$workspaces$values()) {
                 if (!is.null(workspace$index) && isTRUE(workspace$index$enabled)) {
                     # Disk parsing and cache compression use one bounded worker
@@ -536,6 +732,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     refresh_namespace_document(self, doc, isTRUE(doc$is_open) && diagnostics_needs_workspace_globals())
                 }
             }
+            flush_package_token_refresh(self)
         },
         add_workspace = function(uri) {
             key <- if (length(uri) == 0) DEFAULT_WORKSPACE else uri
@@ -661,6 +858,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }
             doc <- Document$new(
                 uri, language = "r", version = NULL, content = content)
+            workspace_track_source(existing)
             workspace$documents$set(uri, doc)
             if (!is.null(existing)) s3_release_hint_document(self, workspace, uri, existing)
             if (!is.null(workspace$index)) {
@@ -935,18 +1133,38 @@ LanguageServer <- R6::R6Class("LanguageServer",
             if (is.null(private$workspace_document_queue)) return(invisible(NULL))
             started <- proc.time()[[3L]]
             processed <- 0L
-            while (private$workspace_document_queue$size() && processed < max_documents) {
-                entry <- private$workspace_document_queue$pop()
+            while (processed < max_documents && (private$demanded_documents$size() || private$workspace_document_queue$size())) {
+                if (processed && (proc.time()[[3L]] - started) * 1000 >= time_budget_ms) break
+                processed <- processed + 1L
+                entry <- if (private$demanded_documents$size()) private$demanded_documents$pop() else private$workspace_document_queue$pop()
                 workspace <- entry$workspace
+                current <- identical(entry$index, workspace$index) &&
+                    any(vapply(self$workspaces$values(), identical, logical(1L), y = workspace))
+                if (!is.null(entry$cursor)) {
+                    cursor <- entry$cursor
+                    if (identical(entry$index$package_promotion, cursor)) {
+                        if (current) {
+                            private$queue_workspace_document(workspace, cursor$uris[[cursor$next_file]])
+                            cursor$next_file <- cursor$next_file + 1L
+                        }
+                        if (current && cursor$next_file <= length(cursor$uris)) private$workspace_document_queue$push(entry)
+                        else entry$index$package_promotion <- NULL
+                    }
+                    next
+                }
                 queued <- private$workspace_document_keys$get(entry$key, NULL)
                 if (identical(queued, entry)) {
                     private$workspace_document_keys$remove(entry$key)
                 }
-                current <- identical(entry$index, workspace$index) &&
-                    any(vapply(self$workspaces$values(), identical, logical(1L), y = workspace))
+                # Promotion leaves the old FIFO entry behind. It must never
+                # re-read the file or finish a newer request for the same URI.
+                if (current && !identical(queued, entry)) next
                 if (current && (is.null(workspace$index) || !isTRUE(workspace$index$enabled) ||
                             workspace$index$should_index(path_from_uri(entry$uri)))) {
                     loaded <- self$load_index_document(workspace, entry$uri, reload = entry$reload)
+                    if (!is.null(entry$request) && !is.null(loaded) && !isTRUE(loaded$is_open)) {
+                        private$demand_workspace_parse(entry$uri, entry$request)
+                    }
                     if (is.null(workspace$index) || !workspace$index$parse_failed(entry$uri)) {
                         if (isTRUE(loaded$is_open) && !identical(entry$uri, loaded$uri)) {
                             workspace$index$finish_document(entry$uri)
@@ -960,8 +1178,6 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 } else if (!is.null(entry$index)) {
                     entry$index$finish_document(entry$uri)
                 }
-                processed <- processed + 1L
-                if ((proc.time()[[3L]] - started) * 1000 >= time_budget_ms) break
             }
             invisible(NULL)
         },
@@ -1082,6 +1298,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             delay = 0, parse_delay = delay,
             diagnostics_delay = delay) {
             workspace <- self$get_workspace(uri)
+            workspace_track_source(document, workspace$source_clock)
             if (!is.null(workspace$index) && workspace$index$activate_package(uri)) {
                 private$start_workspace_progress(workspace)
             }
@@ -1195,6 +1412,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
         input_wait_timeout = function(max_timeout = 0.01) {
             if (isTRUE(self$shutdown_requested)) return(max_timeout)
             if (!is.null(private$ready_reply_uris) && private$ready_reply_uris$size()) return(0)
+            if (private$lens_scan_ready) return(0)
             timeout <- max_timeout
             for (manager in list(self$parse_task_manager, self$diagnostics_task_manager,
                     self$resolve_task_manager, self$member_task_manager, self$formatting_task_manager, self$index_task_manager)) {
@@ -1272,9 +1490,23 @@ LanguageServer <- R6::R6Class("LanguageServer",
             TRUE
         },
 
-        process_index_requests = function(max_requests = 20L) {
+        process_index_requests = function(max_requests = 20L, time_budget_ms = 5) {
+            private$lens_scan_ready <- FALSE
             if (is.null(self$index_requests)) return(invisible(NULL))
-            for (key in utils::head(self$index_requests$keys(), max_requests)) {
+            deadline <- proc.time()[[3L]] + time_budget_ms / 1000
+            processed <- 0L
+            keys <- utils::head(self$index_requests$keys(), max_requests)
+            # A ready editor dependency should not wait one time slice per
+            # visible lens. Rotate editor waiters too, including unresolved ones.
+            editor <- self$editor_index_requests
+            if (!is.null(editor) && editor$size()) {
+                first <- utils::head(editor$keys(), min(4L, max_requests))
+                keys <- utils::head(union(first, keys), max_requests)
+            }
+            for (key in keys) {
+                if (processed && proc.time()[[3L]] >= deadline) break
+                processed <- processed + 1L
+                interactive <- !is.null(editor) && isTRUE(editor$pop(key, FALSE))
                 # Rotate pending requests so a ready local parse is not held
                 # behind an older batch of long-running workspace queries.
                 request <- self$index_requests$pop(key, NULL)
@@ -1301,11 +1533,28 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 }
                 if (!current) {
                     self$index_requests$remove(key)
-                    if (!is.null(request$workspace)) request$workspace$index$prune_pending <- TRUE
+                    if (!is.null(request$workspace) && is.null(request$lens_scan)) request$workspace$index$prune_pending <- TRUE
                     self$deliver(ResponseErrorMessage$new(request$id, "RequestCancelled",
                             "Workspace or document changed while indexing"))
                     next
                 }
+                if (!is.null(request$lens_scan)) {
+                    reply <- tryCatch({
+                        if (!code_lens_snapshot_ready(request)) {
+                            ResponseErrorMessage$new(request$id, "RequestCancelled", "Workspace kept changing while computing code lenses")
+                        } else if (!private$input_batch_full) {
+                            advance_code_lens_scan(request, deadline, self$parse_task_manager)
+                        }
+                    }, error = function(e) ResponseErrorMessage$new(request$id, "InternalError", conditionMessage(e)))
+                    if (is.null(reply)) {
+                        if (!private$input_batch_full && !isTRUE(request$lens_scan$waiting)) private$lens_scan_ready <- TRUE
+                    } else {
+                        self$index_requests$remove(key)
+                        self$deliver(reply)
+                    }
+                    next
+                }
+                if (private$input_batch_full && identical(request$method, "codeLens/resolve")) next
                 if (!is.null(request$package_request)) {
                     document <- request$workspace$documents$get(request$package_uri, NULL)
                     if (is.null(request$document) && isTRUE(document$is_open)) {
@@ -1314,12 +1563,16 @@ LanguageServer <- R6::R6Class("LanguageServer",
                                 "Document opened while its disk contents were being indexed"))
                         next
                     }
-                    ready <- tryCatch(private$package_request_ready(request$package_request, request$workspace, document),
+                    ready <- tryCatch(private$check_package_request(request$package_request, request$workspace, document,
+                            request$reference_scan, isTRUE(request$missing_read)),
                         error = function(e) {
                             self$deliver(ResponseErrorMessage$new(request$id, "InternalError", conditionMessage(e)))
                             NULL
                         })
-                    if (identical(ready, FALSE)) next
+                    if (identical(ready, FALSE)) {
+                        if (interactive) editor$set(key, TRUE)
+                        next
+                    }
                     self$index_requests$remove(key)
                     if (isTRUE(ready)) super$handle_request(request$package_request)
                     next
@@ -1415,6 +1668,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 self$handle_raw(data)
                 processed <- processed + 1L
             }
+            private$input_batch_full <- processed == max_messages
             processed
         },
         run = function() {

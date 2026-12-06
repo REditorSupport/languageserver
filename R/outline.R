@@ -82,14 +82,23 @@ tree_outline_bindings <- function(expressions) {
 # supplies structural providers only and never installs partial semantic data.
 #' @inheritParams server-objects
 #' @noRd
-current_tree_structure <- function(document) {
-    if (!isTRUE(document$is_open) || document$is_rmarkdown || document$nline > 2048L ||
+current_tree_structure <- function(document, definitions = TRUE) {
+    if (!isTRUE(document$is_open) || document$is_rmarkdown || document$nline > tree_sitter_foreground_max_lines ||
             !is.null(document$superseded_parse_data)) return(NULL)
     if (is.null(document$structural_snapshot)) {
-        document$structural_snapshot <- FALSE
+        # Larger sources can use a tree already made current by Selection or
+        # Completion. Never start or resume a large parse for these providers.
+        cache <- document$tree_cache
+        retained <- identical(cache$owner, document) && isTRUE(.Call("ls_tree_ready",
+            cache$trees[["0"]], PACKAGE = "languageserver"))
+        if (document$nline > 2048L && !retained) return(NULL)
         lines <- document$content
         bytes <- nchar(lines, type = "bytes")
-        if (sum(bytes, length(lines) - 1) > 32768 || any(bytes > 4096L) ||
+        size <- sum(bytes, length(lines) - 1)
+        large <- document$nline > 2048L || size > 32768
+        if (large && !retained) return(NULL)
+        document$structural_snapshot <- FALSE
+        if (any(bytes > 4096L) ||
                 any(startsWith(lines, "#line")) || any(grepl("\r", lines, fixed = TRUE))) return(NULL)
         session <- document_tree_session(document, 0L)
         if (is.null(session)) return(NULL)
@@ -98,11 +107,11 @@ current_tree_structure <- function(document) {
         # The editor grammar accepts some source that R rejects (an unfinished
         # namespace, repeated formals, or an invalid string escape). Check the
         # bounded candidate without allocating srcrefs or a parser token table.
-        bindings <- facts[[7L]]
-        if (is.null(bindings)) {
+        expressions <- NULL
+        if (is.null(facts[[7L]])) {
+            if (large) return(NULL)
             expressions <- tryCatch(suppressWarnings(parse(text = lines, keep.source = FALSE)), error = function(e) NULL)
             if (is.null(expressions)) return(NULL)
-            bindings <- tree_outline_bindings(expressions)
         }
         blocks <- facts[2:3]
         index <- outline_block_index(blocks)
@@ -111,12 +120,27 @@ current_tree_structure <- function(document) {
         info$outline_data <- list(blocks = blocks, block_index = index, nested_functions = list(),
             comments = list(text = facts[[4L]], line = facts[[5L]], col = facts[[6L]]),
             plain_ranges = !any(grepl(section_range_regex, lines, perl = TRUE)) && !any(is_binary_line(lines)))
-        if (!is.null(bindings) && length(bindings[[1L]]) == ncol(facts[[1L]])) {
+        if (large && !info$outline_data$plain_ranges) return(NULL)
+        # Keep the compact native columns for the lifetime of this source
+        # version. Folding needs the block/comment columns but never constructs
+        # LSP positions or symbol objects. Materialize those only on demand.
+        info$symbol_spans <- facts[[1L]]
+        info$bindings <- facts[[7L]]
+        info$expressions <- expressions
+        document$structural_snapshot <- info
+    }
+    info <- document$structural_snapshot
+    if (!is.environment(info)) return(NULL)
+    if (definitions && !is.null(info$symbol_spans)) {
+        spans <- info$symbol_spans
+        bindings <- if (is.null(info$bindings)) tree_outline_bindings(info$expressions) else info$bindings
+        info$symbol_spans <- info$bindings <- info$expressions <- NULL
+        if (!is.null(bindings) && length(bindings[[1L]]) == ncol(spans)) {
             rows <- which(nzchar(bindings[[1L]]))
             names <- bindings[[1L]][rows]
             if (!anyDuplicated(names)) {
                 defs <- lapply(rows, function(i) {
-                    at <- facts[[1L]][, i]
+                    at <- spans[, i]
                     list(name = bindings[[1L]][[i]], type = bindings[[2L]][[i]],
                         range = range(position(as.numeric(at[[1L]]), at[[2L]]), position(as.numeric(at[[3L]]), at[[4L]])))
                 })
@@ -124,9 +148,8 @@ current_tree_structure <- function(document) {
                 info$nested <- isTRUE(bindings$nested)
             }
         }
-        document$structural_snapshot <- info
     }
-    if (is.environment(document$structural_snapshot)) document$structural_snapshot
+    info
 }
 
 # Editing a whole brace-body read or one standalone accessor leaves
