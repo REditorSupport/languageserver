@@ -1253,6 +1253,8 @@ drain_pending_replies <- function(self, uri, version, max_replies = Inf, first =
         if (!queue$size()) return(FALSE)
         item <- queue$peek()
         if (!is.null(version) && !is.null(item$version) && item$version > version) return(FALSE)
+        if (!is.null(item$selection_task) && identical(item$version, document$version) &&
+                !identical(document$version, document$parse_data$version)) return(FALSE)
         if (length(item$helpers) && identical(item$version, version)) {
             index <- self$get_workspace(uri)$index
             if (isTRUE(index$enabled) && index$helpers_pending(item$helpers)) return(FALSE)
@@ -1307,6 +1309,7 @@ drain_pending_replies <- function(self, uri, version, max_replies = Inf, first =
         after <- available[available >= first]
         selected <- if (length(after)) after[[1L]] else available[[1L]]
         item <- queues[[selected]]$pop()
+        if (!is.null(item$selection_task)) self$parse_task_manager$cancel(item$selection_task)
         s3_forget_hint_waiters(workspace, uri, item$id)
         first <- selected %% n + 1L
         if (inherits(readiness[[selected]], "error")) {
@@ -1444,10 +1447,12 @@ fail_pending_replies <- function(self, uri, version) {
             if (!is.null(item$version) && !is.null(version) && item$version > version) {
                 retained[[length(retained) + 1L]] <- item
             } else if (!is.null(item$version) && !is.null(version) && item$version < version) {
+                if (!is.null(item$selection_task)) self$parse_task_manager$cancel(item$selection_task)
                 s3_forget_hint_waiters(workspace, uri, item$id)
                 self$deliver(ResponseErrorMessage$new(item$id, "RequestCancelled",
                         "Request superseded by a newer parse result"))
             } else {
+                if (!is.null(item$selection_task)) self$parse_task_manager$cancel(item$selection_task)
                 s3_forget_hint_waiters(workspace, uri, item$id)
                 reply_parse_failure(self, item$id, document)
             }
