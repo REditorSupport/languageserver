@@ -211,6 +211,7 @@ workspace_did_change_watched_files <- function(self, params) {
             }
         }
 
+        if (!is.null(package_open_alias(workspace, uri))) next
         type <- file_event$type
         index <- workspace$index
         if (!is.null(index) && isTRUE(index$enabled)) {
@@ -239,7 +240,8 @@ workspace_did_change_watched_files <- function(self, params) {
                     refresh_index_summary(workspace, index, dependent)
                 }
                 package_root <- index$package_root_for_uri(uri)
-                if (index$loads_package_sources(package_root) || workspace$documents$has(uri)) {
+                if ((index$loads_package_sources(package_root) && !identical(index$package_documents, "catalog")) ||
+                        workspace$documents$has(uri)) {
                     if (workspace$documents$has(uri)) {
                         workspace_remove_document(self, workspace, uri)
                     }

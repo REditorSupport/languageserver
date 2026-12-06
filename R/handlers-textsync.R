@@ -47,6 +47,24 @@ text_document_did_open <- function(self, params) {
     }
     
     workspace <- self$get_workspace(uri)
+    canonical <- index_canonical_uri(uri)
+    if (!identical(uri, canonical)) {
+        disk <- workspace$documents$get(canonical, NULL)
+        if (!is.null(disk) && !isTRUE(disk$is_open)) {
+            # The retained disk document represents the same file. A delayed
+            # worker must no longer publish its contents over this editor.
+            for (manager in list(self$parse_task_manager, self$resolve_task_manager, self$member_task_manager)) {
+                if (is.function(manager$cancel)) manager$cancel(canonical)
+            }
+            for (queue in self$pending_replies$pop(canonical, NULL)) {
+                while (queue$size()) {
+                    item <- queue$pop()
+                    self$deliver(ResponseErrorMessage$new(item$id, "RequestCancelled", "Document opened under a new URI"))
+                }
+            }
+            workspace_remove_document(self, workspace, canonical)
+        }
+    }
 
     previous <- workspace$documents$get(uri, NULL)
     if (!is.null(previous)) {

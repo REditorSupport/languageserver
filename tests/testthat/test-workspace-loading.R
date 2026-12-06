@@ -54,7 +54,7 @@ WorkspaceLoadingServer <- R6::R6Class("WorkspaceLoadingServer",
 )
 
 test_that("background package parsing avoids repeated workspace scans", {
-    workspace_loading_settings(index_persistent_cache = FALSE, index_batch_size = 20L)
+    workspace_loading_settings(index_mode = "full", index_persistent_cache = FALSE, index_batch_size = 20L)
     root <- withr::local_tempdir()
     dir.create(file.path(root, "R"))
     writeLines(c("Package: loadingfixture", "Version: 0.0.1"), file.path(root, "DESCRIPTION"))
@@ -241,7 +241,7 @@ test_that("discovery results yield to the event loop between cached files", {
 })
 
 test_that("package files are read incrementally and removed workspaces discard queued reads", {
-    workspace_loading_settings(index_persistent_cache = FALSE)
+    workspace_loading_settings(index_mode = "full", index_persistent_cache = FALSE)
     root <- withr::local_tempdir()
     dir.create(file.path(root, "R"))
     writeLines(c("Package: loadingfixture", "Version: 0.0.1"), file.path(root, "DESCRIPTION"))
