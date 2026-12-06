@@ -6,7 +6,7 @@
 package_metadata_file_checksum <- function(files) unname(tools::md5sum(files))
 
 package_metadata_sort <- function(x) {
-    if (length(x)) sort(as.character(x), method = "radix") else character()
+    if (length(x)) sort(enc2utf8(as.character(x)), method = "radix") else character()
 }
 
 package_metadata_file_fingerprint <- local({
