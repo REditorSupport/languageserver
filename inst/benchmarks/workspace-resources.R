@@ -29,6 +29,8 @@ if (length(args)) {
         formatting = 1, index = 1)
     files <- as.integer(Sys.getenv("LANGSVR_BENCH_FILES"))
     cores <- as.integer(Sys.getenv("LANGSVR_BENCH_CORES"))
+    available <- as.numeric(Sys.getenv("LANGSVR_BENCH_AVAILABLE_MIB", "")) * 1024^2
+    options(languageserver.index_mode = Sys.getenv("LANGSVR_BENCH_INDEX_MODE", "auto"))
     observed <- R6::R6Class(inherit = languageserver:::LanguageServer,
         private = list(next_sample = 0, schedulers = NULL),
         public = list(
@@ -46,7 +48,13 @@ if (length(args)) {
                         max(1, round(cores * worker_fractions[[name]])))
                     scheduler$max_running_tasks
                 }, numeric(1))
-                jsonlite::write_json(list(R = R.version.string, server_pid = Sys.getpid(), host_cores = parallel::detectCores(),
+                budget <- NULL
+                if (exists("metadata_budget", envir = private, inherits = FALSE)) {
+                    budget <- pmin(private$metadata_budget, languageserver:::metadata_worker_budget(cores, available))
+                    private$metadata_budget <- budget
+                }
+                jsonlite::write_json(list(shared_metadata_budget = as.list(budget),
+                        R = R.version.string, server_pid = Sys.getpid(), host_cores = parallel::detectCores(),
                         scheduler_cores = cores, worker_ceilings = as.list(caps),
                         vector_heap_mib = if (exists("mem.maxVSize", baseenv(), inherits = FALSE)) mem.maxVSize()),
                     file.path(state, "limits.json"), auto_unbox = TRUE)

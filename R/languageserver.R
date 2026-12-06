@@ -19,10 +19,48 @@ metadata_work_counts <- function(manager) {
     if (is.function(manager$work_counts)) manager$work_counts() else c(queued = 0L, running = 0L)
 }
 
-member_worker_limit <- function(system_memory = ps::ps_system_memory) {
-    available <- tryCatch(system_memory()$avail, error = function(e) NULL)
+member_worker_limit <- function(system_memory = ps::ps_system_memory,
+    available = tryCatch(system_memory()$avail, error = function(e) NULL)) {
     if (is.numeric(available) && length(available) == 1L &&
             is.finite(available) && available >= 4 * 1024^3) 3L else 2L
+}
+
+# Leave a core for the request loop when the OS reports multiple CPUs. The
+# memory tiers apply to ordinary isolated package jobs. A provider explicitly
+# waiting for metadata can still promote its job through TaskManager.
+metadata_worker_budget <- function(cores, available) {
+    cpu <- if (length(cores) == 1L && is.finite(cores) && cores > 0) max(1, cores - 1) else Inf
+    memory <- Inf
+    if (length(available) == 1L && is.finite(available) && available >= 0) {
+        if (available < 2 * 1024^3) memory <- 1L
+        else if (available < 4 * 1024^3) memory <- 2L
+    }
+    c(cpu = cpu, memory = memory)
+}
+
+running_workers <- function(manager) {
+    if (is.function(manager$running_count)) manager$running_count() else metadata_work_counts(manager)[["running"]]
+}
+
+run_package_workers <- function(resolve, members, indexing, slots, member_first) {
+    managers <- list(resolve, members)
+    limits <- c(if (indexing) 2L else if (is.function(members$has_work) && members$has_work()) 4L else Inf,
+        if (indexing) 1L else Inf)
+    running <- vapply(managers, running_workers, numeric(1L))
+    for (i in if (member_first) 2:1 else 1:2) {
+        manager <- managers[[i]]
+        if (is.null(manager)) next
+        if (inherits(manager, "SharedTaskManager")) {
+            limit <- min(limits[[i]], max(0, slots - running[[3L - i]]))
+            manager$run_tasks(background_limit = limit)
+        } else {
+            manager$run_tasks()
+        }
+        after <- running_workers(manager)
+        if (after > running[[i]]) member_first <- i == 1L
+        running[[i]] <- after
+    }
+    member_first
 }
 
 #' The language server
@@ -39,6 +77,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
         workspace_progress = NULL,
         metadata_progress = NULL,
         metadata_progress_poll = -Inf,
+        metadata_budget = NULL,
+        members_first = FALSE,
         diagnostics_workspaces = NULL,
         parse_retries = NULL,
         #' @inheritParams server-objects
@@ -353,34 +393,36 @@ LanguageServer <- R6::R6Class("LanguageServer",
             self$inputcon <- inputcon
             self$outputcon <- outputcon
 
+            resources <- worker_resources()
             self$parse_task_manager <- TaskManager$new(
-                "parse",
+                "parse", worker_cores = resources$cores,
                 use_session = TRUE, process_recent_first = TRUE,
                 cpu_load = 0.5, max_running_tasks = 4,
                 cancellation_grace = 0.1,
                 session_init = quote(loadNamespace("languageserver"))
             )
             self$diagnostics_task_manager <- TaskManager$new(
-                "diagnostics",
+                "diagnostics", worker_cores = resources$cores,
                 use_session = TRUE, process_recent_first = TRUE,
                 cpu_load = 0.25, max_running_tasks = 2, min_idle_sessions = 0
             )
 
             # Share equivalent package requests; each cache miss still runs in
             # an isolated process so package hooks cannot leak between jobs.
-            self$resolve_task_manager <- SharedTaskManager$new("resolve", cache_ttl = 600, serialize_cache = TRUE)
+            self$resolve_task_manager <- SharedTaskManager$new("resolve", worker_cores = resources$cores, cache_ttl = 600, serialize_cache = TRUE)
             # Member models can be much slower than namespace/S3 metadata.
             # Keep their workers out of the latency-sensitive resolve queue.
-            self$member_task_manager <- SharedTaskManager$new("members",
-                process_recent_first = TRUE, cpu_load = 0.25, max_running_tasks = member_worker_limit(),
+            private$metadata_budget <- metadata_worker_budget(resources$cores, resources$available)
+            self$member_task_manager <- SharedTaskManager$new("members", worker_cores = resources$cores,
+                process_recent_first = TRUE, cpu_load = 0.25, max_running_tasks = member_worker_limit(available = resources$available),
                 cache_ttl = 600, serialize_cache = TRUE)
 
             self$formatting_task_manager <- TaskManager$new(
-                "formatting", use_session = TRUE,
+                "formatting", use_session = TRUE, worker_cores = resources$cores,
                 max_running_tasks = 1, min_idle_sessions = 0
             )
             self$index_task_manager <- TaskManager$new(
-                "index", use_session = TRUE,
+                "index", use_session = TRUE, worker_cores = resources$cores,
                 max_running_tasks = 1, min_idle_sessions = 0
             )
             self$formatting_requests <- collections::dict()
@@ -461,22 +503,20 @@ LanguageServer <- R6::R6Class("LanguageServer",
             self$process_index_requests()
             if (!is.null(self$index_task_manager)) self$index_task_manager$run_tasks()
             self$diagnostics_task_manager$run_tasks()
-            if (inherits(self$resolve_task_manager, "SharedTaskManager") &&
-                    (indexing || (is.function(self$member_task_manager$has_work) && self$member_task_manager$has_work()))) {
-                # Reserve capacity for foreground queries when closed sources
-                # produce a burst of isolated namespace and member workers.
-                self$resolve_task_manager$run_tasks(background_limit = if (indexing) 2L else 4L)
-            } else {
-                self$resolve_task_manager$run_tasks()
-            }
-            if (!is.null(self$member_task_manager)) {
-                if (indexing && inherits(self$member_task_manager, "SharedTaskManager")) {
-                    self$member_task_manager$run_tasks(background_limit = 1L)
-                } else {
-                    self$member_task_manager$run_tasks()
-                }
-            }
             self$formatting_task_manager$run_tasks()
+            if (!inherits(self$resolve_task_manager, "SharedTaskManager") ||
+                    !inherits(self$member_task_manager, "SharedTaskManager") ||
+                    self$resolve_task_manager$has_work() || self$member_task_manager$has_work()) {
+                slots <- Inf
+                if (!is.null(private$metadata_budget)) {
+                    active <- list(self$parse_task_manager, self$index_task_manager, self$diagnostics_task_manager,
+                        self$formatting_task_manager)
+                    busy <- sum(vapply(active, running_workers, numeric(1L)))
+                    slots <- min(private$metadata_budget[["memory"]], max(0, private$metadata_budget[["cpu"]] - busy))
+                }
+                private$members_first <- run_package_workers(self$resolve_task_manager, self$member_task_manager,
+                    indexing, slots, private$members_first)
+            }
             self$refresh_workspace_diagnostics()
             poll_backend_configuration(self)
             self$report_workspace_progress()
