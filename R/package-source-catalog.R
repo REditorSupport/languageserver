@@ -107,7 +107,9 @@ package_request_uses_context <- function(request, document, capabilities, worksp
             ref <- reference_index_at(parsed$reference_index, point, name)
             if (ref && (highlight || (isTRUE(startsWith(parsed$reference_index$definition_key[[ref]], "local:")) &&
                             !identical(parsed$reference_index$definition_kind[[ref]], "formal"))) &&
-                    is.null(member_hover_location(document, point))) return(FALSE)
+                    is.null(member_hover_location(document, point))) {
+                return(highlight && highlight_uses_context(document, name, parsed$reference_index$definition_kind[[ref]]))
+            }
         }
     }
     if (identical(method, "textDocument/codeAction")) {
