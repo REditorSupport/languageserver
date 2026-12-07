@@ -10,6 +10,44 @@
 
 [Documentation](https://reditorsupport.github.io/languageserver/) · [Five-minute walkthrough](https://reditorsupport.github.io/languageserver/articles/quick-start.html) · [Guide sources](vignettes/)
 
+<a id="services-implemented"></a>
+
+## Editor providers
+
+| [Provider guides](https://reditorsupport.github.io/languageserver/reference/languageserver-capabilities.html) | [LSP 3.18 specification](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/) |
+| --- | --- |
+| [Call hierarchy](https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#call-hierarchy) | [`textDocument/prepareCallHierarchy`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_prepareCallHierarchy) · [`callHierarchy/incomingCalls`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#callHierarchy_incomingCalls) · [`callHierarchy/outgoingCalls`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#callHierarchy_outgoingCalls) |
+| <a id="refactoring"></a>[Code actions](https://reditorsupport.github.io/languageserver/articles/provider-editing.html#code-actions) | [`textDocument/codeAction`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_codeAction) |
+| [CodeLens](https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#code-lens) | [`textDocument/codeLens`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_codeLens) · [`codeLens/resolve`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#codeLens_resolve) |
+| <a id="documenting-argument-return-and-member-types"></a>[Completion](https://reditorsupport.github.io/languageserver/articles/provider-assistance.html#completion) | [`textDocument/completion`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_completion) · [`completionItem/resolve`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#completionItem_resolve) |
+| [Diagnostics](https://reditorsupport.github.io/languageserver/articles/provider-editing.html#diagnostics) | [`textDocument/publishDiagnostics`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_publishDiagnostics) · [`textDocument/diagnostic`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_diagnostic) · [`workspace/diagnostic/refresh`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#diagnostic_refresh) |
+| [Document colors](https://reditorsupport.github.io/languageserver/articles/provider-document.html#document-colors) | [`textDocument/documentColor`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_documentColor) · [`textDocument/colorPresentation`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_colorPresentation) |
+| [Document formatting](https://reditorsupport.github.io/languageserver/articles/provider-editing.html#document-formatting) | [`textDocument/formatting`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_formatting) |
+| [Document highlights](https://reditorsupport.github.io/languageserver/articles/provider-document.html#document-highlights) | [`textDocument/documentHighlight`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_documentHighlight) |
+| [Document links](https://reditorsupport.github.io/languageserver/articles/provider-document.html#document-links) | [`textDocument/documentLink`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_documentLink) · [`documentLink/resolve`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#documentLink_resolve) |
+| [Document symbols](https://reditorsupport.github.io/languageserver/articles/provider-document.html#document-symbols) | [`textDocument/documentSymbol`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_documentSymbol) |
+| [Execute command](https://reditorsupport.github.io/languageserver/articles/provider-editing.html#execute-command) | [`workspace/executeCommand`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#workspace_executeCommand) |
+| [Find references](https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#references) | [`textDocument/references`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_references) |
+| [Folding ranges](https://reditorsupport.github.io/languageserver/articles/provider-document.html#folding-ranges) | [`textDocument/foldingRange`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_foldingRange) |
+| <a id="go-to-definition-for-s4-methods"></a><a id="go-to-definition-for-project-helpers"></a>[Go to definition](https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#definition) | [`textDocument/definition`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_definition) |
+| [Go to implementation](https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#implementation) | [`textDocument/implementation`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_implementation) |
+| [Go to type definition](https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#type-definition) | [`textDocument/typeDefinition`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_typeDefinition) |
+| [Hover](https://reditorsupport.github.io/languageserver/articles/provider-assistance.html#hover) | [`textDocument/hover`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_hover) |
+| [Inlay hints](https://reditorsupport.github.io/languageserver/articles/provider-assistance.html#inlay-hints) | [`textDocument/inlayHint`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_inlayHint) · [`inlayHint/resolve`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#inlayHint_resolve) |
+| [Inline values](https://reditorsupport.github.io/languageserver/articles/provider-document.html#inline-values) | [`textDocument/inlineValue`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_inlineValue) |
+| [Linked editing](https://reditorsupport.github.io/languageserver/articles/provider-editing.html#linked-editing) | [`textDocument/linkedEditingRange`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_linkedEditingRange) |
+| [On-type formatting](https://reditorsupport.github.io/languageserver/articles/provider-editing.html#on-type-formatting) | [`textDocument/onTypeFormatting`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_onTypeFormatting) |
+| [Range formatting](https://reditorsupport.github.io/languageserver/articles/provider-editing.html#range-formatting) | [`textDocument/rangeFormatting`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_rangeFormatting) · [`textDocument/rangesFormatting`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#documentRangesFormattingParams) |
+| [Rename](https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#rename) | [`textDocument/prepareRename`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_prepareRename) · [`textDocument/rename`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_rename) |
+| [Selection ranges](https://reditorsupport.github.io/languageserver/articles/provider-document.html#selection-ranges) | [`textDocument/selectionRange`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_selectionRange) |
+| [Semantic tokens](https://reditorsupport.github.io/languageserver/articles/provider-document.html#semantic-tokens) | [`textDocument/semanticTokens/full`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#semanticTokens_fullRequest) · [`textDocument/semanticTokens/full/delta`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#semanticTokens_deltaRequest) · [`textDocument/semanticTokens/range`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#semanticTokens_rangeRequest) · [`workspace/semanticTokens/refresh`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#semanticTokens_refreshRequest) |
+| <a id="s3-method-information"></a>[Signature help](https://reditorsupport.github.io/languageserver/articles/provider-assistance.html#signature-help) | [`textDocument/signatureHelp`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_signatureHelp) |
+| <a id="generated-package-definitions"></a>[Text document content (generated definitions)](https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#generated-definitions) | [`workspace/textDocumentContent`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#workspace_textDocumentContent) · [`workspace/textDocumentContent/refresh`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#workspace_textDocumentContentRefresh) |
+| [Type hierarchy](https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#type-hierarchy) | [`textDocument/prepareTypeHierarchy`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_prepareTypeHierarchy) · [`typeHierarchy/supertypes`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#typeHierarchy_supertypes) · [`typeHierarchy/subtypes`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#typeHierarchy_subtypes) |
+| [Workspace symbols](https://reditorsupport.github.io/languageserver/articles/provider-document.html#workspace-symbols) | [`workspace/symbol`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#workspace_symbol) |
+
+[Release compatibility](https://reditorsupport.github.io/languageserver/articles/development.html#compare-feature-availability) · [Embedded providers](https://reditorsupport.github.io/languageserver/articles/embedded.html#choose-the-server-for-an-editor-feature)
+
 ## Installation
 
 Install the CRAN release in the R library your editor uses.
@@ -27,39 +65,6 @@ Open an R file in VS Code, Neovim, Emacs, or another LSP client. The setup guide
 ### Embedded hosts and webR
 
 A notebook or browser editor can use `run_embedded()` in a dedicated R worker and exchange JSON-RPC messages directly. Navigation uses open buffers in the same workspace folder. Hosts can supply their session's package search order. [Embed the server](https://reditorsupport.github.io/languageserver/articles/embedded.html) · [R API](https://reditorsupport.github.io/languageserver/reference/run_embedded.html)
-
-## Services Implemented
-
-- Complete package functions and members, read hover help, and see argument suggestions. [Write and understand R](https://reditorsupport.github.io/languageserver/articles/writing-r.html)
-- Follow a call into another file, find references, and rename a parameter. [Navigate and refactor a project](https://reditorsupport.github.io/languageserver/articles/navigation.html)
-- Edit and format executable R chunks in a mixed-language document. [R Markdown and Quarto](https://reditorsupport.github.io/languageserver/articles/literate.html)
-- Browse the editor providers, the commands that use them, and worked examples. [Feature index](https://reditorsupport.github.io/languageserver/reference/languageserver-capabilities.html) · [Release history](https://reditorsupport.github.io/languageserver/news/index.html)
-
-The server uses incremental tree-sitter parsing for responsive completion, selections, outlines, and folding while you type. The server uses its usual analysis when a syntax tree cannot answer reliably. [Read code while you type](https://reditorsupport.github.io/languageserver/articles/reading-code.html#read-code-while-you-type)
-
-### Documenting argument, return, and member types
-
-The server can use explicit roxygen type annotations for member completion, signature help, navigation, and S3 dispatch. A parameter or return value can name a source class, and `@inheritParams` can share parameter descriptions across functions. [Try roxygen type hints](https://reditorsupport.github.io/languageserver/articles/roxygen-type-hints.html)
-
-### S3 method information
-
-Signature Help can show method-specific arguments when the server can infer the input class. [Try an S3 generic](https://reditorsupport.github.io/languageserver/articles/writing-r.html#find-the-arguments-for-an-s3-method)
-
-### Refactoring
-
-Select an expression to extract a variable, select statements to extract a function, or inline a local value when its evaluation is preserved. [Try an extraction](https://reditorsupport.github.io/languageserver/articles/navigation.html#extract-an-expression)
-
-### Go to Definition for S4 methods
-
-Use Go to Definition on an S4 generic to open its source declaration and registered methods. [Explore S4 declarations](https://reditorsupport.github.io/languageserver/articles/development.html#go-to-definition-for-s4-methods)
-
-### Go to Definition for project helpers
-
-Map a test file to its project helpers so Go to Definition can find them while they are closed. [Configure project helpers](https://reditorsupport.github.io/languageserver/articles/development.html#find-a-helper-loaded-by-your-test-runner)
-
-### Generated package definitions
-
-Inspect the generated body of an installed function when its original source file is unavailable. [Open a package definition](https://reditorsupport.github.io/languageserver/articles/navigation.html#generated-package-definitions)
 
 ## Settings
 

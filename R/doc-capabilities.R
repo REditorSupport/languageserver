@@ -1,6 +1,6 @@
 #' Editor features and language server providers
 #'
-#' Choose an editor action below to see an R example. The workspace server started by
+#' Choose a provider below for its editor action, the R code it understands, and a worked example. The workspace server started by
 #' [run()] uses the capabilities negotiated with your editor. For open documents in an
 #' embedded host, see the features of [run_embedded()] below. To check a different
 #' package version, [compare feature
@@ -8,7 +8,10 @@
 #'
 #' # Which editor features can I use?
 #'
-#' For features built on these providers, see the guides to [data frames and
+#' Several providers use the same R source information. See [member
+#' indexing](https://reditorsupport.github.io/languageserver/articles/member-indexing.html),
+#' [R expressions in glue strings](https://reditorsupport.github.io/languageserver/articles/glue-expressions.html),
+#' [data frames and
 #' Polars](https://reditorsupport.github.io/languageserver/articles/data-analysis.html),
 #' [classes and
 #' methods](https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html),
@@ -18,107 +21,81 @@
 #'
 #' ## Write and read R
 #'
-#' - [Complete a name, argument, value, or
-#'   member](https://reditorsupport.github.io/languageserver/articles/writing-r.html) and
-#'   [inspect the selected
-#'   suggestion](https://reditorsupport.github.io/languageserver/articles/writing-r.html#inspect-a-completion).
-#'   `textDocument/completion`, `completionItem/resolve`.
-#' - [Hover over a symbol for its definition, signature, or
-#'   documentation](https://reditorsupport.github.io/languageserver/articles/writing-r.html#inspect-a-completion).
-#'   `textDocument/hover`.
-#' - [See a call's signature and active
-#'   parameter](https://reditorsupport.github.io/languageserver/articles/writing-r.html#match-arguments-as-you-type).
-#'   `textDocument/signatureHelp`.
-#' - [Show parameter names beside arguments and inspect a
-#'   hint](https://reditorsupport.github.io/languageserver/articles/reading-code.html#show-parameter-hints).
-#'   `textDocument/inlayHint`, `inlayHint/resolve`.
-#' - [Highlight occurrences of the symbol under the
-#'   cursor](https://reditorsupport.github.io/languageserver/articles/reading-code.html#highlight-a-symbol).
-#'   `textDocument/documentHighlight`.
-#' - [Color code by its role in
-#'   R](https://reditorsupport.github.io/languageserver/articles/reading-code.html#read-semantic-highlighting),
-#'   across a file, after edits, or in a range. `textDocument/semanticTokens/full`,
-#'   `textDocument/semanticTokens/full/delta`, `textDocument/semanticTokens/range`.
-#' - [Show a swatch and choose a new color
-#'   literal](https://reditorsupport.github.io/languageserver/articles/reading-code.html#edit-a-color).
-#'   `textDocument/documentColor`, `textDocument/colorPresentation`.
-#' - [See variable values beside the source during a debugging
-#'   session](https://reditorsupport.github.io/languageserver/articles/reading-code.html#see-values-while-debugging).
-#'   `textDocument/inlineValue`.
+#' - [Completion](https://reditorsupport.github.io/languageserver/articles/provider-assistance.html#completion).
+#'   Suggest names, arguments, and members (`textDocument/completion`), then inspect a suggestion (`completionItem/resolve`).
+#' - [Hover](https://reditorsupport.github.io/languageserver/articles/provider-assistance.html#hover).
+#'   Read the signature, value, or help for the binding under the cursor (`textDocument/hover`).
+#' - [Signature Help](https://reditorsupport.github.io/languageserver/articles/provider-assistance.html#signature-help).
+#'   Show a call's signature and active parameter (`textDocument/signatureHelp`).
+#' - [Inlay hints](https://reditorsupport.github.io/languageserver/articles/provider-assistance.html#inlay-hints).
+#'   Label positional arguments and inspect their parameter help (`textDocument/inlayHint`, `inlayHint/resolve`).
+#'
+#' - [Document highlights](https://reditorsupport.github.io/languageserver/articles/provider-document.html#document-highlights).
+#'   Highlight occurrences of a binding in the current buffer (`textDocument/documentHighlight`).
+#' - [Semantic tokens](https://reditorsupport.github.io/languageserver/articles/provider-document.html#semantic-tokens).
+#'   Color R code by role across a file, after edits, or within a range
+#'   (`textDocument/semanticTokens/full`, `textDocument/semanticTokens/full/delta`, `textDocument/semanticTokens/range`).
+#' - [Document colors](https://reditorsupport.github.io/languageserver/articles/provider-document.html#document-colors).
+#'   Show color swatches and replace a color literal (`textDocument/documentColor`, `textDocument/colorPresentation`).
+#' - [Inline values](https://reditorsupport.github.io/languageserver/articles/provider-document.html#inline-values).
+#'   Identify variables the debugger can display beside the paused code (`textDocument/inlineValue`).
 #'
 #' ## Explore a file or project
 #'
 #' \if{html}{\out{<a id="development-providers"></a>}}
 #'
-#' - [Open the outline and jump to a section or
-#'   declaration](https://reditorsupport.github.io/languageserver/articles/reading-code.html#navigate-the-outline).
-#'   `textDocument/documentSymbol`.
-#' - [Search for symbols across the
-#'   workspace](https://reditorsupport.github.io/languageserver/articles/navigation.html#find-symbols-across-a-workspace).
-#'   `workspace/symbol`.
-#' - [Go to a source
-#'   definition](https://reditorsupport.github.io/languageserver/articles/navigation.html#follow-a-function-into-another-file).
-#'   `textDocument/definition`.
-#' - [Go to the source class of an
-#'   object](https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html#open-the-type-or-implementation).
-#'   `textDocument/typeDefinition`.
-#' - [Go to the selected implementation of a
-#'   generic](https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html#open-the-type-or-implementation).
-#'   `textDocument/implementation`.
-#' - [Inspect a generated definition for an installed package
-#'   function](https://reditorsupport.github.io/languageserver/articles/navigation.html#generated-package-definitions).
-#'   `workspace/textDocumentContent`. The server can request
-#'   `workspace/textDocumentContent/refresh` when the content changes.
-#' - [Find references to a
-#'   binding](https://reditorsupport.github.io/languageserver/articles/navigation.html#find-references-and-rename-a-binding).
-#'   `textDocument/references`.
-#' - [Discover callers and callees in Call
-#'   Hierarchy](https://reditorsupport.github.io/languageserver/articles/navigation.html#inspect-incoming-and-outgoing-calls).
-#'   `textDocument/prepareCallHierarchy`, `callHierarchy/incomingCalls`,
-#'   `callHierarchy/outgoingCalls`.
-#' - [Show and open a call-count
-#'   CodeLens](https://reditorsupport.github.io/languageserver/articles/navigation.html#read-call-counts-with-codelens).
-#'   `textDocument/codeLens`, `codeLens/resolve`.
-#' - [Browse parent and child classes in Type
-#'   Hierarchy](https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html#browse-a-type-hierarchy).
-#'   `textDocument/prepareTypeHierarchy`, `typeHierarchy/supertypes`,
-#'   `typeHierarchy/subtypes`.
-#' - [Detect a file link and open its
-#'   target](https://reditorsupport.github.io/languageserver/articles/reading-code.html#follow-a-file-link).
-#'   `textDocument/documentLink`, `documentLink/resolve`.
-#' - [Fold code or progressively expand a
-#'   selection](https://reditorsupport.github.io/languageserver/articles/reading-code.html#fold-code-and-expand-a-selection).
-#'   `textDocument/foldingRange`, `textDocument/selectionRange`.
+#' - [Document symbols](https://reditorsupport.github.io/languageserver/articles/provider-document.html#document-symbols).
+#'   Jump to a section or declaration from the outline (`textDocument/documentSymbol`).
+#' - [Workspace symbols](https://reditorsupport.github.io/languageserver/articles/provider-document.html#workspace-symbols).
+#'   Search for declarations across a project (`workspace/symbol`).
+#'
+#' - [Go to Definition](https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#definition).
+#'   Locate the declaration of a binding or member (`textDocument/definition`).
+#' - [Go to Type Definition](https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#type-definition).
+#'   Open the source class for an object (`textDocument/typeDefinition`).
+#' - [Go to Implementation](https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#implementation).
+#'   Open the method selected for a generic call (`textDocument/implementation`).
+#' - [Generated package definitions](https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#generated-definitions).
+#'   Read installed function source in a virtual document (`workspace/textDocumentContent`).
+#'   The server can request `workspace/textDocumentContent/refresh` when its content changes.
+#' - [Find References](https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#references).
+#'   List uses of the selected binding (`textDocument/references`).
+#' - [Call hierarchy](https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#call-hierarchy).
+#'   Explore callers and callees (`textDocument/prepareCallHierarchy`, `callHierarchy/incomingCalls`, `callHierarchy/outgoingCalls`).
+#' - [CodeLens](https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#code-lens).
+#'   Show and open call counts above functions (`textDocument/codeLens`, `codeLens/resolve`).
+#' - [Type hierarchy](https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#type-hierarchy).
+#'   Browse parent and child classes (`textDocument/prepareTypeHierarchy`, `typeHierarchy/supertypes`, `typeHierarchy/subtypes`).
+#'
+#' - [Document links](https://reditorsupport.github.io/languageserver/articles/provider-document.html#document-links).
+#'   Open a linked file (`textDocument/documentLink`, `documentLink/resolve`).
+#' - [Folding ranges](https://reditorsupport.github.io/languageserver/articles/provider-document.html#folding-ranges).
+#'   Collapse code or document sections (`textDocument/foldingRange`).
+#' - [Selection ranges](https://reditorsupport.github.io/languageserver/articles/provider-document.html#selection-ranges).
+#'   Grow a selection through enclosing expressions (`textDocument/selectionRange`).
 #'
 #' ## Change code
 #'
-#' - [Check a rename target and update its
-#'   uses](https://reditorsupport.github.io/languageserver/articles/navigation.html#find-references-and-rename-a-binding).
-#'   `textDocument/prepareRename`, `textDocument/rename`.
-#' - [Edit a roxygen parameter tag and its formal
-#'   together](https://reditorsupport.github.io/languageserver/articles/reading-code.html#link-a-parameter-to-its-documentation).
-#'   `textDocument/linkedEditingRange`.
-#' - [Fix or suppress a finding, Fix All, extract, or inline
-#'   code](https://reditorsupport.github.io/languageserver/articles/editing-actions.html).
-#'   `textDocument/codeAction`.
-#' - [Open the refactoring guide from a code-action
-#'   menu](https://reditorsupport.github.io/languageserver/articles/editing-actions.html#open-refactoring-help).
-#'   `workspace/executeCommand` with client support for `window/showDocument`.
+#' - [Rename](https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#rename).
+#'   Check a rename target and update its uses (`textDocument/prepareRename`, `textDocument/rename`).
+#'
+#' - [Linked editing](https://reditorsupport.github.io/languageserver/articles/provider-editing.html#linked-editing).
+#'   Edit a roxygen parameter tag and its formal together (`textDocument/linkedEditingRange`).
+#' - [Code actions](https://reditorsupport.github.io/languageserver/articles/provider-editing.html#code-actions).
+#'   Fix or suppress a finding, apply Fix All, extract code, or inline a variable (`textDocument/codeAction`).
+#' - [Execute command](https://reditorsupport.github.io/languageserver/articles/provider-editing.html#execute-command).
+#'   Open refactoring help from the code-action menu (`workspace/executeCommand` with client support for `window/showDocument`).
 #'
 #' ## Diagnose and format
 #'
-#' - [See lint findings in the buffer or the Problems
-#'   list](https://reditorsupport.github.io/languageserver/articles/diagnostics-formatting.html#read-a-lint-finding).
-#'   The server sends `textDocument/publishDiagnostics` to the editor.
-#' - [Format an entire
-#'   document](https://reditorsupport.github.io/languageserver/articles/diagnostics-formatting.html).
-#'   `textDocument/formatting`.
-#' - [Format a selection or multiple disjoint
-#'   selections](https://reditorsupport.github.io/languageserver/articles/diagnostics-formatting.html#format-one-or-more-selections).
-#'   `textDocument/rangeFormatting`, `textDocument/rangesFormatting`.
-#' - [Format while
-#'   typing](https://reditorsupport.github.io/languageserver/articles/diagnostics-formatting.html#format-as-you-type).
-#'   `textDocument/onTypeFormatting`.
+#' - [Diagnostics](https://reditorsupport.github.io/languageserver/articles/provider-editing.html#diagnostics).
+#'   Receive findings in the buffer and Problems list (`textDocument/publishDiagnostics`).
+#' - [Document formatting](https://reditorsupport.github.io/languageserver/articles/provider-editing.html#document-formatting).
+#'   Format an entire file (`textDocument/formatting`).
+#' - [Range formatting](https://reditorsupport.github.io/languageserver/articles/provider-editing.html#range-formatting).
+#'   Format one selection or several disjoint selections (`textDocument/rangeFormatting`, `textDocument/rangesFormatting`).
+#' - [On-type formatting](https://reditorsupport.github.io/languageserver/articles/provider-editing.html#on-type-formatting).
+#'   Format as you type a trigger character (`textDocument/onTypeFormatting`).
 #'
 #' # Which features can an embedded host use?
 #'
@@ -127,8 +104,8 @@
 #' `initialize` to discover which capabilities this server advertises.
 #'
 #' - **Reading and writing.** Completion and item resolution, hover, Signature Help,
-#'   document symbols and highlights, folding, and full-document semantic tokens are
-#'   available. Embedded hosts use full token requests for semantic highlighting.
+#'   document symbols and highlights, folding, and selection ranges are available.
+#'   Embedded hosts can request semantic tokens for the full document or a range.
 #' - **Navigation and editing.** Go to Definition, Find References, and Rename use open
 #'   documents in the same workspace folder. A client can negotiate generated read-only
 #'   package definitions and Prepare Rename. A rename that could affect closed files needs
@@ -184,7 +161,7 @@
 #' - **Glue highlighting.** An editor that supports
 #'   `workspace/semanticTokens/refresh` can recolor already-open documents when you change
 #'   glue highlighting settings. [Glue
-#'   templates](https://reditorsupport.github.io/languageserver/articles/development.html#edit-r-inside-a-glue-string)
+#'   templates](https://reditorsupport.github.io/languageserver/articles/glue-expressions.html)
 #'
 #' # Override an advertised capability
 #'

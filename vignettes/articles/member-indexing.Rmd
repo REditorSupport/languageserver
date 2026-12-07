@@ -1,0 +1,47 @@
+---
+title: "Member indexing"
+description: "How R object members are discovered and how editor commands find the field, method, or parameter belonging to a particular object."
+---
+
+When you type `canvas$draw`, the name `draw` is only half the information the editor needs. The server also needs to know what `canvas` refers to at that point in the script. It reads assignments, class declarations, and installed package metadata to find the object's members before you run the code.
+
+## Try two methods with the same name
+
+Open this example in an R file.
+
+```r
+canvas <- list(draw = function(width, height = 10) width * height)
+deck <- list(draw = function(count) seq_len(count))
+
+draw_card <- function() deck$draw(1)
+canvas$draw(40, 20)
+canvas[["draw"]](5, 10)
+```
+
+1. Request completion after `canvas$` in the penultimate line. Choose `draw` and hover over it to see `draw(width, height = 10)`. Hover over `draw` inside `draw_card()` to see `draw(count)`.
+2. In the last call, request Signature Help just after the comma. The active parameter is `height`. An editor with parameter hints enabled can label the first value `width =` and the second `height =`.
+3. Use **Go to Definition** on the quoted `"draw"` in the last line. It opens the `draw` entry in `canvas` on the first line. Preview **Rename Symbol** on that entry. The declaration and both calls on `canvas` are candidates for renaming. The `deck` method keeps its name.
+
+## Where the information comes from
+
+- **R source.** Assignments such as `x <- list(field = 1)` give the server a field name and a known value. A later `x$run <- function(input) input` supplies another member and its parameters. The server follows supported aliases, calls to small factories, and literal `[[` keys in the scope containing the cursor. It can distinguish an inherited method from an override in a subclass. [Explore classes and methods](classes-and-methods.html)
+- **Type declarations and documentation.** R6 and reference classes declare fields and methods, S4 declares slots, and S7 declares properties. An explicit roxygen type on a parameter or return value can identify the class even when the function body cannot. [Use roxygen types in the editor](roxygen-type-hints.html)
+- **Installed packages.** Background indexing reads package metadata from the server's R library. It can supply names from a dataset such as `datasets::iris` and follow method chains through supported package factories, including Polars. On first use, some suggestions can appear after indexing finishes. [Try a dataset and a Polars query](data-analysis.html) · [Track package indexing](navigation.html#track-package-indexing)
+
+Static analysis has limits. For example, `canvas[[readline()]]` obtains its key at runtime. The server does not run your script or call an object's active getters to discover that key. When several possible receiver types share members, completion can offer the common names and mark the result as uncertain. Opening a definition or editing a member also requires an identifiable declaration. The `member_completion` setting controls inferred member completion, hover, signatures, and related lookups. [Server settings](../reference/languageserver-settings.html#completion-help-and-the-outline)
+
+## Which editor commands use this information?
+
+| When you want to… | What to open |
+| --- | --- |
+| List an object's available fields or methods and complete a method's named arguments | [Completion for fields and methods](provider-assistance.html#completion-members) |
+| Read a field's value or type, or inspect a method's signature | [Hover for a particular member](provider-assistance.html#hover-members) |
+| Match the argument at the cursor to the method's parameter | [Signature help for member calls](provider-assistance.html#signature-help-members) |
+| Label positional arguments without changing the code | [Inlay hints for member arguments](provider-assistance.html#inlay-hints-members) |
+| Open the declaration that supplied an accessed member, or inspect an installed member function with no source file | [Go to Definition](provider-navigation.html#definition-members) · [Generated definitions](provider-navigation.html#generated-definitions-members) |
+| Identify a stored object's class or browse its parents and subclasses | [Go to Type Definition](provider-navigation.html#type-definition-members) · [Type hierarchy](provider-navigation.html#type-hierarchy-members) |
+| Open the source method selected for a generic with known dispatch classes | [Go to Implementation](provider-navigation.html#implementation-members) |
+| Locate uses of the same source member and preview a change of name | [Find References](provider-navigation.html#references-members) · [Document highlights](provider-document.html#document-highlights-members) · [Rename](provider-navigation.html#rename-members) |
+| See who calls a method and how many call sites reach it | [Call hierarchy](provider-navigation.html#call-hierarchy-members) · [CodeLens](provider-navigation.html#code-lens-members) |
+
+Other providers read class declarations directly. A class outline can show a field even when the server cannot infer the class of an expression elsewhere. Use [document symbols](provider-document.html#document-symbols-members) or [workspace symbols](provider-document.html#workspace-symbols-members) to find a declared member, [semantic highlighting](provider-document.html#semantic-tokens-members) to see its role in source, and [linked editing](provider-editing.html#linked-editing-members) to edit a method parameter and its roxygen tag together.
