@@ -1,3 +1,12 @@
+Coverage runs automatically on pushes to `master` that change files other than
+`*.md` or `.gitignore`. To measure a PR, select its head branch under
+**Actions → Coverage → Run workflow**, or run
+`gh workflow run coverage.yml --ref BRANCH`. For a fork PR, a contributor with
+write access to the fork can add `--repo OWNER/languageserver`. Actions must be
+enabled in the fork and the manual workflow must exist on both its default
+branch and the selected branch. Download `combined-coverage` from the run for
+the Cobertura report and coverage summary.
+
 Coverage tests use covr >= 4.0.0 on four standard Ubuntu runners, with two test
 workers per runner. Each test starts a language server with its own worker
 pools, so testthat does not occupy all four runner cores. Four shards reduce
