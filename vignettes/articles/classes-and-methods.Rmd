@@ -112,7 +112,7 @@ The server also follows R6 `$clone()` results and source-defined reference-class
 
 ## Open the type or implementation
 
-To inspect which class created `book` in the R6 example, place the cursor on `book` in `book$label(...)` and run **Go to Type Definition**. It opens the `Book` declaration. The same operation supports a uniquely identified source class for reference-class, S4, and S7 objects.
+To inspect which class created `book` in the R6 example, place the cursor on `book` in `book$label(...)` and run **Go to Type Definition**. It opens the `Book` declaration. The same operation can find source classes for reference-class, S4, and S7 objects. Explicit union type hints can lead to multiple class locations. [Type definitions for members](provider-navigation.html#type-definition-members) · [Member indexing](member-indexing.html)
 
 For an S3 generic such as `present(frame, ...)`, **Go to Definition** opens the generic. **Go to Implementation** opens the selected method when the server can infer the dispatch class. With S4, **Go to Definition** on a generic can list the source generic and its visible method registrations even if the class of the argument is unknown. Find References can include its registrations and calls. [Try S3 implementation lookup](development.html#open-an-s3-implementation-or-a-class-declaration) · [Try S4 method navigation](development.html#go-to-definition-for-s4-methods)
 

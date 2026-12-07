@@ -1,0 +1,67 @@
+---
+title: "Completion, hover, signature help, and inlay hints"
+description: "Find names while typing, inspect a binding, and see which parameter receives an argument in an R call."
+---
+
+Open this code in an R file. The examples below use the text in the editor, so you can try them before running either call.
+
+```r
+#' Calculate the area of a rectangle.
+#' @param width Width in metres.
+#' @param height Height in metres.
+area <- function(width, height = 10) width * height
+area(4, 2)
+
+canvas <- list(draw = function(width, height = 10) width * height)
+canvas$draw(40, 20)
+```
+
+## Completion
+
+Request suggestions while typing a name. The editor asks the server for candidates (`textDocument/completion`). If you highlight one, the editor can fetch its documentation before you insert it (`completionItem/resolve`).
+
+In the first call, type `ar` and look for the local function `area`. Inside `area(`, request suggestions for its named arguments. For an installed package, try `stats::med` to see matching exports. Other contexts offer different candidates, including literal choices from parameter defaults and filenames inside `source()`. [Try argument and value completion](writing-r.html#match-arguments-as-you-type)
+
+### Fields and methods {#completion-members}
+
+In the last line, replace `draw` with `dr` and request completion. The suggestion for `draw` comes from the fields of `canvas`. Inside an empty `canvas$draw()` call, completion offers `width` and `height` from that field's function. The server can also suggest keys inside a quoted `[[` subscript and slots or properties after `@` on supported classes. [How member indexing finds candidates](member-indexing.html)
+
+### Names inside glue strings {#completion-glue}
+
+Add `glue::glue("Area: {ar}")` to the example and request completion just after `ar`. The server can suggest the local `area` function inside the braces. It can also offer names supplied in the glue call itself. [R expressions in glue strings](glue-expressions.html)
+
+## Hover
+
+Point at a name in the editor to inspect it (`textDocument/hover`). Hover over `area` in its call for the signature and source comments. Rewrite the call as `area(width = 4, height = 2)` and hover over the name `height` for the parameter description. The server looks up the binding at the cursor, using the source in scope or the installed help for a package symbol. Structured parameter help for local roxygen comments uses the optional **roxygen2** package. [Inspect names and arguments](writing-r.html#inspect-a-completion)
+
+### Help for a particular member {#hover-members}
+
+Hover over `draw` in `canvas$draw(40, 20)` to see `draw(width, height = 10)`. For a data field, try `box <- list(label = "north")` and hover over `label` in `box$label`. Here the server knows the literal value. Other fields may supply a type or documentation from their declaration. [Which member the server inspects](member-indexing.html)
+
+### Bindings inside glue strings {#hover-glue}
+
+In `glue::glue("Area: {total}", total = area(4, 2))`, hover over `total` inside the braces. The server finds the named argument in the glue call and shows its source. [How glue names are resolved](glue-expressions.html)
+
+## Signature help
+
+Request **Signature Help** inside a call (`textDocument/signatureHelp`). Place the cursor immediately after the comma in `area(4, 2)`. The editor shows `area(width, height = 10)` and marks `height` as the active parameter. Named arguments can be written out of declaration order. In a native pipe such as `4 |> area()`, the server accounts for the argument supplied by the pipe.
+
+For a generic, the server can use an inferred dispatch class to show method-specific parameters. For example, a call to a source S3 generic can expose different arguments for a data frame and a numeric vector. If the class is unknown, the generic's signature is still useful. [Try S3 method signatures](writing-r.html#find-the-arguments-for-an-s3-method)
+
+### Calling a member {#signature-help-members}
+
+Inside `canvas[["draw"]](40, 20)`, request Signature Help after the comma. As in the `$` call, the active argument is `height` because the quoted key identifies the same stored function. The server needs enough information to identify what is callable on this object. [How the server identifies a member function](member-indexing.html)
+
+### Calls inside glue strings {#signature-help-glue}
+
+In `glue::glue("Area: {area(4, 2)}")`, request Signature Help immediately after the inner comma. The active parameter is `height` in the embedded call to `area`. [Edit a call inside a glue expression](glue-expressions.html)
+
+## Inlay hints
+
+Enable parameter inlay hints in the editor to see labels beside positional arguments (`textDocument/inlayHint`). In `area(4, 2)`, look for `width =` beside `4` and `height =` beside `2`. These labels leave the source text intact. An editor that resolves a hint can show the signature and the corresponding parameter documentation (`inlayHint/resolve`).
+
+By default, the server shows labels on calls with at least two supplied arguments and for parameter names at least two characters long. Explicitly named arguments and variables already spelled like their matching parameter need no label. [Inlay hint settings](../reference/languageserver-settings.html#completion-help-and-the-outline)
+
+### Labels for member arguments {#inlay-hints-members}
+
+In `canvas$draw(40, 20)`, the two labels are `width =` and `height =`. The server resolves the `draw` field on `canvas` before matching the positional arguments. A different object's `draw` method can therefore show different labels. An unresolved member call receives no parameter labels. [How member indexing selects the parameters](member-indexing.html)

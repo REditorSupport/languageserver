@@ -50,4 +50,4 @@ center <- function(x) x - mean(x)
 center(c(2, 4, 6))
 ```
 
-For a feature index matching your installation, enter `help("languageserver-capabilities", package = "languageserver")` in R. The online guides show how to use the same tools on package functions, list members, and calls into another file. [Write and understand R](https://reditorsupport.github.io/languageserver/articles/writing-r.html) · [Navigate and refactor a project](https://reditorsupport.github.io/languageserver/articles/navigation.html)
+If your installation includes these guides, open `help("languageserver-capabilities", package = "languageserver")` in R for the matching provider index. To try the same commands on a method stored in a list, follow the member indexing example. [Browse editor providers](https://reditorsupport.github.io/languageserver/reference/languageserver-capabilities.html) · [Try member indexing](https://reditorsupport.github.io/languageserver/articles/member-indexing.html)

@@ -1,0 +1,65 @@
+---
+title: "R expressions in glue strings"
+description: "Complete, inspect, navigate, highlight, and rename R bindings inside brace-delimited glue templates."
+---
+
+A glue string can contain prose, R code inside braces, and named arguments that exist only for that call. The server maps each recognized expression back to its position in the string, so an editor command can act on the R name under the cursor. Try these examples in an R file.
+
+## Edit R inside a glue string
+
+```r
+amount <- 42
+glue::glue("Total: {price}", price = amount)
+```
+
+Put the cursor on `price` inside the braces and choose **Go to Definition**. The target is the named argument `price = amount`. Rename `price` to `total` there and both occurrences change together. The variable supplying its value keeps the name `amount`.
+
+## Request suggestions inside a string
+
+Inside the braces, you can also request completion, hover help, or Signature Help. Try typing `{` in a new glue string and requesting completion for `amo`. In VS Code, **Trigger Suggest** works on demand. To reopen suggestions automatically as you type inside an existing R string, add this to `settings.json`. Use the `[rmd]` block for R Markdown.
+
+```json
+{
+  "[r]": {
+    "editor.quickSuggestions": { "strings": "on" }
+  }
+}
+```
+
+The server recognizes directly quoted templates with the standard delimiters in `glue()`, `glue_data()`, `str_glue()`, and `str_glue_data()`, including raw strings. Doubled braces represent literal text.
+
+## Resolve a name against data
+
+With `glue_data()`, the data argument can supply a template name. In this example, use **Go to Definition** on `value` inside the braces to find the named list entry. **Find References** also finds `record$value`. An explicit named glue argument can take precedence over the field. Custom delimiters, transformers, or an unknown evaluation environment can limit which bindings the server can identify.
+
+```r
+record <- list(value = 4)
+record$value
+glue::glue_data(record, "{value}")
+```
+
+## Highlight a wrapper's templates
+
+If you wrap glue, you can also ask the editor to color R expressions in your wrapper's templates. This `.Rprofile` example identifies the first unnamed argument of `my_glue()` and the `template` argument of `reports::render()`.
+
+```r
+options(languageserver.glue_highlight_functions = list(
+  my_glue = 1L,
+  "reports::render" = "template"
+))
+```
+
+These registrations apply only to semantic highlighting. [Settings](../reference/languageserver-settings.html)
+
+## Providers that understand glue expressions
+
+| Editor action | What happens inside the string |
+| --- | --- |
+| [Completion](provider-assistance.html#completion-glue) | Suggest names from the expression, the glue call, and the surrounding R scope. |
+| [Hover](provider-assistance.html#hover-glue) | Inspect the binding supplying an interpolated value. |
+| [Signature Help](provider-assistance.html#signature-help-glue) | Show the active parameter of a function called inside braces. |
+| [Go to Definition](provider-navigation.html#definition-glue) | Jump from an interpolated name to its declaration, including a named glue argument. |
+| [Find References](provider-navigation.html#references-glue) | Trace uses of the same binding inside and outside the string. |
+| [Rename](provider-navigation.html#rename-glue) | Update the binding and its verified uses, including occurrences inside braces. |
+| [Document highlights](provider-document.html#document-highlights-glue) | Highlight occurrences belonging to the same binding in the open document. |
+| [Semantic tokens](provider-document.html#semantic-tokens-glue) | Color embedded R syntax while leaving the surrounding prose styled as a string. |

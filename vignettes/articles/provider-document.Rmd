@@ -1,0 +1,71 @@
+---
+title: "Document structure and highlighting providers"
+description: "Find symbols, highlight a binding, fold or select R code, follow file links, edit colors, and inspect values in a debugger."
+---
+
+## Document symbols {#document-symbols}
+
+Open **Outline** or **Go to Symbol in File** to jump to a declaration without searching for its spelling. For `textDocument/documentSymbol`, the server returns the definitions and section comments in the current buffer. In an editor with a tree outline, a comment such as `# Scoring ----` groups the functions that follow it, and a named local helper can appear beneath its enclosing function. In R Markdown and Quarto the outline can also show headings and named chunks. The server returns a flat list to clients that request one. [Try the outline](reading-code.html#navigate-the-outline)
+
+### Browse the members of a class {#document-symbols-members}
+
+Expand `Meter` in the outline of this script. The `value` field and `read` method both have source locations you can jump to. The outline lists declarations in this file, including private and active R6 members, S4 slots, and S7 properties. A field whose value happens to be a nested list still appears as one field of its class. [Member indexing](member-indexing.html)
+
+```r
+Meter <- R6::R6Class("Meter", public = list(
+    value = 0,
+    read = function() self$value
+))
+```
+
+## Workspace symbols {#workspace-symbols}
+
+Use **Go to Symbol in Workspace** when you know part of a name and want to find its declaration across files. For example, save the script above and search for `Meter` from a second file. For `workspace/symbol`, the server matches names in open files and the workspace index. A query can trigger broader discovery of closed project files. Index settings control which directories and files it searches. [Workspace search and indexing](navigation.html#find-symbols-across-a-workspace)
+
+### Find a member by name {#workspace-symbols-members}
+
+Search for `read` to find the method from the example above. The server includes its declaring class, `Meter`, in the result. If another indexed class declares a method called `read`, both source declarations can appear with their respective class names. [Member indexing](member-indexing.html)
+
+## Document highlights {#document-highlights}
+
+Place the cursor on a variable to see its occurrences in the current file. For `textDocument/documentHighlight`, the server follows a local binding’s scope. Clicking the parameter in `double_score <- function(value) value * 2` highlights the declaration and its use. The server waits for the clicked version of the buffer after an edit. Ordinary local names can be highlighted while other files are still being indexed. To see locations in other files, use **Find References**. [Find References](provider-navigation.html#references)
+
+### Highlight uses of one member {#document-highlights-members}
+
+In the `Meter` example, add `meter <- Meter$new()` and `meter$read()`. Click `read` in the call. When the server identifies its declaration, it highlights occurrences of that method in this file and skips a `read` method belonging to another class. A formal parameter of a known method can also highlight the matching argument names in calls to that method. [Member indexing](member-indexing.html)
+
+### Highlight a binding inside a glue string {#document-highlights-glue}
+
+In `glue::glue("Total: {price}", price = 10)`, click `price` inside the braces. Its named argument is highlighted too. For a name supplied by the enclosing R code, highlights can extend from inside the template to the same binding elsewhere in this file. [R expressions in glue strings](glue-expressions.html)
+
+## Semantic tokens {#semantic-tokens}
+
+An editor theme can use semantic tokens to distinguish functions, parameters, keywords, and documentation tags. For example, `double_score <- function(value) value * 2` identifies a function declaration and a parameter with its use. The workspace server supports a whole document (`textDocument/semanticTokens/full`), a requested range (`textDocument/semanticTokens/range`), or changes since a previous full result (`textDocument/semanticTokens/full/delta`). Embedded hosts can request full or range results. [Read semantic highlighting](reading-code.html#read-semantic-highlighting)
+
+### Distinguish member declarations and uses {#semantic-tokens-members}
+
+In the `Meter` example, the server marks `Meter` as a class declaration and `read` as a method declaration. At an access site, it uses the syntax to classify `read` in `meter$read()` as a method and `value` in `meter$value` as a property. Those colors can appear even before the server knows the class of `meter`. [Member indexing](member-indexing.html)
+
+### Color R expressions inside glue strings {#semantic-tokens-glue}
+
+In `glue::glue("Total: {sum(prices)}")`, the editor can color `sum` as a function and `Total: ` as string text. Doubled braces stay literal. Use `glue_highlight_functions` to identify template arguments in your own wrappers. [R expressions in glue strings](glue-expressions.html)
+
+## Folding ranges {#folding-ranges}
+
+Use the fold control beside a multiline function to collapse its body. For `textDocument/foldingRange`, the server identifies foldable line ranges for code blocks, multiline expressions, consecutive comment lines, and section comments. In R Markdown and Quarto it can also return ranges for headings, fenced chunks, and Quarto fenced divs. Folding changes what the editor displays and preserves the file contents. [Fold a mixed document](literate.html#navigate-a-mixed-document)
+
+## Selection ranges {#selection-ranges}
+
+Place the cursor on `prices` in `sum(prices * 2)` and choose **Expand Selection** repeatedly. The server returns nested source ranges for the symbol, multiplication, and enclosing call in response to `textDocument/selectionRange`. The client uses these ranges to grow or shrink the selection. It can request a separate chain for each cursor. In a mixed R/prose selection, R expressions expand while a cursor in prose stays at its original position. [Try expanding a selection](reading-code.html#fold-code-and-expand-a-selection)
+
+## Document links {#document-links}
+
+Save `rounds.csv` in the workspace root, then use **Open Link** on the filename in `read.csv("rounds.csv")`. For `textDocument/documentLink`, the server detects quoted paths to existing regular files. For `source(file.path("R", "helpers.R"))`, it can link the entire statically known path expression to the helper. When the editor sends `documentLink/resolve`, the server checks the target still exists and is within `link_file_size_limit`, then supplies its file URI. [Follow a file link](reading-code.html#follow-a-file-link)
+
+## Document colors {#document-colors}
+
+With color decorators enabled, enter `palette <- c("steelblue", "#2a3b6a80")`. For `textDocument/documentColor`, the server returns each literal’s source range and RGBA color so the editor can draw a swatch. Choose a different color in the picker to replace the text between the quotes. For `textDocument/colorPresentation`, the server offers lowercase and uppercase hexadecimal spellings with six digits for opaque colors and eight for translucent colors. [Edit a color](reading-code.html#edit-a-color)
+
+## Inline values {#inline-values}
+
+When a debugger is paused, an editor can show current variable values beside the source. For `textDocument/inlineValue`, the server supplies case-sensitive variable names in the requested range, once per name per line. The debugger looks up those names in its selected stack frame. For `meter$value` it looks up `meter`. A separate lexical use of `value` on that line can have its own lookup. [Try inline values at a breakpoint](reading-code.html#see-values-while-debugging)

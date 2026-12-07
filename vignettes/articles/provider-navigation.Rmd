@@ -1,0 +1,124 @@
+---
+title: "Navigation and rename providers"
+description: "Find definitions and references, rename a symbol, trace calls and class hierarchies, and inspect installed R code."
+---
+
+The examples use the workspace server. In a notebook or webR host, Go to Definition, Find References, and Rename work within the host's open documents. [Embedded navigation and rename](embedded.html#understand-notebook-scope-and-rename)
+
+## Go to Definition {#definition}
+
+Put the cursor on `double` in the last line and choose **Go to Definition** (`textDocument/definition`). The editor opens the function on the first line. Try the same command on the argument name `value` in the last line to jump directly to the formal parameter.
+
+```r
+double <- function(value) value * 2
+report <- function(x) double(value = x)
+```
+
+The server follows the binding visible at the cursor, including functions in package source files and literal `source()` dependencies. In a supported data mask it can open the column's constructor. On an S4 generic it can return several locations, including the generic and its registered methods. [Cross-file definitions](navigation.html#follow-a-function-into-another-file) · [Project helpers](development.html#find-a-helper-loaded-by-your-test-runner) · [Column definitions](data-analysis.html#find-the-source-of-a-column) · [S4 method registrations](development.html#go-to-definition-for-s4-methods)
+
+### Find the declaration of a member {#definition-members}
+
+```r
+meter <- list(read = function(scale) scale * 10)
+dial <- list(read = function(scale) scale / 2)
+sample_meter <- function() meter[["read"]](scale = 2)
+meter$read(3)
+```
+
+On `read` in the last line, Go to Definition selects the field inside `meter`. The quoted key in `sample_meter()` leads to the same declaration. On `scale = 2`, the target is the parameter of that particular method. The server can also follow inherited R6 methods back to their declaring class. [Member indexing](member-indexing.html)
+
+### Follow a name inside glue braces {#definition-glue}
+
+In `glue::glue("Total: {price}", price = amount)`, use Go to Definition on `price` inside the braces. It takes you to the named argument `price = amount`. An interpolated name can also resolve to a field supplied to `glue_data()` or a variable in the enclosing R scope. [Glue expressions](glue-expressions.html)
+
+## Go to Type Definition {#type-definition}
+
+Use **Go to Type Definition** (`textDocument/typeDefinition`) to open the source declaration of an object's class. With R6 installed, place the cursor on the final `ticket` below. The editor jumps to `Ticket` on the first line. The server also recognizes source declarations of reference classes, S4 classes, and S7 classes.
+
+```r
+Ticket <- R6::R6Class("Ticket")
+ticket <- Ticket$new()
+queue <- list(next_up = ticket)
+ticket
+```
+
+### Find the class stored in a member {#type-definition-members}
+
+Add `queue$next_up` to the example and invoke Go to Type Definition on `next_up`. The index follows the stored value to the same `Ticket` declaration. For a parameter explicitly documented with a union such as `Book | Film`, the editor can offer both source classes. [Member indexing](member-indexing.html) · [Roxygen types and unions](roxygen-type-hints.html#complete-arguments-and-return-values)
+
+## Go to Implementation {#implementation}
+
+Choose **Go to Implementation** (`textDocument/implementation`) on `label` in the last line. The server identifies the dispatch class from `3` and opens `label.numeric`. Go to Definition on the same call opens the generic. An unknown input class or competing source definitions can leave the call without an implementation target. For an installed S3 method, the server can open its verified source or a generated view.
+
+```r
+label <- function(x) UseMethod("label")
+label.numeric <- function(x) paste("number", x)
+label.character <- function(x) paste("text", x)
+label(3)
+```
+
+### Follow a source S7 method {#implementation-members}
+
+Member analysis also tracks S7 generic registrations and the classes of the call's arguments. With S7 1.0, try the linked example and invoke Go to Implementation on `speak` in `speak(dog)`. The result is the matching `method(speak, Dog)` registration in the current file. [Member indexing](member-indexing.html) · [S7 dispatch example](classes-and-methods.html#open-the-type-or-implementation)
+
+## Find References {#references}
+
+Choose **Find References** (`textDocument/references`) on the parameter in `double <- function(value) value * 2`. The results include its body use and the matching named argument in `double(value = x)`. Editors can request the declaration too. For a top-level name, the server checks which declaration is visible from each candidate file. [Cross-file references](navigation.html#find-references-and-rename-a-binding)
+
+### Find uses of one object's member {#references-members}
+
+In the [meter example](#definition-members), find references to `read` in `meter$read(3)`. The results include the literal key in `meter[["read"]](scale = 2)`. The field on `dial` belongs to a separate declaration. [Member indexing](member-indexing.html)
+
+### Include interpolated expressions {#references-glue}
+
+Find References can connect an ordinary R use such as `record$value` with `{value}` in `glue::glue_data(record, "{value}")` when it can trace both to the same field. Doubled braces such as `{{value}}` are literal text. [Glue expressions](glue-expressions.html)
+
+## Rename {#rename}
+
+Use **Rename Symbol** on the `value` parameter in the [definition example](#definition). Renaming it to `amount` changes the parameter, its body use, and the named argument in `report()`. The editor can check the target with `textDocument/prepareRename`, then request workspace edits with `textDocument/rename`. Rename also updates associated roxygen `@param` tags and can decline edits that would capture another binding. [Rename examples](navigation.html#find-references-and-rename-a-binding) · [Class names in roxygen](roxygen-type-hints.html#follow-a-class-name-through-rename)
+
+### Rename a member across accessors {#rename-members}
+
+In the [meter example](#definition-members), rename `read` to `measure` on the final line. The new name appears in the field declaration, in `meter[["measure"]]`, and in `meter$measure`. The independently declared `dial$read` keeps its name. A dynamically computed key can prevent the server from establishing which member it denotes. [Member indexing](member-indexing.html)
+
+### Rename a glue argument {#rename-glue}
+
+In `glue::glue("Total: {price}", price = amount)`, rename the interpolated `price` to `total`. The string and the named argument both change. The enclosing variable `amount` keeps its name. [Glue expressions](glue-expressions.html)
+
+## Call hierarchy {#call-hierarchy}
+
+Open **Call Hierarchy** on `double` in the [definition example](#definition). **Incoming Calls** lists `report` as a caller. Open the hierarchy on `report` and expand **Outgoing Calls** to see `double`. The editor prepares a starting item with `textDocument/prepareCallHierarchy` and requests each direction with `callHierarchy/incomingCalls` or `callHierarchy/outgoingCalls`. The server identifies call sites in source, including calls nested inside other functions. [Trace calls across functions](navigation.html#inspect-incoming-and-outgoing-calls)
+
+### Trace calls to a member function {#call-hierarchy-members}
+
+Open Incoming Calls on the `meter` list's `read` method. The server groups its two call sites under `sample_meter` and the file containing the top-level call. Outgoing Calls from `sample_meter` leads back to `meter`'s method. [Member indexing](member-indexing.html)
+
+## CodeLens {#code-lens}
+
+Enable **CodeLens** in your editor to display call counts above source functions. The editor requests lens positions with `textDocument/codeLens` and can resolve a displayed count with `codeLens/resolve`. Each matched call site counts once. In VS Code, click a nonzero count to inspect the call locations. [Call-count walkthrough](navigation.html#read-call-counts-with-codelens)
+
+### Count calls to one member {#code-lens-members}
+
+In the [meter example](#definition-members), the lens for `meter`'s `read` shows **2 calls**. One uses `$` and the other a literal `[[` key. The lens for `dial`'s `read` shows **0 calls**. [Member indexing](member-indexing.html)
+
+## Type hierarchy {#type-hierarchy}
+
+Open **Type Hierarchy** on a class name to browse its immediate parents or children. The editor starts with `textDocument/prepareTypeHierarchy`, then uses `typeHierarchy/supertypes` or `typeHierarchy/subtypes` as you expand the tree. The server follows R6, reference-class, S4 and S7 inheritance in visible source. On an S3 method such as `print.widget` it can identify the class name, but runtime class vectors do not supply source inheritance edges. [Browse parent and child classes](classes-and-methods.html#browse-a-type-hierarchy)
+
+### Start the hierarchy on an instance {#type-hierarchy-members}
+
+Add these lines after the [Ticket example](#type-definition). Invoke Type Hierarchy on the final `pass` and expand Supertypes. Member analysis identifies its class as `DayPass`, whose parent is `Ticket`. [Member indexing](member-indexing.html)
+
+```r
+DayPass <- R6::R6Class("DayPass", inherit = Ticket)
+pass <- DayPass$new()
+pass
+```
+
+## Generated package definitions {#generated-definitions}
+
+Choose Go to Definition on `print` in `base::print`. If the installation has no source location, the server generates an R document containing the function. A client supporting `workspace/textDocumentContent` fetches a read-only view and can receive `workspace/textDocumentContent/refresh` when the content changes. The workspace server uses a temporary file when the client lacks this capability. [Inspect an installed function](navigation.html#generated-package-definitions)
+
+### Open an installed member function {#generated-definitions-members}
+
+With R Polars installed, invoke Go to Definition on `scan_csv` in `polars::pl$scan_csv("input.csv")`. The server can use the package's member information to show the captured function body when it has no usable source location. You can inspect the function without running the call or creating the CSV. [Member indexing](member-indexing.html) · [Polars methods](data-analysis.html#follow-a-polars-query)

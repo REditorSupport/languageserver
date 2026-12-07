@@ -1,0 +1,45 @@
+---
+title: "Diagnostics, code actions, and formatting providers"
+description: "Understand lint findings, apply code actions, keep parameter documentation in sync, and format R code with the selected backend."
+---
+
+## Diagnostics {#diagnostics}
+
+Open the **Problems** panel or hover over an underlined expression to see the rule, message, and source range. For example, with lintr's default rules, `score <- 1+2` produces a spacing finding at `+`. The workspace server checks the unsaved buffer with the selected backend and sends `textDocument/publishDiagnostics` for the matching document version. Lintr supports R scripts and R chunks in R Markdown and Quarto. Jarl checks plain R scripts with the project's Jarl rules. [Read a lint finding](diagnostics-formatting.html#read-a-lint-finding) · [Choose a backend](diagnostics-formatting.html#choose-a-backend)
+
+An embedded editor requests `textDocument/diagnostic` for the open buffer. The server checks R syntax and can check infix spacing when lintr is selected and installed. A client can reuse the previous report ID to receive an unchanged result, and can receive `workspace/diagnostic/refresh` after a change to the effective settings. [Request diagnostics in a notebook](embedded.html#request-diagnostics-in-a-notebook)
+
+## Code actions {#code-actions}
+
+Open **Quick Fix** at the spacing finding and choose **Add spaces around `+`**. For `textDocument/codeAction`, the server uses the diagnostics and selection the editor sends. It can offer a direct fix, a `# nolint` suppression, or, when the editor requests **Fix All**, compatible edits for the auto-fixable lintr findings it supplied. [Apply or suppress a finding](editing-actions.html#fix-or-suppress-a-diagnostic)
+
+Select an expression inside a function and open **Refactor** to extract it into a local variable. A selection of complete statements can be extracted into a nested function, with parameters for inputs and a return value for a local binding used later. **Inline local variable** is offered for a single assignment and use when the edit preserves the value and when it is evaluated. [Extract a function](editing-actions.html#extract-a-function) · [Inline a variable](editing-actions.html#inline-a-local-variable)
+
+## Execute command {#execute-command}
+
+In the Extract or Inline menu, choose **Learn about R refactorings** to open the worked examples. The server advertises this command when the client supports both code-action documentation and opening an external document. The editor invokes it through `workspace/executeCommand`, and the server asks the editor to open the guide with `window/showDocument`. [Refactoring walkthrough](navigation.html#extract-an-expression)
+
+## Linked editing {#linked-editing}
+
+With linked editing enabled, put the cursor on `amount` in either of the first two places it appears below. The server returns the source ranges of the explicit `@param` name and the matching formal in response to `textDocument/linkedEditingRange`. The editor can then mirror your typing between those two places. To update uses in the body and named arguments at call sites, use **Rename Symbol**. [Rename a parameter](quick-start.html#rename-a-parameter)
+
+```r
+#' @param amount Original measurement.
+scale_reading <- function(amount) amount * 10
+```
+
+### Edit one method's documented parameter {#linked-editing-members}
+
+In a source class, the server uses the method declaration to pair a roxygen comment with the right formal. For example, put `#' @param width Plot width.` directly above `draw = function(width) width` in an R6 public method list. Editing the tag links to the `draw` formal. A second method with its own `width` parameter keeps its own pair. [Member indexing](member-indexing.html)
+
+## Document formatting {#document-formatting}
+
+Choose **Format Document** in a script containing `scores<-c(3,7,8)`. With the default styler style, the line becomes `scores <- c(3, 7, 8)`. For `textDocument/formatting`, the workspace server runs the selected formatter on a snapshot of the unsaved text. If the buffer changes before it finishes, that edit is discarded. Styler can format R chunks within a literate document. Air formats whole R scripts and reads project style settings from `air.toml` or `.air.toml`. Embedded workers offer whole-document formatting when styler is available. [Choose a formatter](diagnostics-formatting.html#choose-a-backend) · [Format a chunk](literate.html#format-a-chunk)
+
+## Range formatting {#range-formatting}
+
+Select one or more lines and choose **Format Selection**. With styler, `textDocument/rangeFormatting` formats the lines touched by the selection. If the client supports multiple selections, `textDocument/rangesFormatting` can format the first and last lines of a script in one request while preserving the lines between them. Styler merges selections whose line ranges overlap. In an R Markdown or Quarto file, keep each selection inside a single executable R chunk. [Format disjoint selections](diagnostics-formatting.html#format-one-or-more-selections)
+
+## On-type formatting {#on-type-formatting}
+
+Enable format-on-type in the editor, type `if (TRUE)`, and press Enter. The server responds to `textDocument/onTypeFormatting` with an indentation edit using the editor's indentation options. With styler, Enter preserves manual line breaks and literal text, and typing a closing `)`, `]`, or `}` can format the surrounding expression. With Air selected, Enter uses local indentation. Choose **Format Document** to apply Air's style throughout the script. [Try formatting as you type](diagnostics-formatting.html#format-as-you-type)

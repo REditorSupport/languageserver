@@ -1,5 +1,9 @@
 # languageserver (development version)
 
+- The README and website now organize editor features by provider. The guides
+  show how completion, hover, navigation, and other providers use the same
+  member declarations and expressions inside glue strings.
+
 - Document highlights now wait for the current editor text after opening or
   editing a file. Clicking a lexical name can highlight its occurrences while
   package indexing continues.
