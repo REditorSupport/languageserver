@@ -48,7 +48,7 @@ Run this in the R environment your editor uses.
 packageDescription("languageserver")[c("Version", "Repository", "RemoteSha")]
 ```
 
-A development build can share a version number with a CRAN release. Use the repository and commit fields, when recorded, to identify which source your editor uses. After installing an update, restart the server so it loads the new package. [Compare feature availability](development.html#compare-feature-availability)
+Compare `Version` with the package version shown in the site navigation. The fourth component in `0.3.22.9000` identifies a development build after release 0.3.22. Earlier checkouts of `master` also reported `0.3.22`. When several builds share a number, the repository and commit fields, if recorded, identify the source. After updating, restart the server so your editor loads the new package. [Compare feature availability](development.html#compare-feature-availability)
 
 ## Capture a server log
 
