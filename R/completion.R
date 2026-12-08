@@ -88,6 +88,36 @@ completion_item_label_details <- function(item, signature = NULL, tip = NULL, de
     item
 }
 
+#' Replace the name being completed
+#'
+#' Without an edit, a client replaces what it considers a word. In R Markdown that can
+#' end at a dot, so accepting `is.na` after `is.` would insert `is.is.na`.
+#'
+#' @inheritParams server-objects
+#' @param point Cursor position as a zero-based row and code-point column.
+#' @param token Token found by `completion_token()`.
+#' @returns (`list`) The items, with an edit for each one that had none.
+#' @noRd
+completion_token_edits <- function(items, document, point, token, capabilities) {
+    if (isTRUE(token$quoted) || !nzchar(token$token)) return(items)
+    start <- document$to_lsp_position(point$row, point$col - nchar(token$token))
+    insert <- range(start, document$to_lsp_position(point$row, point$col))
+    replace <- if (isTRUE(capabilities$completionItem$insertReplaceSupport)) {
+        rest <- document$find_token(point$row, point$col)$right_token
+        range(start, document$to_lsp_position(point$row, point$col + nchar(rest)))
+    }
+    lapply(items, function(item) {
+        if (!is.null(item$textEdit)) return(item)
+        inserted <- if (is.null(item$insertText)) item$label else item$insertText
+        item$textEdit <- if (is.null(replace)) {
+            text_edit(insert, inserted)
+        } else {
+            list(newText = inserted, insert = insert, replace = replace)
+        }
+        item
+    })
+}
+
 #' @inheritParams server-objects
 #' @noRd
 completion_context_data <- function(items, uri, document, point) {
@@ -1458,6 +1488,7 @@ basic_name_completion_reply <- function(id, workspace, document, point, capabili
         }
         items <- completion_symbol_info(document$uri, ready, document, point, token, items, parse_data = outline, catalog = catalog)
     }
+    items <- completion_token_edits(items, document, point, token, capabilities)
     items <- completion_context_data(items, document$uri, document, point)
     Response$new(id, result = list(isIncomplete = TRUE, items = unname(items)))
 }
@@ -1639,6 +1670,8 @@ completion_reply <- function(id, uri, workspace, document, point, capabilities, 
             }
             item
         })
+    } else if (!embedded) {
+        completions <- completion_token_edits(completions, document, point, token_result, capabilities)
     }
 
     completions <- completion_context_data(completions, uri, document, point)

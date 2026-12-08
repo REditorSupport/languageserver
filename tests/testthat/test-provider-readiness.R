@@ -386,7 +386,9 @@ test_that("preparse completion leaves contextual and unmatched names to the curr
 
     literate <- Document$new(sub("\\.R$", ".Rmd", fixture$uri), "rmd", 1L, c("pri", "```{r}", "\tpri", "```"))
     expect_null(basic_name_completion_reply(3L, fixture$workspace, literate, list(row = 0L, col = 3L), list()))
-    expect_true(basic_name_completion_reply(4L, fixture$workspace, literate, list(row = 2L, col = 4L), list())$result$isIncomplete)
+    reply <- basic_name_completion_reply(4L, fixture$workspace, literate, list(row = 2L, col = 4L), list())
+    expect_true(reply$result$isIncomplete)
+    expect_equal(reply$result$items[[1L]]$textEdit$range, range(position(2L, 1L), position(2L, 4L)))
 })
 
 test_that("the first S7 constructor argument requests wait for the member worker", {

@@ -56,9 +56,9 @@ test_that("S7 constructor arguments use plain insertion until an equals sign is 
     start <- items("x <- Range(st|)")[[1L]]
     end <- items("x <- Range(start = 1, en|)")[[1L]]
     expect_identical(c(start$insertText, end$insertText), c("start = ", "end = "))
-    # A JSON null edit makes VS Code discard the entire completion list.
-    expect_false("textEdit" %in% names(start))
-    expect_false("textEdit" %in% names(end))
+    row <- length(code)
+    expect_identical(start$textEdit, text_edit(range(position(row, 11L), position(row, 13L)), "start = "))
+    expect_identical(end$textEdit, text_edit(range(position(row, 22L), position(row, 24L)), "end = "))
     edit <- items("x <- Range(st|art = 1)")[[1L]]$textEdit
     expect_identical(edit, text_edit(range(position(length(code), 11L), position(length(code), 16L)), "start"))
 })
