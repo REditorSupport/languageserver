@@ -26,7 +26,6 @@ test_that("Completion replaces the whole name before the cursor", {
         list("x-is.num|", "is.numeric", 2L, 8L),
         list("!is.num|", "is.numeric", 1L, 7L),
         list("stats::as.form|", "as.formula", 7L, 14L),
-        list("data.frame(check.n|)", "check.names", 11L, 18L),
         list("lappl|", "lapply", 0L, 5L)
     )
     for (fileext in c(".R", ".Rmd")) {
@@ -57,6 +56,54 @@ test_that("Completion in a name offers to keep or replace the rest of it", {
             expect_equal(edit$range, insert)
         }
     }
+})
+
+# The line with the item accepted at `|`, keeping or replacing the text after the cursor
+completion_edit_result <- function(line, item, replace = FALSE) {
+    edit <- item$textEdit
+    range <- if (!is.null(edit$range)) edit$range else if (replace) edit$replace else edit$insert
+    line <- sub("|", "", line, fixed = TRUE)
+    paste0(substr(line, 1L, range$start$character), edit$newText, substring(line, range$end$character + 1L))
+}
+
+test_that("Completing an operator replaces its opening percent sign", {
+    skip_on_cran()
+    cases <- list(
+        list("x <- %in|", "%in%", "x <- `%in%`"),
+        list("x <- 'a%' %in|", "%in%", "x <- 'a%' `%in%`"),
+        list("x %in% y %in|", "%in%", "x %in% y `%in%`"),
+        # These percent signs do not open an operator at the cursor.
+        list("x%%is.num|", "is.numeric", "x%%is.numeric"),
+        list("x %in%is.num|", "is.numeric", "x %in%is.numeric"),
+        list("`a%`;is.num|", "is.numeric", "`a%`;is.numeric"),
+        list("'50%';is.num|", "is.numeric", "'50%';is.numeric"),
+        list("r'(a'%)';is.num|", "is.numeric", "r'(a'%)';is.numeric")
+    )
+    for (insert_replace in c(FALSE, TRUE)) {
+        client <- language_client(capabilities = completion_edit_capabilities(insert_replace))
+        for (fileext in c(".R", ".Rmd")) {
+            for (case in cases) {
+                item <- completion_edit_item(client, case[[1L]], case[[2L]], fileext)
+                expect_identical(completion_edit_result(case[[1L]], item), case[[3L]], info = paste(case[[1L]], fileext))
+            }
+        }
+    }
+    item <- completion_edit_item(client, "x <- %in|%", "%in%", ".R")
+    expect_identical(completion_edit_result("x <- %in|%", item), "x <- `%in%`%")
+    expect_identical(completion_edit_result("x <- %in|%", item, replace = TRUE), "x <- `%in%`")
+})
+
+test_that("Completing an argument name keeps the spaces around the equals sign", {
+    skip_on_cran()
+    complete <- function(insert_replace) {
+        client <- language_client(capabilities = completion_edit_capabilities(insert_replace))
+        completion_edit_item(client, "data.frame(check.n|)", "check.names", ".Rmd")
+    }
+    # Neovim before 0.12 would insert a plain edit only up to the first space.
+    item <- complete(FALSE)
+    expect_false("textEdit" %in% names(item))
+    expect_identical(item$insertText, "check.names = ")
+    expect_identical(completion_edit_result("data.frame(check.n|)", complete(TRUE)), "data.frame(check.names = )")
 })
 
 test_that("Completion without a name before the cursor has no edit", {

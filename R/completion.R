@@ -88,6 +88,20 @@ completion_item_label_details <- function(item, signature = NULL, tip = NULL, de
     item
 }
 
+#' Find an unfinished operator such as `%in` before the cursor
+#'
+#' @inheritParams server-objects
+#' @param point Cursor position as a zero-based row and code-point column.
+#' @returns (`integer | NULL`) The zero-based column of its percent sign.
+#' @noRd
+completion_operator_start <- function(document, point) {
+    before <- substr(document$line0(point$row), 1L, point$col)
+    # Skip strings, quoted names and finished operators, as in `x %in%is.na`.
+    pattern <- r"{^(?:[^%"'`#]++|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|%[^%]*%)*+\K%[^%\s"'`]*$}"
+    start <- regexpr(pattern, before, perl = TRUE)[[1L]]
+    if (start > 0L) start - 1L
+}
+
 #' Replace the name being completed
 #'
 #' Without an edit, a client replaces what it considers a word. In R Markdown that can
@@ -96,19 +110,26 @@ completion_item_label_details <- function(item, signature = NULL, tip = NULL, de
 #' @inheritParams server-objects
 #' @param point Cursor position as a zero-based row and code-point column.
 #' @param token Token found by `completion_token()`.
-#' @returns (`list`) The items, with an edit for each one that had none.
+#' @returns (`list`) The items, with an edit for those that had none.
 #' @noRd
 completion_token_edits <- function(items, document, point, token, capabilities) {
     if (isTRUE(token$quoted) || !nzchar(token$token)) return(items)
-    start <- document$to_lsp_position(point$row, point$col - nchar(token$token))
+    operator <- completion_operator_start(document, point)
+    start <- if (is.null(operator)) point$col - nchar(token$token) else operator
+    start <- document$to_lsp_position(point$row, start)
     insert <- range(start, document$to_lsp_position(point$row, point$col))
     replace <- if (isTRUE(capabilities$completionItem$insertReplaceSupport)) {
-        rest <- document$find_token(point$row, point$col)$right_token
-        range(start, document$to_lsp_position(point$row, point$col + nchar(rest)))
+        end <- point$col + nchar(document$find_token(point$row, point$col)$right_token)
+        if (!is.null(operator) && substr(document$line0(point$row), end + 1L, end + 1L) == "%") end <- end + 1L
+        range(start, document$to_lsp_position(point$row, end))
     }
     lapply(items, function(item) {
         if (!is.null(item$textEdit)) return(item)
         inserted <- if (is.null(item$insertText)) item$label else item$insertText
+        # Neovim before 0.12 inserts a plain edit only up to the first space, so `x = ` would
+        # become `x`. It has no InsertReplaceEdit support; leave `insertText` to such clients.
+        if (is.null(replace) && !identical(item$insertTextFormat, InsertTextFormat$Snippet) &&
+                grepl("[[:space:]]", inserted)) return(item)
         item$textEdit <- if (is.null(replace)) {
             text_edit(insert, inserted)
         } else {
