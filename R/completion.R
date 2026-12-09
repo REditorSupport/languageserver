@@ -88,18 +88,18 @@ completion_item_label_details <- function(item, signature = NULL, tip = NULL, de
     item
 }
 
-#' Find an unfinished operator such as `%in` before the cursor
+#' Find the operator being typed at the cursor, such as `%in`
 #'
 #' @inheritParams server-objects
 #' @param point Cursor position as a zero-based row and code-point column.
-#' @returns (`integer | NULL`) The zero-based column of its percent sign.
+#' @returns (`integer | NULL`) The zero-based columns of its opening percent sign and of the end
+#'   of its closing one, which is `NA` if it has none.
 #' @noRd
-completion_operator_start <- function(document, point) {
-    before <- substr(document$line0(point$row), 1L, point$col)
-    # Skip strings, quoted names and finished operators, as in `x %in%is.na`.
-    pattern <- r"{^(?:[^%"'`#]++|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|%[^%]*%)*+\K%[^%\s"'`]*$}"
-    start <- regexpr(pattern, before, perl = TRUE)[[1L]]
-    if (start > 0L) start - 1L
+completion_operator <- function(document, point) {
+    if (!grepl("%", document$line0(point$row), fixed = TRUE)) return(NULL)
+    bounds <- document_r_bounds(document, point$row)
+    # Signature help's lexer knows raw strings and strings that began on an earlier line.
+    if (!is.null(bounds)) document_open_bracket(document, point, bounds)[[3L]]
 }
 
 #' Replace the name being completed
@@ -114,13 +114,13 @@ completion_operator_start <- function(document, point) {
 #' @noRd
 completion_token_edits <- function(items, document, point, token, capabilities) {
     if (isTRUE(token$quoted) || !nzchar(token$token)) return(items)
-    operator <- completion_operator_start(document, point)
-    start <- if (is.null(operator)) point$col - nchar(token$token) else operator
+    operator <- completion_operator(document, point)
+    start <- if (is.null(operator)) point$col - nchar(token$token) else operator[[1L]]
     start <- document$to_lsp_position(point$row, start)
     insert <- range(start, document$to_lsp_position(point$row, point$col))
     replace <- if (isTRUE(capabilities$completionItem$insertReplaceSupport)) {
-        end <- point$col + nchar(document$find_token(point$row, point$col)$right_token)
-        if (!is.null(operator) && substr(document$line0(point$row), end + 1L, end + 1L) == "%") end <- end + 1L
+        end <- if (is.null(operator)) NA else operator[[2L]]
+        if (is.na(end)) end <- point$col + nchar(document$find_token(point$row, point$col)$right_token)
         range(start, document$to_lsp_position(point$row, end))
     }
     lapply(items, function(item) {
