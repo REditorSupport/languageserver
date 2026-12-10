@@ -30,6 +30,7 @@ typedef struct {
     int first_row;
     int row;
     int valid;
+    int operator_col;  // opening % of the special operator being typed, or -1
 } signature_call_cache;
 
 static void signature_call_cache_finalizer(SEXP object) {
@@ -55,26 +56,43 @@ SEXP new_signature_call_cache_c(void) {
     return object;
 }
 
+/* R allows these characters in a special operator, but after an unfinished one
+ * they more likely start other code, as in `f(%in)%>%g()`. */
+static int ends_operator(unsigned char ch) {
+    return space(ch) || strchr("\"'`,;()[]{}", ch) != NULL;
+}
+
 static void signature_call_scan_line(signature_call_cache *cache,
     const char *text, int row, int limit) {
     int col = 0;
     int special = 0;
+    cache->operator_col = -1;
     for (int i = 0; text[i]; i++) {
         unsigned char ch = (unsigned char) text[i];
         if ((ch & 0xc0) == 0x80) continue;
         if (col >= limit) break;
         if ((i & 65535) == 0) R_CheckUserInterrupt();
         int current_col = col++;
+        if (cache->operator_col >= 0 && ends_operator(ch)) cache->operator_col = -1;
         if (special) {
-            if (ch == '%') special = 0;
+            if (ch == '%') {
+                special = 0;
+                cache->operator_col = -1;
+            }
             continue;
         }
         fsm_state *state = &cache->state;
         if (!state->single_quoted && !state->double_quoted &&
                 !state->backticked && !state->escaped) {
-            if (ch == '#') break;
-            if (ch == '%' && strchr(text + i + 1, '%') != NULL) {
+            if (ch == '#') {
+                if (cache->operator_col < 0) break;
+                /* R reads # as part of an unfinished operator. */
                 special = 1;
+                continue;
+            }
+            if (ch == '%') {
+                special = strchr(text + i + 1, '%') != NULL;
+                cache->operator_col = current_col;
             } else if (ch == '(' || ch == '[' || ch == '{') {
                 if (cache->depth == cache->capacity) {
                     if (cache->capacity > INT_MAX / 2) Rf_error("too many open brackets");
@@ -89,6 +107,18 @@ static void signature_call_scan_line(signature_call_cache *cache,
         }
         fsm_feed(state, (char) ch);
     }
+}
+
+/* Return the column after the closing % of the operator at col, if it has one. */
+static int signature_operator_end(const char *text, int col) {
+    int end = 0;
+    for (; *text; text++) {
+        unsigned char ch = (unsigned char) *text;
+        if ((ch & 0xc0) == 0x80 || end++ < col) continue;
+        if (ch == '%') return end;
+        if (ends_operator(ch)) break;
+    }
+    return NA_INTEGER;
 }
 
 /* Cache the lexical state and open brackets through the preceding line. This
@@ -136,8 +166,11 @@ SEXP signature_call_bracket_c(SEXP content, SEXP row_, SEXP col_,
     signature_bracket *saved = (signature_bracket *) R_alloc((size_t) depth, sizeof(signature_bracket));
     if (depth) memcpy(saved, cache->brackets, (size_t) depth * sizeof(signature_bracket));
     cache->valid = 0;
+    cache->operator_col = -1;
+    const char *text = "";
     if (STRING_ELT(content, row) != NA_STRING) {
-        signature_call_scan_line(cache, Rf_translateCharUTF8(STRING_ELT(content, row)), row, col);
+        text = Rf_translateCharUTF8(STRING_ELT(content, row));
+        signature_call_scan_line(cache, text, row, col);
     }
     signature_bracket found = cache->depth ? cache->brackets[cache->depth - 1] :
         (signature_bracket) {-1, -1, ' '};
@@ -146,13 +179,19 @@ SEXP signature_call_bracket_c(SEXP content, SEXP row_, SEXP col_,
     if (depth) memcpy(cache->brackets, saved, (size_t) depth * sizeof(signature_bracket));
     cache->valid = 1;
 
-    SEXP out = PROTECT(Rf_allocVector(VECSXP, 2));
+    SEXP out = PROTECT(Rf_allocVector(VECSXP, 3));
     SEXP loc = PROTECT(Rf_allocVector(INTSXP, 2));
     INTEGER(loc)[0] = found.row;
     INTEGER(loc)[1] = found.col;
     SET_VECTOR_ELT(out, 0, loc);
     char bracket[] = {found.bracket, '\0'};
     SET_VECTOR_ELT(out, 1, Rf_mkString(bracket));
+    if (cache->operator_col >= 0) {
+        SEXP operator = Rf_allocVector(INTSXP, 2);
+        SET_VECTOR_ELT(out, 2, operator);
+        INTEGER(operator)[0] = cache->operator_col;
+        INTEGER(operator)[1] = signature_operator_end(text, col);
+    }
     UNPROTECT(2);
     return out;
 }
