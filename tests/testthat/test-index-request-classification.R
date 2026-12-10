@@ -247,8 +247,9 @@ test_that("ready local requests are not starved behind pending workspace queries
     for (id in seq_len(21L)) workspace_symbol(server, id, list(query = "local_fn"))
     text_document_references(server, 22L, classification_params(document))
     server$parse_task_manager$finish()
-    server$process_index_requests(max_requests = 20L)
-    server$process_index_requests(max_requests = 20L)
+    # Exercise the batch limit independently of the runner's speed.
+    server$process_index_requests(max_requests = 20L, time_budget_ms = Inf)
+    server$process_index_requests(max_requests = 20L, time_budget_ms = Inf)
     expect_length(server$replies, 1L)
     expect_identical(server$replies[[1L]]$id, 22L)
     expect_null(server$replies[[1L]]$error)
