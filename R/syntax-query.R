@@ -21,6 +21,10 @@ syntax_query_compile_text <- function(text) {
         state$operators <- state$operators + 1L
         if (depth > 32L || state$operators > 128L) stop("Query exceeds compilation limits")
     }
+    check_properties <- function(names) {
+        if (any(names %in% c("row", "line", "col", "end_line", "end_col"))) state$concrete <- TRUE
+        if (any(names %in% c("start", "end", "width", "field"))) state$portable <- TRUE
+    }
     symbol <- function(x) {
         if (!is.symbol(x)) stop("Expected a name")
         name <- as.character(x)
@@ -86,6 +90,10 @@ syntax_query_compile_text <- function(text) {
         }
         roles <- if (op == "node") unlist(syntax_query_roles, use.names = FALSE) else syntax_query_roles[[op]]
         axes <- c(".child", ".desc", ".parent", ".ancestor", ".next", ".prev", ".next_code", ".prev_code", ".before", ".after")
+        check_properties(if (any(names(args) %in% roles)) "field")
+        if (any(names(args) %in% c(".next", ".prev", ".next_code", ".prev_code", ".before", ".after"))) {
+            state$concrete <- TRUE
+        }
         if (any(!names(args) %in% c(roles, axes))) stop("Invalid child role or axis for ", op)
         edge <- function(arg) {
             if (head_of(arg) != "absent") return(pattern(arg, depth + 1L))
@@ -114,6 +122,7 @@ syntax_query_compile_text <- function(text) {
             return(list(op = op, name = args[[1L]]))
         }
         if (op %in% c("text", "kind", "field", "ordinal", "start", "end", "width", "row", "line", "col", "end_line", "end_col") && length(args) == 1L) {
+            check_properties(op)
             name <- symbol(args[[1L]])
             if (!name %in% captures) stop("Unbound predicate capture: ", name)
             return(list(op = op, name = name))
@@ -153,6 +162,7 @@ syntax_query_compile_text <- function(text) {
     }
     if (anyDuplicated(columns) || !all(sources %in% root$captures) ||
             any(!grepl("^[A-Za-z][A-Za-z0-9_]*$", columns))) stop("Invalid projection")
+    check_properties(fields[properties + 1L])
     captures <- unique(sources)
     render <- if (any(properties != 0L) || anyDuplicated(sources)) cbind(match(sources, captures), properties)
     filter <- if (length(where)) predicate(condition, root$captures)
@@ -338,8 +348,7 @@ syntax_query_run <- function(plan, index, params = list(), budget = 1e6L, roots 
             vm$seed, vm$projection, as.double(budget), plan$render, PACKAGE = "languageserver")
     }
     if (is.null(result)) return(list(status = "budget", rows = empty(), reason = "Query exhausted work budget"))
-    rows <- if (is.list(result)) result else lapply(seq_along(plan$columns), function(i) result[, i])
-    list(status = "complete", rows = format_rows(rows))
+    list(status = "complete", rows = format_rows(result))
 }
 
 # Queries supplied by providers are compiled once per process. Bound the cache
@@ -377,6 +386,11 @@ syntax_query_index <- function(source, data = NULL, parser = c("r", "tree-sitter
             return(syntax_query_index(tree))
         } else {
             if (is.null(data)) {
+                # Base R consults this option independently of keep.source.
+                if (!isTRUE(getOption("keep.parse.data", TRUE))) {
+                    previous <- options(keep.parse.data = TRUE)
+                    on.exit(options(previous), add = TRUE)
+                }
                 sf <- srcfilecopy("<query>", strsplit(source, "\n", fixed = TRUE)[[1L]])
                 expr <- tryCatch(parse(text = source, srcfile = sf, keep.source = TRUE), error = function(e) NULL)
                 if (is.null(expr)) return(unavailable("R parser rejected source"))
