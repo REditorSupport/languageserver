@@ -485,6 +485,11 @@ cache creation, warm disk hits and loaded-namespace validation. It records CPU
 and elapsed time and checks returned metadata; parsing and provider requests are
 not included. Run revisions serially with isolated libraries on the same host.
 
+A server upgrade rebuilds persistent package metadata once. Its cache key
+includes the loaded server files and the live implementation. The fingerprint
+uses function formals and bodies, argument tags, and constants, with source
+references and internal evaluator flags removed.
+
 Validation still inspects mutable namespace bindings and captured values.
 Canonical function syntax and unchanged binding facts are reused within a
 worker. Syntax memo keys are session-local, body/formals are checked on hits,

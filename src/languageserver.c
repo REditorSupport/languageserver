@@ -98,6 +98,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"fuzzy_find_c", (DL_FUNC) &fuzzy_find_c, 2},
     {"completion_parse_index_c", (DL_FUNC) &completion_parse_index_c, 8},
     {"completion_select_c", (DL_FUNC) &completion_select_c, 4},
+    {"metadata_syntax_c", (DL_FUNC) &metadata_syntax_c, 1},
     {"member_binding_c", (DL_FUNC) &member_binding_c, 4},
     {"member_hint_paths_c", (DL_FUNC) &member_hint_paths_c, 4},
     {"member_function_key_c", (DL_FUNC) &member_function_key_c, 1},

@@ -282,10 +282,10 @@ package_metadata_server_constant <- function(value, depth = 0L) {
 }
 
 package_metadata_server_syntax <- function(value) {
-    if (typeof(value) == "closure") return(package_metadata_function_signature(value))
-    if (is.call(value) || is.expression(value) || is.pairlist(value)) return(deparse1(value))
-    if (is.list(value)) return(lapply(value, package_metadata_server_syntax))
-    value
+    # Hash inert syntax directly. The package identity already includes the
+    # loaded R database and DLL. A live replacement must still change its
+    # syntax digest without serializing the enclosing namespace or a srcfile.
+    .Call("metadata_syntax_c", value, PACKAGE = "languageserver")
 }
 
 package_metadata_cache_root <- function() {
