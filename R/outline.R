@@ -1,29 +1,31 @@
 #' Syntax-only facts shared by document outline providers
 #' @noRd
 outline_parse_data <- function(syntax) {
-    comments <- syntax$order[syntax$token[syntax$order] == "COMMENT"]
-    opening <- which(syntax$token %in% c("'('", "'['", "'{'", "LBB") &
-            syntax$parent_row > 0L)
-    closing <- which(syntax$token %in% c("')'", "']'", "'}'") &
-            syntax$parent_row > 0L)
-    # Two separate closing bracket tokens belong to the same [[ expression.
-    first <- last <- integer(length(syntax$token))
-    opening <- opening[order(syntax$order_rank[opening])]
-    closing <- closing[order(syntax$order_rank[closing])]
-    opening <- opening[!duplicated(syntax$parent_row[opening])]
-    closing <- closing[!duplicated(syntax$parent_row[closing], fromLast = TRUE)]
-    first[syntax$parent_row[opening]] <- opening
-    last[syntax$parent_row[closing]] <- closing
-    rows <- syntax$order[syntax$token[syntax$order] == "expr"]
-    rows <- rows[first[rows] > 0L & last[rows] > 0L]
-    rows <- rows[syntax$line1[rows] < syntax$line2[rows] &
-            syntax$line1[first[rows]] < syntax$line1[last[rows]]]
-    blocks <- list(syntax$line1[first[rows]], syntax$line1[last[rows]] - 1L)
-    list(
-        comments = list(text = syntax$text[comments],
-            line = syntax$line1[comments], col = syntax$col1[comments]),
-        blocks = blocks, block_index = outline_block_index(blocks)
-    )
+    comments <- syntax_query_rows(syntax, "select(r_node('COMMENT')@c,
+        text=text(c), line=line(c), col=col(c))")
+    delimiters <- syntax_query_rows(syntax, "select(r_node(
+        c(\"'('\", \"'['\", \"'{'\", 'LBB', \"')'\", \"']'\", \"'}'\"),
+        .parent=r_node('expr')@expr)@d, expr=row(expr), spelling=text(d), line=line(d))")
+    # A [[ expression has two closing tokens. Fold from its first opening
+    # through its last closing delimiter, in enclosing-expression order.
+    opens <- delimiters$spelling %in% c("(", "[", "{", "[[")
+    first <- delimiters[opens, , drop = FALSE]
+    last <- delimiters[!opens, , drop = FALSE]
+    first <- first[!duplicated(first$expr), , drop = FALSE]
+    last <- last[!duplicated(last$expr, fromLast = TRUE), , drop = FALSE]
+    close <- last$line[match(first$expr, last$expr)]
+    keep <- which(first$line < close)
+    keep <- keep[order(syntax$order_rank[first$expr[keep]])]
+    blocks <- list(first$line[keep], close[keep] - 1L)
+    list(comments = as.list(comments), blocks = blocks, block_index = outline_block_index(blocks))
+}
+
+# Older worker snapshots have serialized XML. Project the reconstructed syntax
+# through the same comment and delimiter queries as a newly parsed document.
+outline_from_xml <- function(xdoc) {
+    if (is.null(xdoc)) return(NULL)
+    syntax <- refactor_syntax(list(xml_doc = xdoc))
+    if (!is.null(syntax)) outline_parse_data(syntax)
 }
 
 # A whole, side-effect-free expression in a brace block can change its reads

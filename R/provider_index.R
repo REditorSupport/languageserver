@@ -20,11 +20,13 @@ range_provider_parse_data <- function(data, content, syntax = NULL) {
         ),
         argument_order = integer(),
         argument_lines = integer(),
-        strings = range_provider_strings(data)
+        strings = range_provider_strings(if (is.null(syntax)) data else syntax)
     )
     if (is.null(data) || !nrow(data)) return(empty)
 
-    index <- .Call("range_provider_index_c", data, syntax, PACKAGE = "languageserver")
+    if (is.null(syntax)) syntax <- syntax_parse_data(data)
+    if (!is.null(syntax$id_next) && length(syntax$id_next) != nrow(data)) stop("invalid shared provider syntax")
+    index <- viewport_syntax_matches(syntax, data)
     variable_rows <- index$variable
     variable_rows <- variable_rows[order(
         data$line1[variable_rows], data$col1[variable_rows]
@@ -101,14 +103,97 @@ range_provider_parse_data <- function(data, content, syntax = NULL) {
     empty
 }
 
+# Extract call heads and direct argument slots once for the viewport providers.
+# An empty argument occupies a slot, including the sole slot in f().
+viewport_syntax_matches <- function(syntax, data) {
+    variables <- syntax_query_rows(syntax, "select(r_node(c('SYMBOL', 'SYMBOL_FORMALS'),
+        .prev_code=absent(r_node(c(\"'$'\", \"'@'\", 'NS_GET', 'NS_GET_INT'))))@v, at=row(v))")$at
+    calls <- syntax_query_rows(syntax, "select(r_node(\"'('\",
+        .prev_code=r_node(c('expr','expr_or_assign_or_help'), .prev=absent(r_node()),
+            .child=either(r_node('SYMBOL_FUNCTION_CALL')@name,
+                r_node(c(\"'$'\", \"'@'\"), .next_code=r_node()@name),
+                r_node('LBB', .next_code=r_node(.child=r_node('STR_CONST',
+                    .next_code=absent(r_node()), .prev=absent(r_node()))@name))))@head,
+        .parent=r_node(c('expr', 'expr_or_assign_or_help'),
+            .child=r_node(\"')'\"))@call)@open,
+        call=row(call), open=row(open), head=row(head), name=row(name))")
+    calls <- calls[order(calls$call), , drop = FALSE]
+    calls <- calls[!duplicated(calls$call, fromLast = TRUE), , drop = FALSE]
+    namespaces <- syntax_query_rows(syntax, "select(r_node(.child=r_node('SYMBOL_PACKAGE')@pkg)@head,
+        head=row(head), pkg=row(pkg))", roots = calls$head)
+    pkg <- namespaces$pkg[match(calls$head, namespaces$head)]
+    members <- syntax_query_rows(syntax, "select(r_node(.child=r_node(c(\"'$'\", \"'@'\", 'LBB')))@head,
+        head=row(head))", roots = calls$head)
+    pipes <- syntax_query_rows(syntax, "select(r_node(.prev_code=r_node(c('PIPE','SPECIAL'),
+        .text=c('|>','%>%','%<>%','%T>%'))@op)@call, call=row(call), op=row(op))", roots = calls$call)
+    pipe <- pipes$op[match(calls$call, pipes$call)]
+    parts <- syntax_query_rows(syntax, "select(r_node(.child=r_node()@part)@call,
+        call=row(call), part=row(part), where=kind(part) != 'COMMENT')", roots = calls$call)
+    part_call <- match(parts$call, calls$call)
+    parts <- parts$part[order(part_call, syntax$order_rank[parts$part])]
+    part_call <- sort(part_call)
+    is_end <- data$token[parts] %in% c("','", "')'")
+    ends <- which(is_end)
+    calls_for_args <- part_call[ends]
+    counts <- tabulate(calls_for_args, nrow(calls))
+    last_arg <- cumsum(counts)
+    first_arg <- last_arg - counts + 1L
+    opening <- match(calls$open, parts)
+    begins <- c(0L, ends)[seq_along(ends)] + 1L
+    begins[first_arg] <- opening + 1L
+    present <- begins < ends
+    first <- last <- name <- symbol <- integer(length(ends))
+    first[present] <- parts[begins[present]]
+    last[present] <- parts[ends[present] - 1L]
+    tagged <- which(present & ends - begins >= 2L)
+    tagged <- tagged[data$token[first[tagged]] == "SYMBOL_SUB" &
+        data$token[parts[begins[tagged] + 1L]] == "EQ_SUB"]
+    name[tagged] <- first[tagged]
+    leaves <- syntax_query_rows(syntax, "select(r_node(c('expr','expr_or_assign_or_help'),
+        .child=r_node(c('SYMBOL','PLACEHOLDER'), .prev=absent(r_node()),
+            .next=absent(r_node()))@leaf)@value, value=row(value), leaf=row(leaf))", roots = last[present])
+    leaf <- leaves$leaf[match(last, leaves$value)]
+    plain <- which(first == last & !is.na(leaf) & data$token[leaf] == "SYMBOL")
+    symbol[plain] <- leaf[plain]
+    pipe[is.na(pipe)] <- 0L
+    pkg[is.na(pkg)] <- 0L
+    pipe_rows <- pipe[calls_for_args]
+    implicit <- pipe != 0L
+    placeholder <- which(pipe_rows > 0L & !is.na(leaf))
+    placeholder <- placeholder[
+        (data$token[pipe_rows[placeholder]] == "PIPE" & name[placeholder] > 0L &
+            data$token[leaf[placeholder]] == "PLACEHOLDER") |
+        (data$token[pipe_rows[placeholder]] == "SPECIAL" & data$text[leaf[placeholder]] == ".")
+    ]
+    implicit[calls_for_args[placeholder]] <- FALSE
+    list(variable = variables, call = calls$call, `function` = calls$name, package = pkg,
+        first_argument = first_arg, last_argument = last_arg, pipe = pipe, opening = calls$open,
+        member = calls$head %in% members$head, implicit_argument = implicit, argument_call = calls_for_args,
+        argument_first = first, argument_name = name, argument_symbol = symbol)
+}
+
+# Pre-index snapshots retain XML or a reconstructible compact tree. Recover the
+# viewport columns once so all request paths use the same projections.
+viewport_parse_index <- function(parsed, content) {
+    if (!is.null(parsed$range_data)) return(parsed$range_data)
+    if (is.null(parsed$xml_data) && is.null(parsed$xml_doc) && !isTRUE(parsed$xml_deferred)) return(NULL)
+    s <- refactor_syntax(parsed)
+    if (is.null(s)) return(NULL)
+    data <- list2DF(s[c("id", "token", "text", "terminal", "line1", "col1", "line2", "col2")])
+    data$parent <- c(0L, s$id)[s$parent_row + 1L]
+    result <- range_provider_parse_data(data, content)
+    if (is.environment(parsed)) parsed$range_data <- result
+    result
+}
+
 # Document links and colors need only complete single-line string literals.
 range_provider_strings <- function(data) {
-    strings <- which(data$token == "STR_CONST" & data$line1 == data$line2 &
-            data$col2 > data$col1 + 1L & data$col2 <= data$col1 + 256L)
-    list(
-        line = as.integer(data$line1[strings]), col1 = as.integer(data$col1[strings]),
-        col2 = as.integer(data$col2[strings])
-    )
+    literals <- syntax_query_rows(data, "select(r_node('STR_CONST')@s,
+        line=line(s), col1=col(s), col2=end_col(s), where=line(s) == end_line(s))")
+    width <- literals$col2 - literals$col1
+    keep <- which(width > 1L & width <= 256L)
+    list(line = as.integer(literals$line[keep]), col1 = as.integer(literals$col1[keep]),
+        col2 = as.integer(literals$col2[keep]))
 }
 
 #' Select an inclusive interval of a sorted line index without a full scan

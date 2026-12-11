@@ -43,17 +43,7 @@ call_argument_groups <- function(call_node) {
 
 #' Whether a pipe supplies an implicit positional argument to this call
 #' @noRd
-call_has_implicit_argument <- function(call_node) {
-    operator <- xml_find_first_(call_node, "preceding-sibling::*[not(self::COMMENT)][1]")
-    if (inherits(operator, "xml_missing")) return(FALSE)
-    if (xml_name(operator) %in% c("PIPE", "OP-PIPE")) {
-        return(xml_find_lgl_(call_node, "not(expr[count(*) = 1]/PLACEHOLDER)"))
-    }
-    if (xml_name(operator) == "SPECIAL" && xml_text(operator) %in% c("%>%", "%<>%", "%T>%")) {
-        return(xml_find_lgl_(call_node, "not(expr[count(*) = 1]/SYMBOL[text() = '.'])"))
-    }
-    FALSE
-}
+
 
 #' Match an R named argument using exact and unique partial matching
 #' @noRd
@@ -193,9 +183,10 @@ inlay_hint_reply <- function(id, uri, workspace, document, request_range) {
     parse_data <- current_parse_data(uri, workspace, document)
     if (is.null(parse_data)) return(NULL)
     incomplete <- isTRUE(parse_data$parse_error) || isTRUE(parse_data$inlay_hint_incomplete)
-    if (!is.null(parse_data$range_data)) {
+    indexed <- viewport_parse_index(parse_data, document$content)
+    if (!is.null(indexed)) {
         current <- indexed_inlay_hint_reply(
-            id, uri, workspace, parse_data$range_data, request_range,
+            id, uri, workspace, indexed, request_range,
             document$inlay_hint_formals, use_previous_formals = incomplete, document = document
         )
         if (!incomplete || is.null(document$inlay_hint_data) ||
@@ -206,131 +197,12 @@ inlay_hint_reply <- function(id, uri, workspace, document, request_range) {
             id, uri, workspace, document$inlay_hint_data, request_range,
             document$inlay_hint_formals, use_previous_formals = TRUE,
             regions = document$regions, fallback_lines = parse_data$inlay_hint_incomplete_lines,
-            recovered = parse_data$range_data, document = document
+            recovered = indexed, document = document
         )
         return(Response$new(id, result = utils::head(c(current$result, previous$result), 200L)))
     }
 
-    xdoc <- parse_data_xml(parse_data)
-    if (is.null(xdoc)) return(Response$new(id, result = list()))
-    if (!is.null(parse_data$syntax_data)) {
-        syntax <- parse_data$syntax_data
-        # Older snapshots can omit the viewport index. The compact tree
-        # stores parent rows; the native index builder expects parser IDs.
-        data <- list2DF(syntax[c("id", "token", "text", "terminal", "line1", "col1", "line2", "col2")])
-        data$parent <- c(0L, syntax$id)[syntax$parent_row + 1L]
-        indexed <- range_provider_parse_data(data, document$content)
-        return(indexed_inlay_hint_reply(id, uri, workspace, indexed, request_range, document = document))
-    }
-
-    start_line <- request_range$start$line + 1L
-    end_line <- request_range$end$line + 1L
-    if (request_range$end$character == 0L && end_line > start_line) {
-        end_line <- end_line - 1L
-    }
-    fn_nodes <- xml_find_all_(
-        xdoc,
-        paste0(
-            "//SYMBOL_FUNCTION_CALL[parent::expr[",
-            "not(preceding-sibling::expr or ./OP-DOLLAR or ./OP-AT)",
-            " and following-sibling::*[not(self::COMMENT)][1][self::OP-LEFT-PAREN]",
-            " and parent::expr[@line2 >= ", start_line, " and @line1 <= ", end_line, "]]]"
-        )
-    )
-    if (!length(fn_nodes)) return(Response$new(id, result = list()))
-    calls <- xml_parent(xml_parent(fn_nodes))
-    function_names <- xml_text(fn_nodes)
-    packages <- xml_find_chr_(fn_nodes, "string(preceding-sibling::SYMBOL_PACKAGE[1])")
-
-    minimum_arguments <- lsp_settings$get("inlay_hints_minimum_arguments")
-    if (!is.numeric(minimum_arguments) || length(minimum_arguments) != 1L ||
-            is.na(minimum_arguments) || minimum_arguments < 0L) {
-        minimum_arguments <- 2L
-    }
-    minimum_argument_length <- lsp_settings$get(
-        "inlay_hints_minimum_argument_length"
-    )
-    if (!is.numeric(minimum_argument_length) ||
-            length(minimum_argument_length) != 1L ||
-            is.na(minimum_argument_length) || minimum_argument_length < 0L) {
-        minimum_argument_length <- 2L
-    }
-
-    formals_cache <- new.env(parent = emptyenv())
-    hints <- list()
-    for (i in seq_along(calls)) {
-        call_node <- calls[[i]]
-        function_name <- function_names[[i]]
-        if (!nzchar(function_name)) next
-
-        package <- packages[[i]]
-        if (!nzchar(package)) package <- NULL
-        cache_key <- paste(if (is.null(package)) "" else package, function_name, sep = "::")
-        if (exists(cache_key, envir = formals_cache, inherits = FALSE)) {
-            function_formals <- get(cache_key, envir = formals_cache, inherits = FALSE)
-        } else {
-            function_formals <- tryCatch(call_with_optional_uri(
-                workspace$get_formals, function_name, package, uri = uri),
-            error = function(e) NULL)
-            assign(cache_key, function_formals, envir = formals_cache)
-        }
-
-        formal_names <- names(function_formals)
-        if (!length(formal_names)) next
-        groups <- call_argument_groups(call_node)
-        if (!length(groups)) next
-
-        implicit_argument <- call_has_implicit_argument(call_node)
-        supplied_arguments <- sum(vapply(
-            groups, function(group) length(group$nodes) > 0L, logical(1L))) + implicit_argument
-        if (supplied_arguments < minimum_arguments) next
-
-        group_names <- vapply(groups, function(group) group$name %s3_or% NA_character_, "")
-        available <- inlay_positional_formals(formal_names, group_names)
-        if (implicit_argument) {
-            if (!length(available) || formal_names[[available[[1L]]]] == "...") next
-            available <- available[-1L]
-        }
-        next_available <- 1L
-
-        for (group in groups) {
-            if (!is.null(group$name)) next
-            if (next_available > length(available)) break
-
-            formal_index <- available[[next_available]]
-            next_available <- next_available + 1L
-            formal_name <- formal_names[[formal_index]]
-            if (identical(formal_name, "...")) break
-            if (!length(group$nodes)) next
-            argument_name_for_length <- sub("^\\.", "", formal_name)
-            if (nchar(argument_name_for_length) < minimum_argument_length) next
-
-            first_node <- group$nodes[[1L]]
-            row <- as.integer(xml_attr(first_node, "line1")) - 1L
-            col <- as.integer(xml_attr(first_node, "col1")) - 1L
-            if (!position_is_in_lsp_range(document, row, col, request_range)) next
-
-            argument_text <- trimws(paste(xml_text(group$nodes), collapse = ""))
-            if (identical(argument_text, formal_name)) next
-
-            hints[[length(hints) + 1L]] <- list(
-                position = document$to_lsp_position(row, col),
-                label = paste0(formal_name, " ="),
-                kind = 2L,
-                paddingRight = TRUE,
-                data = list(
-                    uri = uri,
-                    functionName = function_name,
-                    package = package,
-                    parameter = formal_name
-                )
-            )
-            if (length(hints) >= 200L) break
-        }
-        if (length(hints) >= 200L) break
-    }
-
-    Response$new(id, result = hints)
+    Response$new(id, result = list())
 }
 
 #' Resolve hints only for calls with an argument visible in the viewport
