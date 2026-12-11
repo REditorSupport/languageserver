@@ -1,6 +1,24 @@
 # Rebuild disk summaries with bounded, decoded lexical reference names.
 index_cache_version <- 30L
 
+# Use the fast codec when the running R supports it. Older R installations
+# write gzip; readRDS detects either stream on compatible versions.
+workspace_cache_connection <- local({
+    zstd <- get0("zstdfile", envir = baseenv(), inherits = FALSE)
+    if (is.function(zstd) && "zstd" %in% names(extSoftVersion())) {
+        function(path) zstd(path, "wb", compression = 1L)
+    } else {
+        function(path) gzfile(path, "wb", compression = 1L)
+    }
+})
+
+# Shallow catalogs and full document entries use the same fast codec.
+# Finalize the compressed stream before the caller publishes the file.
+index_write_snapshot <- function(object, path) {
+    con <- workspace_cache_connection(path)
+    tryCatch(saveRDS(object, con), finally = close(con))
+}
+
 # A disk summary can only be restored for the same root, parser/runtime
 # format and file identity. Names in the lookup come from validated summary
 # URIs, and the current directory scan decides which paths are eligible.
@@ -617,8 +635,11 @@ index_source_candidates_current <- function(summary) {
 }
 
 catalog_completion_names <- function(summary, root) {
-    if (!identical(summary$package_root, root) || isFALSE(summary$cacheable) || isTRUE(summary$parse_error) ||
-            !isTRUE(summary$catalog_declarations)) return(NULL)
+    if (!identical(summary$package_root, root) || isFALSE(summary$cacheable) || isTRUE(summary$parse_error)) return(NULL)
+    if (isTRUE(summary$closed_catalog_admitted)) {
+        return(summary$closed_catalog[c("functions", "fields")])
+    }
+    if (!isTRUE(summary$catalog_declarations)) return(NULL)
     fun <- names(summary$functions)
     list(functions = fun, fields = setdiff(names(summary$definitions), fun))
 }
@@ -1456,7 +1477,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                 }, self$summaries$values()))
             )
             saved <- tryCatch({
-                suppressWarnings(saveRDS(value, temp_file))
+                suppressWarnings(index_write_snapshot(value, temp_file))
                 index_publish_cache(temp_file, cache_file)
             }, error = function(e) FALSE)
             if (isTRUE(saved)) {
@@ -1667,10 +1688,29 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             invisible(NULL)
         },
 
+        revalidate_closed_catalog = function(uri) {
+            previous <- self$summaries$get(uri, NULL)
+            if (is.null(previous$closed_catalog)) return(FALSE)
+            allowed <- isTRUE(lsp_settings$get("index_mode") == "auto") && closed_catalog_admissible(previous)
+            if (identical(allowed, isTRUE(previous$closed_catalog_admitted))) return(allowed)
+            current <- previous
+            current$closed_catalog_admitted <- if (allowed) TRUE
+            private$update_package_definitions(previous, current)
+            self$summaries$set(uri, current)
+            self$revision <- self$revision + 1
+            allowed
+        },
+
         set_summary = function(summary, restored = FALSE) {
+            # This field belongs to the current foreground session. Recompute
+            # it when accepting persisted data and discard it for editor input.
+            summary$closed_catalog_admitted <- NULL
             if (restored && isTRUE(summary$cache_upgrade)) {
                 summary$cache_upgrade <- NULL
                 restored <- FALSE
+            }
+            if (restored && isTRUE(lsp_settings$get("index_mode") == "auto") && closed_catalog_admissible(summary)) {
+                summary$closed_catalog_admitted <- TRUE
             }
             uri <- summary$uri
             previous <- self$summaries$get(uri, NULL)
@@ -1827,7 +1867,10 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                     parse_data = parse_data)
                 summary$uri <- uri
                 summary$cacheable <- isTRUE(cacheable)
-                if (summary$cacheable) summary$full_cache_key <- key
+                if (summary$cacheable && !is.null(key)) {
+                    summary$full_cache_key <- key
+                    summary$closed_catalog <- parse_data$closed_catalog
+                }
                 summary <- self$set_summary(summary)
             }
             if (!self$processing_batch) {

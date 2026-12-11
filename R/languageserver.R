@@ -728,6 +728,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             self$report_metadata_progress()
             for (workspace in self$workspaces$values()) {
                 if (!isTRUE(workspace$poll_namespace_file(throttle = TRUE))) next
+                self$refresh_closed_catalog(workspace, workspace$root)
                 for (doc in workspace$documents$values()) {
                     refresh_namespace_document(self, doc, isTRUE(doc$is_open) && diagnostics_needs_workspace_globals())
                 }
@@ -1064,6 +1065,21 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 self$load_index_document(workspace, uri)
             }
             if (is_package(workspace$root)) workspace$import_from_namespace_file()
+        },
+        # A NAMESPACE or configuration change can invalidate a certified
+        # closed source without any event for that file. Revalidate only
+        # previously deferred documents and use the ordinary promotion queue.
+        refresh_closed_catalog = function(workspace, package_root = NULL) {
+            index <- workspace$index
+            if (!identical(index$package_documents, "catalog") || !isTRUE(index$enabled)) return(invisible(NULL))
+            for (uri in index$package_source_uris(package_root)) {
+                if (workspace$documents$has(uri)) next
+                summary <- index$summaries$get(uri, NULL)
+                if (!is.null(summary$closed_catalog) && !index$revalidate_closed_catalog(uri)) {
+                    private$queue_workspace_document(workspace, uri)
+                }
+            }
+            invisible(NULL)
         },
         load_workspaces = function() {
             for (workspace in self$workspaces$values()) {

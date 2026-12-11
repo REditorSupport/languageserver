@@ -11,14 +11,14 @@ package_open_alias <- function(workspace, uri) {
     if (length(alias) && !is.na(alias) && alias != uri) workspace$documents$get(unname(alias))
 }
 
-# Closed plain-declaration files already have complete workspace symbol records.
-# Opaque calls, control flow and class declarations need the full R index.
+# Plain declarations and certified full-derived summaries can serve catalog
+# reads. Materialize other closed sources, and all requested sources in full mode.
 #' @inheritParams server-objects
 #' @noRd
 package_load_document <- function(workspace, uri) {
     if (!identical(workspace$index$package_documents, "catalog") || workspace$documents$has(uri)) return(TRUE)
     summary <- workspace$index$summaries$get(uri, NULL)
-    !is.null(summary) && !isTRUE(summary$catalog_declarations)
+    !is.null(summary) && !isTRUE(summary$catalog_declarations) && !isTRUE(summary$closed_catalog_admitted)
 }
 
 # These methods consult workspace bindings, member owners or call sites.

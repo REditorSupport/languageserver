@@ -11,7 +11,7 @@ closed_parse_cache_path <- function(index, uri, open, literate) {
     file.path(dir, paste0(digest::digest(uri, algo = "xxhash64"), ".rds"))
 }
 
-closed_parse_context <- function(uri, content, exclusions) {
+closed_parse_context <- function(uri, source_hash, exclusions) {
     # Snapshot provenance covers the parser, compiled provider code, library
     # search order, imports and options used when formatting signatures.
     list(format = 1L, server = package_metadata_server_load_state$files,
@@ -19,7 +19,25 @@ closed_parse_context <- function(uri, content, exclusions) {
         options = options()[c("width", "digits", "scipen", "deparse.cutoff", "OutDec", "useFancyQuotes")],
         hints = c(roxygen_type_hints_enabled(), isTRUE(lsp_settings$get("roxygen_advisory_type_hints"))),
         imports = member_namespace_imports(uri, TRUE), exclusions = exclusions,
-        uri = uri, source = get_content_hash(content))
+        uri = uri, source = source_hash)
+}
+
+# A full-derived symbol catalog can be served without reading its entire
+# snapshot. The discovery path has already checked the source identity and
+# external source/namespace dependencies. Use the same key as a real worker
+# restore before allowing a closed semantic document to remain on demand.
+closed_parse_catalog_valid <- function(summary) {
+    if (!is.list(summary) || !isTRUE(summary$cacheable) || isTRUE(summary$parse_error) ||
+            !is.character(summary$full_cache_key) || length(summary$full_cache_key) != 1L ||
+            !is.character(summary$content_hash) || length(summary$content_hash) != 1L ||
+            !identical(parser_hooks, standard_parser_hooks) ||
+            !is.null(getOption("languageserver.parser_hooks"))) return(FALSE)
+    facts <- summary$closed_catalog
+    if (!is.character(facts$package_candidates) || !is.character(facts$packages)) return(FALSE)
+    context <- closed_parse_context(summary$uri, summary$content_hash, NULL)
+    identical(summary$full_cache_key, digest::digest(context, algo = "xxhash64")) &&
+        identical(facts$packages, basename(find.package(facts$package_candidates, quiet = TRUE))) &&
+        class_s7_exports_current(summary$class_declarations)
 }
 
 closed_parse_prune <- function(path, size, max_bytes = 128 * 1024^2) {
@@ -34,25 +52,13 @@ closed_parse_prune <- function(path, size, max_bytes = 128 * 1024^2) {
     invisible(NULL)
 }
 
-# Use the fast codec when the running R supports it. Older R installations
-# write gzip; readRDS detects either stream on compatible versions.
-closed_parse_connection <- local({
-    zstd <- get0("zstdfile", envir = baseenv(), inherits = FALSE)
-    if (is.function(zstd) && "zstd" %in% names(extSoftVersion())) {
-        function(path) zstd(path, "wb", compression = 1L)
-    } else {
-        function(path) gzfile(path, "wb", compression = 1L)
-    }
-})
-
 closed_parse_write <- function(path, context, value) {
     # Low compression keeps cold indexing responsive. Bound the per-file
     # payload and retained per-workspace disk use independently of the RAM LRU.
     dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE, mode = "0700")
     tmp <- tempfile(".parse-", tmpdir = dirname(path))
     on.exit(unlink(tmp))
-    con <- closed_parse_connection(tmp)
-    tryCatch(saveRDS(list(context = context, value = value), con), finally = close(con))
+    index_write_snapshot(list(context = context, value = value), tmp)
     size <- file.size(tmp)
     if (is.na(size) || size > 16 * 1024^2) return(FALSE)
     if (!index_publish_cache(tmp, path)) return(FALSE)
@@ -70,7 +76,7 @@ parse_closed_document <- function(uri, content, is_rmarkdown, content_hash, incl
     }
     if (!identical(parser_hooks, standard_parser_hooks) || !is.null(getOption("languageserver.parser_hooks")) ||
             !isTRUE(defer_documentation) || is_rmarkdown || include_xml || !is.null(tree_gap)) return(parse())
-    context <- closed_parse_context(uri, content, attachment_exclusions)
+    context <- closed_parse_context(uri, get_content_hash(content), attachment_exclusions)
     hit <- if (file.exists(cache_path)) tryCatch({
         size <- file.size(cache_path)
         record <- if (!is.na(size) && size <= 16 * 1024^2) suppressWarnings(readRDS(cache_path))
@@ -80,6 +86,7 @@ parse_closed_document <- function(uri, content, is_rmarkdown, content_hash, incl
                 class_s7_exports_current(record$value$class_data$declarations)) record$value
     }, error = function(e) NULL)
     if (!is.null(hit)) {
+        hit$closed_catalog <- closed_catalog_facts(hit)
         hit$package_candidates <- NULL
         hit$full_cache_key <- digest::digest(context, algo = "xxhash64")
         hit$closed_cache_hit <- TRUE
@@ -92,7 +99,10 @@ parse_closed_document <- function(uri, content, is_rmarkdown, content_hash, incl
             logger$info("Closed parse cache write:", conditionMessage(e))
             FALSE
         })
-        if (isTRUE(saved)) result$full_cache_key <- digest::digest(context, algo = "xxhash64")
+        if (isTRUE(saved)) {
+            result$full_cache_key <- digest::digest(context, algo = "xxhash64")
+            result$closed_catalog <- closed_catalog_facts(result)
+        }
     }
     result$package_candidates <- NULL
     result
