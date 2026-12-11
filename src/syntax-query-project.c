@@ -12,7 +12,7 @@ typedef enum {
     PARAM, SUB, ID, STR, NUM, CONST, PLACEHOLDER, IF, FOR, WHILE, REPEAT, CONTROL, NKIND
 } Kind;
 typedef enum {
-    ROOT, BODY, TARGET, VALUE, CALLEE, ARGUMENT, NAME, RECEIVER, PACKAGE, LEFT, RIGHT,
+    ROOT, QUERY_BODY, TARGET, VALUE, CALLEE, ARGUMENT, NAME, RECEIVER, PACKAGE, LEFT, RIGHT,
     PARAMETER, DEFAULT, CONDITION, CONSEQUENCE, ALTERNATIVE, VARIABLE, SEQUENCE, NFIELD
 } Field;
 static const char *kinds[] = {"program","assignment","call","argument","member","namespace",
@@ -150,12 +150,12 @@ static void ts_visit(Context *c, int row, int parent, Field field, int depth) {
     } else if (eq(k,"function_definition")) {
         int id = node(c,row,parent,field,FN,0);
         ts_slots(c,by_field(c,row,"parameters"),id,true,depth);
-        visit(c,by_field(c,row,"body"),id,BODY,depth+1);
+        visit(c,by_field(c,row,"body"),id,QUERY_BODY,depth+1);
     } else if (eq(k,"braced_expression")) {
         int id = node(c,row,parent,field,BLOCK,0);
         for (int i = 0; i < r->count; i++) {
             int child = c->children[r->first+i];
-            if (eq(c->raw[child].field,"body")) visit(c,child,id,BODY,depth+1);
+            if (eq(c->raw[child].field,"body")) visit(c,child,id,QUERY_BODY,depth+1);
         }
     } else if (eq(k,"parenthesized_expression") || eq(k,"unary_operator")) {
         bool group = eq(k,"parenthesized_expression");
@@ -173,7 +173,7 @@ static void ts_visit(Context *c, int row, int parent, Field field, int depth) {
             visit(c,by_field(c,row,"consequence"),id,CONSEQUENCE,depth+1);
             int other = by_field(c,row,"alternative");
             if (other) visit(c,other,id,ALTERNATIVE,depth+1);
-        } else visit(c,by_field(c,row,"body"),id,BODY,depth+1);
+        } else visit(c,by_field(c,row,"body"),id,QUERY_BODY,depth+1);
     } else c->error = "unsupported Tree-sitter node";
 }
 
@@ -208,13 +208,13 @@ static void r_visit(Context *c, int row, int parent, Field field, int depth) {
         if (n < 4 || !text_is(c,items[n-2],")")) { c->error = "unrecognized formals"; return; }
         int id = node(c,row,parent,field,FN,0);
         slots(c,items+2,n-4,items[n-2],id,true,depth);
-        visit(c,last,id,BODY,depth+1);
+        visit(c,last,id,QUERY_BODY,depth+1);
     } else if (eq(first,"IF") || eq(first,"WHILE")) {
         bool cond = eq(first,"IF");
         if (n != 5 && !(cond && n == 7)) { c->error = "unrecognized control statement"; return; }
         int id = node(c,row,parent,field,cond ? IF : WHILE,0);
         visit(c,items[2],id,CONDITION,depth+1);
-        visit(c,items[4],id,cond ? CONSEQUENCE : BODY,depth+1);
+        visit(c,items[4],id,cond ? CONSEQUENCE : QUERY_BODY,depth+1);
         if (n == 7) visit(c,items[6],id,ALTERNATIVE,depth+1);
     } else if (eq(first,"REPEAT") || eq(first,"FOR")) {
         bool loop = eq(first,"FOR");
@@ -225,10 +225,10 @@ static void r_visit(Context *c, int row, int parent, Field field, int depth) {
             visit(c,header[1],id,VARIABLE,depth+1);
             visit(c,header[3],id,SEQUENCE,depth+1);
         }
-        visit(c,last,id,BODY,depth+1);
+        visit(c,last,id,QUERY_BODY,depth+1);
     } else if (text_is(c,a,"{") && c->raw[a].terminal) {
         int id = node(c,row,parent,field,BLOCK,0);
-        for (int i = 1; i < n-1; i++) visit(c,items[i],id,BODY,depth+1);
+        for (int i = 1; i < n-1; i++) visit(c,items[i],id,QUERY_BODY,depth+1);
     } else if (n == 3 && text_is(c,a,"(") && c->raw[a].terminal) {
         visit(c,b,node(c,row,parent,field,GROUP,0),VALUE,depth+1);
     } else if (r_expr(first) && c->raw[b].terminal && (text_is(c,b,"(") || text_is(c,b,"[") || text_is(c,b,"[["))) {
@@ -417,7 +417,7 @@ static SEXP project_rows(Context c, int *parents, int n) {
     int root = emit(&c,0,ROOT,PROGRAM,0,c.bytes,0);
     Raw *program = &c.raw[c.ts ? 1 : 0];
     for (int i = 0; i < program->count && !c.error; i++)
-        visit(&c,c.children[program->first+i],root,BODY,0);
+        visit(&c,c.children[program->first+i],root,QUERY_BODY,0);
     if (c.error) return Rf_mkString(c.error);
     return own_snapshot(&c);
 }

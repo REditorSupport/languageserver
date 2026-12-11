@@ -307,7 +307,7 @@ syntax_query_scalar_type <- function(value) {
 }
 
 syntax_query_run <- function(plan, index, params = list(), budget = 1e6L, roots = NULL) {
-    format_rows <- function(cols) structure(setNames(cols, plan$columns), class = "data.frame", row.names = .set_row_names(length(cols[[1L]])))
+    format_rows <- function(cols) structure(stats::setNames(cols, plan$columns), class = "data.frame", row.names = .set_row_names(length(cols[[1L]])))
     empty <- function() {
         cols <- rep(list(integer()), length(plan$columns))
         if (!is.null(plan$render)) cols[plan$render[, 2L] %in% 3:5] <- list(character())
