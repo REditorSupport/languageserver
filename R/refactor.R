@@ -373,19 +373,27 @@ refactor_selection_context <- function(uri, workspace, document, item_range) {
             if (!partial_root_contains(parse_data, span$start, span$end)) return(NULL)
         }
     }
+    # Both extract actions inspect the same selected expression and surrounding
+    # statement. Keep their structural results within this request.
+    selected_leaves <- if (length(expression)) refactor_leaves(s, expression) else integer()
+    statement <- if (length(expression) && !refactor_atomic_expression(s, selected_leaves)) {
+        refactor_statement_context(s, expression)
+    }
     list(
         parse_data = parse_data,
         syntax = s,
         range = selected_range,
         expression = expression,
+        leaves = selected_leaves,
+        statement_context = statement,
+        bound_names = new.env(parent = emptyenv()),
         statements = statements
     )
 }
 
 #' Detect syntax whose evaluation context cannot safely move
 #' @noRd
-refactor_unsafe_syntax <- function(s, node, extracting_function = FALSE) {
-    leaves <- refactor_leaves(s, node)
+refactor_unsafe_syntax <- function(s, node, extracting_function = FALSE, leaves = refactor_leaves(s, node)) {
     tokens <- s$token[leaves]
     text <- s$text[leaves]
     unsafe_calls <- c(
@@ -452,15 +460,20 @@ refactor_bound_names <- function(workspace, uri, global = TRUE) {
             parse_data$reference_index$name
         )
     }
-    result <- as.character(unlist(groups, use.names = FALSE))
-    unique(result[nzchar(result)])
+    as.character(unlist(groups, use.names = FALSE))
 }
 
 #' Generate a deterministic collision-free binding name
 #' @inheritParams server-objects
 #' @noRd
-refactor_unique_name <- function(base, workspace, uri, global = TRUE) {
-    existing <- refactor_bound_names(workspace, uri, global)
+refactor_unique_name <- function(base, workspace, uri, global = TRUE, cache = NULL) {
+    scope <- if (global) "global" else "local"
+    if (!is.null(cache) && exists(scope, cache, inherits = FALSE)) {
+        existing <- cache[[scope]]
+    } else {
+        existing <- refactor_bound_names(workspace, uri, global)
+        if (!is.null(cache)) cache[[scope]] <- existing
+    }
     if (is.null(existing)) return(NULL)
     if (!base %in% existing) {
         return(base)
@@ -607,8 +620,7 @@ refactor_insertion_context <- function(document, s, statement) {
 
 #' Test whether an expression is only a single atomic token
 #' @noRd
-refactor_atomic_expression <- function(s, node) {
-    leaves <- refactor_leaves(s, node)
+refactor_atomic_expression <- function(s, leaves) {
     length(leaves) == 1L && s$token[[leaves]] %in% c("SYMBOL", "NUM_CONST", "STR_CONST", "NULL_CONST")
 }
 
@@ -619,14 +631,15 @@ refactor_extract_variable_action <- function(uri, workspace, document,
     context, client_capabilities = NULL) {
     s <- context$syntax
     node <- context$expression
-    if (is.null(node) || refactor_atomic_expression(s, node) ||
-        refactor_unsafe_syntax(s, node) ||
-        any(s$token[refactor_leaves(s, node)] %in% c(
+    leaves <- context$leaves
+    if (is.null(node) || refactor_atomic_expression(s, leaves) ||
+        refactor_unsafe_syntax(s, node, leaves = leaves) ||
+        any(s$token[leaves] %in% c(
             "LEFT_ASSIGN", "RIGHT_ASSIGN", "EQ_ASSIGN", "FUNCTION", "OP-LAMBDA", "'\\\\'"
         ))) {
         return(NULL)
     }
-    statement_context <- refactor_statement_context(s, node)
+    statement_context <- context$statement_context
     if (is.null(statement_context)) {
         return(NULL)
     }
@@ -642,7 +655,7 @@ refactor_extract_variable_action <- function(uri, workspace, document,
     }
     global <- refactor_global_statement(s, statement_context$statement)
     if (global && !refactor_index_ready(workspace)) return(NULL)
-    name <- refactor_unique_name("extracted_value", workspace, uri, global)
+    name <- refactor_unique_name("extracted_value", workspace, uri, global, context$bound_names)
     if (is.null(name)) return(NULL)
     selected_text <- refactor_range_text(document, context$range)
     continuation <- paste0(
@@ -791,11 +804,11 @@ refactor_extract_function_action <- function(uri, workspace, document,
         if (is.null(node)) {
             return(NULL)
         }
-        statement_context <- refactor_statement_context(s, node)
+        statement_context <- context$statement_context
         if (is.null(statement_context)) {
             return(NULL)
         }
-        if (refactor_atomic_expression(s, node) ||
+        if (refactor_atomic_expression(s, context$leaves) ||
             !refactor_expression_movable(
                 s, node, statement_context$statement
             ) ||
@@ -815,8 +828,8 @@ refactor_extract_function_action <- function(uri, workspace, document,
         statement <- selection$nodes[[1L]]
     }
     for (node in selection$nodes) {
-        if (refactor_unsafe_syntax(s, node, extracting_function = TRUE)) return(NULL)
-        leaves <- refactor_leaves(s, node)
+        leaves <- if (identical(node, context$expression)) context$leaves else refactor_leaves(s, node)
+        if (refactor_unsafe_syntax(s, node, extracting_function = TRUE, leaves = leaves)) return(NULL)
         tokens <- s$token[leaves]
         if (any(tokens %in% c("SYMBOL", "SYMBOL_FORMALS") & s$text[leaves] == "...")) return(NULL)
         # Replacement assignments rebind their receiver in the caller.
@@ -864,7 +877,7 @@ refactor_extract_function_action <- function(uri, workspace, document,
         }
     }
 
-    name <- refactor_unique_name("extracted_function", workspace, uri, global)
+    name <- refactor_unique_name("extracted_function", workspace, uri, global, context$bound_names)
     if (is.null(name) || name %in% bindings$free) {
         return(NULL)
     }
