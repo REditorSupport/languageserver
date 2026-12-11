@@ -29,7 +29,7 @@ static void push(LanguageBuffer *b, SEXP node, SEXP tag, int parent) {
     b->v[b->n++] = (LanguageRow){node, tag, parent};
 }
 
-enum Kind { PROGRAM, CALL, QUALIFIED, INDIRECT, PAIRLIST, SYMBOL, STRING, CONSTANT, MISSING, N_KIND };
+enum Kind { LANG_PROGRAM, LANG_CALL, LANG_QUALIFIED, LANG_INDIRECT, LANG_PAIRLIST, LANG_SYMBOL, LANG_STRING, LANG_CONSTANT, LANG_MISSING, LANG_N_KIND };
 
 static SEXP atom_text(SEXP value) {
     if (TYPEOF(value) == SYMSXP && value != R_MissingArg) return PRINTNAME(value);
@@ -40,27 +40,27 @@ static SEXP atom_text(SEXP value) {
 
 static enum Kind node_kind(SEXP node, SEXP *text) {
     *text = R_BlankString;
-    if (node == R_MissingArg) return MISSING;
+    if (node == R_MissingArg) return LANG_MISSING;
     switch (TYPEOF(node)) {
-    case EXPRSXP: return PROGRAM;
-    case LISTSXP: return PAIRLIST;
-    case SYMSXP: *text = PRINTNAME(node); return SYMBOL;
-    case STRSXP: *text = atom_text(node); return STRING;
+    case EXPRSXP: return LANG_PROGRAM;
+    case LISTSXP: return LANG_PAIRLIST;
+    case SYMSXP: *text = PRINTNAME(node); return LANG_SYMBOL;
+    case STRSXP: *text = atom_text(node); return LANG_STRING;
     case LANGSXP: {
         SEXP head = CAR(node);
         if (TYPEOF(head) == SYMSXP) {
             *text = atom_text(head);
-            return CALL;
+            return LANG_CALL;
         }
         if (TYPEOF(head) == LANGSXP && (CAR(head) == R_DoubleColonSymbol || CAR(head) == R_TripleColonSymbol) &&
                 Rf_length(head) == 3) {
             *text = atom_text(CADDR(head));
-            return QUALIFIED;
+            return LANG_QUALIFIED;
         }
         *text = atom_text(head);
-        return INDIRECT;
+        return LANG_INDIRECT;
     }
-    default: return CONSTANT;
+    default: return LANG_CONSTANT;
     }
 }
 
@@ -81,7 +81,7 @@ static void push_children(LanguageBuffer *stack, SEXP node, int parent) {
     }
 }
 
-static const char *kind_names[N_KIND] = {"expression", "call", "qualified_call", "indirect_call",
+static const char *kind_names[LANG_N_KIND] = {"expression", "call", "qualified_call", "indirect_call",
     "pairlist", "symbol", "string", "constant", "missing"};
 
 typedef struct {
@@ -94,7 +94,7 @@ static Selector selector(SEXP kinds, SEXP text) {
     if ((TYPEOF(kinds) != STRSXP && kinds != R_NilValue) || (TYPEOF(text) != STRSXP && text != R_NilValue))
         Rf_error("Invalid language query selector");
     R_xlen_t count = kinds == R_NilValue ? 0 : XLENGTH(kinds);
-    for (int i = 0; i < N_KIND; ++i) {
+    for (int i = 0; i < LANG_N_KIND; ++i) {
         if (!count) test.kinds |= 1u << i;
         for (R_xlen_t j = 0; j < count; ++j) {
             if (!strcmp(kind_names[i], CHAR(STRING_ELT(kinds, j)))) test.kinds |= 1u << i;
@@ -173,8 +173,8 @@ SEXP ls_query_language_rows(SEXP expression) {
         SET_VECTOR_ELT(data, i, col);
     }
     Rf_setAttrib(data, R_NamesSymbol, cn);
-    SEXP kt = PROTECT(Rf_allocVector(STRSXP, N_KIND));
-    for (int i = 0; i < N_KIND; ++i) SET_STRING_ELT(kt, i, Rf_mkChar(kind_names[i]));
+    SEXP kt = PROTECT(Rf_allocVector(STRSXP, LANG_N_KIND));
+    for (int i = 0; i < LANG_N_KIND; ++i) SET_STRING_ELT(kt, i, Rf_mkChar(kind_names[i]));
     SEXP objects = PROTECT(Rf_allocVector(VECSXP, n));
     SEXP tags = PROTECT(Rf_allocVector(STRSXP, n));
     SEXP tokens = VECTOR_ELT(data, TOKEN), texts = VECTOR_ELT(data, TEXT);
