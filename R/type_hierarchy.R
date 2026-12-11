@@ -156,6 +156,10 @@ detect_type_definition <- function(uri, workspace, document, point, token_text) 
             bound <- navigation_definitions(parsed, row, col, token_value, token = focused, last = TRUE)
             if (length(bound) && !grepl(".", token_value, fixed = TRUE)) return(NULL)
         }
+        if (grepl(".", token_value, fixed = TRUE)) {
+            method <- type_hierarchy_s3_source(syntax, token_value, document, uri)
+            if (!is.null(method)) return(method)
+        }
     }
 
     xdoc <- parse_data_xml(parsed)
@@ -263,6 +267,38 @@ detect_refclass <- function(scopes, token_text, document, uri) {
     detect_class_literal(scopes, token_text, document, uri, "setRefClass", "RefClass")
 }
 
+# R permits dots in both a generic and a class. Prefer the longest declared
+# or standard generic prefix of the complete method name.
+type_hierarchy_s3_name <- function(method, declared) {
+    parts <- strsplit(method, ".", fixed = TRUE)[[1L]]
+    if (length(parts) < 2L) return(NULL)
+    for (n in rev(seq_len(length(parts) - 1L))) {
+        generic <- paste(parts[seq_len(n)], collapse = ".")
+        if (!nzchar(generic)) next
+        standard <- any(vapply(intersect(startup_packages, loadedNamespaces()), function(pkg) {
+            fn <- get0(generic, asNamespace(pkg), inherits = FALSE)
+            is.function(fn) && (generic %in% .S3PrimitiveGenerics ||
+                (!is.primitive(fn) && "UseMethod" %in% all.names(body(fn))))
+        }, logical(1L)))
+        if (standard || generic %in% declared) return(paste(parts[-seq_len(n)], collapse = "."))
+    }
+    NULL
+}
+
+type_hierarchy_s3_source <- function(s, name, document, uri) {
+    tokens <- which(s$token == "SYMBOL" & s$text == name)
+    if (!length(tokens)) return(NULL)
+    hits <- syntax_query_rows(s, "select(r_node('SYMBOL', .prev=absent(r_node()), .next=absent(r_node()),
+        .parent=r_node('expr', .parent=r_node()@site, .next_code=r_node(c('LEFT_ASSIGN','EQ_ASSIGN'),
+            .next_code=r_node('expr', .child=r_node('FUNCTION'))))), site=row(site))", roots = tokens)
+    if (!NROW(hits)) return(NULL)
+    generic <- syntax_query_rows(s, "select(r_node('SYMBOL_FUNCTION_CALL', .text='UseMethod',
+        .parent=r_node('expr', .next_code=r_node(\"'('\", .next_code=r_node('expr', .child=r_node('STR_CONST')@name)))),
+        name=text(name))")
+    class <- type_hierarchy_s3_name(name, class_token_text(generic$name))
+    if (length(class)) list(name = class, uri = uri, range = navigation_range(document, s, hits$site[[1L]]), classType = "S3")
+}
+
 #' Detect S3 class method definitions
 #'
 #' Matches patterns like: method.ClassName <- function(...) or
@@ -280,21 +316,11 @@ detect_s3class <- function(scopes, token_text, document, uri) {
                 "preceding-sibling::expr[count(*)=1]/SYMBOL[text()='", token_quote,
                 "'] and following-sibling::expr[1]/FUNCTION]/parent::*"))
         if (length(defs)) {
-            # A generic or a class name can itself contain dots. Use the longest
-            # recognized generic prefix rather than splitting off the last word.
-            for (n in rev(seq_len(length(parts) - 1L))) {
-                generic <- paste(parts[seq_len(n)], collapse = ".")
-                if (!nzchar(generic)) next
-                standard <- any(vapply(intersect(startup_packages, loadedNamespaces()), function(pkg) {
-                    fn <- get0(generic, asNamespace(pkg), inherits = FALSE)
-                    is.function(fn) && (generic %in% .S3PrimitiveGenerics ||
-                            (!is.primitive(fn) && "UseMethod" %in% all.names(body(fn))))
-                }, logical(1L)))
-                declared <- any(class_token_text(xml_text(class_xml_all(scopes,
-                                "//SYMBOL_FUNCTION_CALL[text()='UseMethod']/parent::expr/following-sibling::expr[1]/STR_CONST"))) == generic)
-                if (standard || declared) return(list(name = paste(parts[-seq_len(n)], collapse = "."),
-                        uri = uri, range = get_element_range(document, defs[[1L]]), classType = "S3"))
-            }
+            declared <- class_token_text(xml_text(class_xml_all(scopes,
+                "//SYMBOL_FUNCTION_CALL[text()='UseMethod']/parent::expr/following-sibling::expr[1]/STR_CONST")))
+            class <- type_hierarchy_s3_name(token_text, declared)
+            if (length(class)) return(list(name = class, uri = uri, range = get_element_range(document, defs[[1L]]),
+                classType = "S3"))
         }
     }
     for (call in class_xml_calls(scopes, "setMethod", token_text)) {

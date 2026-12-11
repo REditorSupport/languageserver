@@ -19,7 +19,9 @@ data_mask_index <- function(parsed) {
     # is also evaluated in the caller by [.data.table, except special names.
     maybe_table <- any(names %in% data_mask_table_calls) || "data.table" %in% parsed$member_data$packages
     if (length(bracket) && !maybe_table) {
-        bracket <- bracket[s$parent_row[bracket] %in% s$parent_row[tok == "','"]]
+        brackets <- syntax_query_rows(s, r"(select(r_node("'['", .parent=r_node(
+            .child=r_node("','")))@open, open=row(open)))", roots = bracket)
+        bracket <- brackets$open
     }
     if (!length(verbs) && !length(bracket)) return(NULL)
 
@@ -205,23 +207,18 @@ data_mask_call_roots <- function(s, verbs, owns) {
     pipes <- s$parent_row[tok == "PIPE" | (tok == "SPECIAL" & s$text %in% c("%>%", "%T>%", "%<>%"))]
     # Direct, unnamed calls have the same argument positions across all these
     # verbs. Handle them in batches; tagged and piped calls use the matcher.
-    heads <- s$parent_row[verbs]
-    calls <- s$parent_row[heads]
-    simple <- which(calls > 0L)
-    simple <- simple[s$child_end[calls[simple]] - s$child_start[calls[simple]] == 5L &
-            !s$parent_row[calls[simple]] %in% pipes]
-    if (length(simple)) {
-        first <- s$child_start[calls[simple]]
-        root <- s$first_child[heads[simple]]
-        ok <- s$children[first] == heads[simple] & tok[root] == "SYMBOL_PACKAGE" & s$text[root] == "dplyr" &
-            s$text[verbs[simple]] %in% data_mask_dplyr & tok[s$children[first + 1L]] == "'('" &
-            tok[s$children[first + 2L]] == "expr" & tok[s$children[first + 3L]] == "','" &
-            tok[s$children[first + 4L]] == "expr" & tok[s$children[first + 5L]] == "')'"
-        arg <- s$children[first[ok] + 4L]
-        kind[arg] <- "dplyr"
-        receiver[arg] <- s$children[first[ok] + 2L]
-        selection[arg] <- s$text[verbs[simple[ok]]] %in% c("select", "rename", "relocate", "rowwise")
-        if (any(ok)) verbs <- verbs[-simple[ok]]
+    simple <- syntax_query_rows(s, r"(select(r_node('SYMBOL_FUNCTION_CALL', .parent=r_node('expr',
+        .child=r_node('SYMBOL_PACKAGE', .text='dplyr', .prev=absent(r_node())),
+        .prev=absent(r_node()), .next=r_node("'('", .next=r_node('expr',
+            .next=r_node("','", .next=r_node('expr', .next=r_node("')'", .next=absent(r_node())))@arg))@data),
+        .parent=r_node()@call))@verb, verb=row(verb), call=row(call), arg=row(arg), data=row(data)))", roots = verbs)
+    if (NROW(simple)) {
+        direct <- !s$parent_row[simple$call] %in% pipes & s$text[simple$verb] %in% data_mask_dplyr
+        simple <- simple[direct, , drop = FALSE]
+        kind[simple$arg] <- "dplyr"
+        receiver[simple$arg] <- simple$data
+        selection[simple$arg] <- s$text[simple$verb] %in% c("select", "rename", "relocate", "rowwise")
+        verbs <- setdiff(verbs, simple$verb)
     }
     for (symbol in verbs) {
         row <- s$parent_row[[s$parent_row[[symbol]]]]

@@ -1,17 +1,27 @@
 glue_template_packages <- c(glue = "glue", glue_data = "glue", str_glue = "stringr", str_glue_data = "stringr")
 
+# Resolve the position of a call head once for both built-in and configured
+# templates. Qualified functions require the exported namespace operator.
+glue_call_sites <- function(s, symbols) {
+    syntax_query_rows(s, "select(either(
+        r_node('SYMBOL_FUNCTION_CALL', .prev=absent(r_node()), .next=absent(r_node()),
+            .parent=r_node('expr', .parent=r_node()@site)@head)@symbol,
+        r_node('SYMBOL_FUNCTION_CALL', .prev=r_node('NS_GET'), .next=absent(r_node()),
+            .parent=r_node('expr', .parent=r_node()@site)@head)@symbol),
+        site=row(site), head=row(head), symbol=row(symbol))", roots = symbols)
+}
+
 # Identify directly quoted, unnamed template arguments of the supported glue functions.
 glue_template_calls <- function(syntax, functions = which(syntax$token == "SYMBOL_FUNCTION_CALL")) {
     functions <- functions[syntax$text[functions] %in% names(glue_template_packages)]
     if (!length(functions)) return(list())
-    calls <- lapply(functions, function(symbol) {
-        head <- syntax$parent_row[[symbol]]
-        if (!head || !syntax$parent_row[[head]]) return(NULL)
-        row <- syntax$parent_row[[head]]
+    sites <- glue_call_sites(syntax, functions)
+    calls <- lapply(seq_len(NROW(sites)), function(i) {
+        row <- sites$site[[i]]
+        symbol <- sites$symbol[[i]]
         call <- syntax_call_arguments(syntax, row)
-        if (!identical(call$name, syntax$text[[symbol]])) return(NULL)
-        if (!is.null(call$package) && (call$package != glue_template_packages[[call$name]] ||
-                    !"NS_GET" %in% syntax$token[syntax_children(syntax, head)])) return(NULL)
+        if (!identical(call$name, syntax$text[[symbol]]) ||
+                (!is.null(call$package) && call$package != glue_template_packages[[call$name]])) return(NULL)
         keys <- names(call$values)
         # Any explicit syntax override can change how braces are interpreted.
         if (any(keys %in% c(".open", ".close", ".comment", ".literal", ".transformer"))) return(NULL)

@@ -9,16 +9,13 @@ reference_package_formal <- function(document, formal, name) {
     row <- member_navigation_token(parsed, document$from_lsp_position(formal$range$start))
     syntax <- parsed$syntax_data
     if (!row) return(NULL)
-    fn <- syntax$parent_row[[row]]
-    assignment <- syntax$parent_row[[fn]]
-    if (!assignment || syntax$parent_row[[assignment]] != 0L) return(NULL)
-    children <- syntax_children(syntax, assignment)
-    children <- children[syntax$token[children] != "COMMENT"]
-    if (length(children) != 3L || children[[3L]] != fn ||
-            !syntax$text[[children[[2L]]]] %in% c("<-", "=")) return(NULL)
-    lhs <- syntax_children(syntax, children[[1L]])
-    if (length(lhs) != 1L || syntax$token[[lhs]] != "SYMBOL") return(NULL)
-    callee <- syntax$text[[lhs]]
+    owner <- syntax_query_rows(syntax, "select(r_node(.parent=r_node(
+        .parent=r_node(.parent=absent(r_node())), .next_code=absent(r_node()),
+        .prev_code=r_node(.text=c('<-','='), .prev_code=r_node(.prev_code=absent(r_node()),
+            .child=r_node('SYMBOL', .prev=absent(r_node()), .next=absent(r_node()))@name)))),
+        callee=text(name))", roots = row)
+    if (length(owner$callee) != 1L) return(NULL)
+    callee <- owner$callee
     if (!grepl("^[a-zA-Z.][a-zA-Z0-9._]*$", callee)) return(NULL)
     query <- new.env(parent = emptyenv())
     query$callee <- callee
