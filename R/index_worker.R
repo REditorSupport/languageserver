@@ -20,7 +20,7 @@ index_worker_discover <- function(key, root, settings = NULL, cache_file = NULL,
         index <- WorkspaceIndex$new(root, cache_path = cache_file)
         index$discover(full = is.null(directory), directory = directory,
             known_uris = known_uris, file_limit = file_limit, restore_cache = FALSE)
-        state <- list(files = index$files$values(), summaries = index_cache_entries(cache_file, root),
+        state <- list(files = index$files$values(), summaries = index_cache_entries(cache_file, index$root),
             position = 1L, truncated = index$truncated)
     }
     if (is.null(state)) return(list(restart = TRUE))
