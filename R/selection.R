@@ -127,27 +127,37 @@ selection_range_reply <- function(id, uri, workspace, document, points, defer_la
         # A range-only legacy snapshot still has complete parent links. Give
         # its nodes an anonymous kind so the same ancestry plan can run.
         n <- length(syntax$parent_row)
-        syntax <- syntax_parse_data(data.frame(id = seq_len(n), parent = syntax$parent_row,
-            token = rep("expr", n), text = rep("", n),
-            terminal = !seq_len(n) %in% syntax$parent_row,
-            line1 = syntax$line1, col1 = syntax$col1, line2 = syntax$line2, col2 = syntax$col2))
+        rows <- data.frame(id = seq_len(n), parent = syntax$parent_row, token = rep("expr", n),
+            text = rep("", n), terminal = !seq_len(n) %in% syntax$parent_row,
+            line1 = syntax$line1, col1 = syntax$col1, line2 = syntax$line2, col2 = syntax$col2)
+        syntax <- syntax_parse_data(rows)
     }
     current <- list(syntax_data = syntax)
-    result <- lapply(points, function(point) {
-        if (!check_r_region(document, point)) return(cursor_range(point))
+    starts <- vapply(points, function(point) {
+        if (!check_r_region(document, point)) return(0L)
         row <- navigation_token(current, point$row + 1L, point$col + 1L)
-        if (!row) return(cursor_range(point))
+        if (!row) return(0L)
         if (syntax$line2[[row]] == point$row + 1L && syntax$col2[[row]] == point$col) {
             following <- navigation_token(current, point$row + 1L, point$col + 2L)
             if (following && syntax$line1[[following]] == point$row + 1L &&
                     syntax$col1[[following]] == point$col + 1L) row <- following
         }
-        parents <- syntax_query_rows(syntax,
-            "select(either(r_node()@a, r_node(.ancestor=r_node()@a)), at=row(a))", roots = row)$at
+        row
+    }, integer(1L))
+    # Repeated cursor positions share the same ordered range chain. Retain
+    # the origin in the projection so overlapping ancestries stay distinct.
+    active <- unique(starts[starts != 0L])
+    matches <- syntax_query_rows(syntax, "select(either(r_node()@a,
+        r_node(.ancestor=r_node()@a))@origin, origin=row(origin), at=row(a))", roots = active)
+    groups <- split(matches$at, factor(matches$origin, levels = active))
+    chains <- lapply(groups, function(parents) {
         if (length(parents) > limit) parents <- c(parents[[1L]], utils::tail(parents, limit - 1L))
         chain <- NULL
-        for (i in parents) chain <- list(range = navigation_range(document, syntax, i), parent = chain)
+        for (row in parents) chain <- list(range = navigation_range(document, syntax, row), parent = chain)
         chain
     })
+    result <- unname(chains[match(starts, active)])
+    gaps <- which(starts == 0L)
+    result[gaps] <- lapply(points[gaps], cursor_range)
     Response$new(id, result = result)
 }

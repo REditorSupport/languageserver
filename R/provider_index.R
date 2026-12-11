@@ -28,9 +28,7 @@ range_provider_parse_data <- function(data, content, syntax = NULL) {
     if (!is.null(syntax$id_next) && length(syntax$id_next) != nrow(data)) stop("invalid shared provider syntax")
     index <- viewport_syntax_matches(syntax, data)
     variable_rows <- index$variable
-    variable_rows <- variable_rows[order(
-        data$line1[variable_rows], data$col1[variable_rows]
-    )]
+    # Concrete leaves arrive in physical source order from the query.
     empty$variables <- list(
         name = reference_symbol_names(data$text[variable_rows]),
         line = as.integer(data$line1[variable_rows] - 1L),
@@ -42,8 +40,11 @@ range_provider_parse_data <- function(data, content, syntax = NULL) {
     # Store UTF-16 positions once. Different columns on the same Unicode line
     # are converted together rather than rescanning that line per occurrence.
     non_ascii <- nchar(content, type = "bytes") != nchar(content, type = "chars")
+    has_unicode <- any(non_ascii)
     convert_columns <- function(lines, cols) {
+        if (!has_unicode) return(cols)
         convert <- which(non_ascii[lines + 1L] & !is.na(lines))
+        if (!length(convert)) return(cols)
         by_line <- split(convert, lines[convert])
         for (indices in by_line) {
             cols[indices] <- code_point_to_unit(content[[lines[indices[[1L]]] + 1L]], cols[indices])
@@ -117,8 +118,9 @@ viewport_syntax_matches <- function(syntax, data) {
         .parent=r_node(c('expr', 'expr_or_assign_or_help'),
             .child=r_node(\"')'\"))@call)@open,
         call=row(call), open=row(open), head=row(head), name=row(name))")
-    calls <- calls[order(calls$call), , drop = FALSE]
-    calls <- calls[!duplicated(calls$call, fromLast = TRUE), , drop = FALSE]
+    # Parser row order is part of the serialized argument/call index.
+    if (is.unsorted(calls$call)) calls <- calls[order(calls$call), , drop = FALSE]
+    if (anyDuplicated(calls$call)) calls <- calls[!duplicated(calls$call, fromLast = TRUE), , drop = FALSE]
     namespaces <- syntax_query_rows(syntax, "select(r_node(.child=r_node('SYMBOL_PACKAGE')@pkg)@head,
         head=row(head), pkg=row(pkg))", roots = calls$head)
     pkg <- namespaces$pkg[match(calls$head, namespaces$head)]
@@ -130,8 +132,15 @@ viewport_syntax_matches <- function(syntax, data) {
     parts <- syntax_query_rows(syntax, "select(r_node(.child=r_node()@part)@call,
         call=row(call), part=row(part), where=kind(part) != 'COMMENT')", roots = calls$call)
     part_call <- match(parts$call, calls$call)
-    parts <- parts$part[order(part_call, syntax$order_rank[parts$part])]
-    part_call <- sort(part_call)
+    # Each capture group is already in source order. Only reorder entire
+    # groups when the parser's call rows and physical preorder differ.
+    if (is.unsorted(part_call)) {
+        by_call <- order(part_call, method = "radix")
+        parts <- parts$part[by_call]
+        part_call <- part_call[by_call]
+    } else {
+        parts <- parts$part
+    }
     is_end <- data$token[parts] %in% c("','", "')'")
     ends <- which(is_end)
     calls_for_args <- part_call[ends]
@@ -147,7 +156,7 @@ viewport_syntax_matches <- function(syntax, data) {
     last[present] <- parts[ends[present] - 1L]
     tagged <- which(present & ends - begins >= 2L)
     tagged <- tagged[data$token[first[tagged]] == "SYMBOL_SUB" &
-        data$token[parts[begins[tagged] + 1L]] == "EQ_SUB"]
+            data$token[parts[begins[tagged] + 1L]] == "EQ_SUB"]
     name[tagged] <- first[tagged]
     leaves <- syntax_query_rows(syntax, "select(r_node(c('expr','expr_or_assign_or_help'),
         .child=r_node(c('SYMBOL','PLACEHOLDER'), .prev=absent(r_node()),
@@ -159,13 +168,12 @@ viewport_syntax_matches <- function(syntax, data) {
     pkg[is.na(pkg)] <- 0L
     pipe_rows <- pipe[calls_for_args]
     implicit <- pipe != 0L
-    placeholder <- which(pipe_rows > 0L & !is.na(leaf))
-    placeholder <- placeholder[
-        (data$token[pipe_rows[placeholder]] == "PIPE" & name[placeholder] > 0L &
-            data$token[leaf[placeholder]] == "PLACEHOLDER") |
-        (data$token[pipe_rows[placeholder]] == "SPECIAL" & data$text[leaf[placeholder]] == ".")
-    ]
-    implicit[calls_for_args[placeholder]] <- FALSE
+    slots <- which(pipe_rows > 0L & !is.na(leaf))
+    pipe_tokens <- data$token[pipe_rows[slots]]
+    values <- leaf[slots]
+    native <- pipe_tokens == "PIPE" & name[slots] > 0L & data$token[values] == "PLACEHOLDER"
+    dot <- pipe_tokens == "SPECIAL" & data$text[values] == "."
+    implicit[calls_for_args[slots[native | dot]]] <- FALSE
     list(variable = variables, call = calls$call, `function` = calls$name, package = pkg,
         first_argument = first_arg, last_argument = last_arg, pipe = pipe, opening = calls$open,
         member = calls$head %in% members$head, implicit_argument = implicit, argument_call = calls_for_args,

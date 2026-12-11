@@ -310,6 +310,17 @@ empty_semantic_data <- function() {
     )
 }
 
+symbol_assignment_patterns <- local({
+    target <- "r_node(c('expr','expr_or_assign_or_help'),
+        .child=r_node('SYMBOL', .prev=absent(r_node()), .next=absent(r_node()))@name)"
+    assigned <- function(op, target_side, value_side) {
+        sprintf("select(r_node(%s, %s=%s, %s=r_node()@value)@op,
+            name=row(name), value=row(value), op=row(op))", op, target_side, target, value_side)
+    }
+    c(assigned("c('LEFT_ASSIGN','EQ_ASSIGN')", ".prev_code", ".next_code"),
+        assigned("'RIGHT_ASSIGN'", ".next_code", ".prev_code"))
+})
+
 #' Parse rows for assignments to simple names
 #'
 #' The function row identifies the literal inside any parentheses, or is zero
@@ -318,15 +329,8 @@ empty_semantic_data <- function() {
 symbol_assignment_rows <- function(data, syntax = NULL) {
     if (is.null(data) || !length(data$id)) return(list(name = integer(), function_row = integer(), operator = integer()))
     if (is.null(syntax)) syntax <- syntax_parse_data(data)
-    target <- "r_node(c('expr','expr_or_assign_or_help'),
-        .child=r_node('SYMBOL', .prev=absent(r_node()), .next=absent(r_node()))@name)"
-    assigned <- function(op, target_side, value_side) {
-        pattern <- sprintf("select(r_node(%s, %s=%s, %s=r_node()@value)@op,
-            name=row(name), value=row(value), op=row(op))", op, target_side, target, value_side)
-        syntax_query_rows(syntax, pattern)
-    }
-    writes <- rbind(assigned("c('LEFT_ASSIGN','EQ_ASSIGN')", ".prev_code", ".next_code"),
-        assigned("'RIGHT_ASSIGN'", ".next_code", ".prev_code"))
+    writes <- rbind(syntax_query_rows(syntax, symbol_assignment_patterns[[1L]]),
+        syntax_query_rows(syntax, symbol_assignment_patterns[[2L]]))
     writes <- writes[order(writes$op), , drop = FALSE]
     rhs <- writes$value
     # A parenthesized function still defines a callable binding. Process a
