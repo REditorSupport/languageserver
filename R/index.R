@@ -458,19 +458,24 @@ index_shallow_summary <- function(path, content, workspace_root, metadata = NULL
         functions[noncallable_definitions(definitions, names(functions))] <- NULL
     }
 
-    sources <- unique(Filter(Negate(is.null), lapply(source_specs, function(spec) {
-        resolved <- index_resolve_source(spec, path, workspace_root)
-        if (is.null(resolved)) NULL else path_to_uri(resolved)
-    })))
-    source_candidates <- unique(unlist(lapply(source_specs, function(spec) {
-        candidates <- index_source_candidates(spec, path, workspace_root)
-        if (length(candidates)) vapply(candidates, path_to_uri, character(1L))
-        else character()
-    }), use.names = FALSE))
-    source_candidate_exists <- vapply(source_candidates, function(uri) {
-        candidate <- path_from_uri(uri)
-        file.exists(candidate) && !dir.exists(candidate)
-    }, logical(1L))
+    # Resolve each spelling once. Derive both the selected edges and their
+    # invalidation certificates from the same filesystem observation.
+    candidates <- lapply(source_specs, index_source_candidates, from_path = path, workspace_root = workspace_root)
+    paths <- unique(unlist(candidates, use.names = FALSE))
+    sources <- list()
+    source_candidates <- if (length(source_specs)) character()
+    source_candidate_exists <- if (length(source_specs)) stats::setNames(logical(), character()) else logical()
+    if (length(paths)) {
+        directories <- file.info(paths, extra_cols = FALSE)$isdir
+        present <- !is.na(directories) & !directories
+        source_candidates <- vapply(paths, path_to_uri, character(1L), USE.NAMES = FALSE)
+        source_candidate_exists <- stats::setNames(present, source_candidates)
+        chosen <- vapply(candidates, function(group) {
+            positions <- match(group, paths)
+            positions[present[positions]][1L]
+        }, integer(1L))
+        sources <- as.list(source_candidates[unique(chosen[!is.na(chosen)])])
+    }
     size <- if (is.data.frame(metadata) && nrow(metadata)) metadata$size[[1L]] else NA_real_
     mtime <- if (is.data.frame(metadata) && nrow(metadata)) metadata$mtime[[1L]] else as.POSIXct(NA)
     classes <- if (!is.null(parse_data)) parse_data$class_data$declarations else if (

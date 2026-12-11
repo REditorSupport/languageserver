@@ -108,7 +108,8 @@ static int matches(Selector test, enum Kind kind, SEXP text) {
     if (test.text == R_NilValue || !XLENGTH(test.text)) return 1;
     for (R_xlen_t i = 0; i < XLENGTH(test.text); ++i) {
         SEXP value = STRING_ELT(test.text, i);
-        if (value == text || !strcmp(Rf_translateCharUTF8(value), Rf_translateCharUTF8(text))) return 1;
+        if (value == text || (Rf_getCharCE(value) != Rf_getCharCE(text) &&
+                !strcmp(Rf_translateCharUTF8(value), Rf_translateCharUTF8(text)))) return 1;
     }
     return 0;
 }
@@ -122,8 +123,10 @@ SEXP ls_query_language_scan(SEXP expression, SEXP plan, SEXP spelling) {
     Selector prune = selector(VECTOR_ELT(plan, 2), VECTOR_ELT(plan, 3));
     int has_prune = Rf_asLogical(VECTOR_ELT(plan, 4)) == TRUE;
     int strings = Rf_asLogical(spelling) == TRUE;
-    LanguageBuffer stack = {0}, hits = {0};
-    int visits = 0;
+    enum { INLINE_ROWS = 32 };
+    LanguageRow locals[INLINE_ROWS], results[INLINE_ROWS];
+    LanguageBuffer stack = {locals, 0, INLINE_ROWS}, hits = {results, 0, INLINE_ROWS};
+    unsigned visits = 0;
     push(&stack, expression, R_NilValue, 0);
     while (stack.n) {
         LanguageRow node = stack.v[--stack.n];
