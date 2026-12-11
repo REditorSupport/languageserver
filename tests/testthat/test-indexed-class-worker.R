@@ -4,14 +4,14 @@ class_worker_maps <- function(index) {
     lapply(index[c("members", "supertypes", "subtypes")], as.list.environment, all.names = TRUE, sorted = TRUE)
 }
 
-class_worker_fixture <- function(lines, expect_xml = FALSE) {
+class_worker_fixture <- function(lines) {
     uri <- "file:///class-map.R"
     parsed <- parse_document(uri, lines, include_xml = FALSE)
     records <- new.env(parent = emptyenv())
     syntax <- syntax_parse_data(utils::getParseData(parse(text = lines, keep.source = TRUE)))
     class_source_declarations(syntax, lines, uri, class_index = records)
     xml <- syntax_xml(syntax)
-    expected <- class_parse_data(uri, lines, xml, syntax, parsed$definitions)
+    expected <- class_parse_data(uri, lines, xml, NULL, parsed$definitions)
     state <- new.env(parent = emptyenv())
     state$read <- FALSE
     xml_source <- function() {
@@ -19,7 +19,7 @@ class_worker_fixture <- function(lines, expect_xml = FALSE) {
         xml
     }
     actual <- class_parse_data(uri, lines, xml_source(), syntax, parsed$definitions, records)
-    expect_identical(state$read, expect_xml)
+    expect_false(state$read)
     expect_identical(class_worker_maps(actual), class_worker_maps(expected))
     expect_identical(class_worker_maps(parsed$class_data), class_worker_maps(expected))
     invisible(parsed)
@@ -57,7 +57,7 @@ test_that("class index rebuilds cross-declaration facts in source order", {
     expect_false(identical(first$class_data$subtypes[[key]], changed$class_data$subtypes[[key]]))
 })
 
-test_that("unindexed calls retain the legacy XML interpretation", {
+test_that("unindexed calls retain their hierarchy and member interpretations through syntax queries", {
     cases <- list(
         c("f <- function() {", '  Local <- R6::R6Class("Inside", inherit = Parent)', "}"),
         c("R6Class <- function(...) 3", 'Masked <- R6Class("Masked", inherit = Base)'),
@@ -67,7 +67,20 @@ test_that("unindexed calls retain the legacy XML interpretation", {
         c('Child <- R6::R6Class("Child", public = list(NULL = 1))'),
         c('Child <- R6::R6Class("Child", public = other::list(field = 1))')
     )
-    for (lines in cases) class_worker_fixture(lines, expect_xml = TRUE)
+    for (lines in cases) class_worker_fixture(lines)
+})
+
+test_that("nested and piped syntactic class maps include parents and nested constructors", {
+    cases <- list(
+        c('Outer <- R6Class("Outer", public=list(child = other::R6Class("Inner", inherit = pkg::P)))',
+            'other::R6Class(inherit = 1 + 2)'),
+        c('"Child" %>% methods::setClass(., contains=c("Parent","Parent"), slots=c("\u96ea"="integer"))',
+            'other::setMethod("show", signature=c("Child","Child"), function(x) "body")'),
+        c('A <- function() other::R6Class(public=base::list(field=1), inherit=Base)',
+            'X <- other::R6Class("Alias", public=list(x=, y=1), inherit=5+1)'),
+        c('"Ref" %>% methods::setRefClass(Class=., fields=list(x="numeric"), methods=list(do=function() 1))')
+    )
+    for (lines in cases) class_worker_fixture(lines)
 })
 
 test_that("formal and reference class members skip NULL labels", {
@@ -89,7 +102,7 @@ test_that("class map names retain the legacy treatment of literal control charac
         lines <- c(paste0('X <- R6::R6Class("X", public = list(', tag, " = 1))"),
             paste0('S <- methods::setClass("S", slots = c(', tag, ' = "integer"))'),
             paste0('R <- methods::setRefClass("R", fields = list(', tag, ' = "numeric"))'))
-        parsed <- class_worker_fixture(lines, expect_xml = identical(tag, raw))
+        parsed <- class_worker_fixture(lines)
         expected <- if (identical(tag, raw)) "ab" else paste0("a", intToUtf8(1L), "b")
         for (entries in as.list(parsed$class_data$members)) expect_identical(entries[[1L]]$name, expected)
     }

@@ -45,3 +45,20 @@ test_that("retained native snapshots are reused and invalidated by edits", {
     expect_identical(syntax_query_run(plan, new)$rows$value, "22")
     expect_identical(syntax_query_run(plan, old)$rows$value, "1")
 })
+
+test_that("concrete query cache bounds retained revisions and reuses the active large one", {
+    cache <- new.env(parent = emptyenv())
+    index <- function(s) .Call("ls_query_cached_rows", s, cache, PACKAGE = "languageserver")
+    small <- syntax_parse_data(utils::getParseData(parse(text = "x", keep.source = TRUE)))
+    index(small)
+    large <- syntax_parse_data(utils::getParseData(parse(text = rep("v", 1200L), keep.source = TRUE)))
+    # Charge spellings per occurrence, including shared strings. This exercises
+    # the byte limit on a small fixture without a large parse or allocation.
+    large$text[] <- strrep("v", 9000L)
+    active <- index(large)
+    expect_identical(index(large), active)
+    expect_gt(attr(cache$native_rows, "native_row_bytes")[[1L]], 16 * 1024^2)
+    expect_equal(sum(!vapply(cache$native_rows, is.null, FALSE)), 1)
+    index(small)
+    expect_true(all(vapply(cache$native_rows[-1L], is.null, FALSE)))
+})

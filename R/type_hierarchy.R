@@ -152,47 +152,56 @@ detect_type_definition <- function(uri, workspace, document, point, token_text) 
             cls <- class_navigation_declaration(uri, workspace, document, point)
             if (!is.null(cls)) return(class_hierarchy_item(cls))
             # A plain source binding can share a name with a class. Only
-            # dotted S3 method names still need legacy method detection here.
+            # dotted names can reach the S3 method lookup below.
             bound <- navigation_definitions(parsed, row, col, token_value, token = focused, last = TRUE)
             if (length(bound) && !grepl(".", token_value, fixed = TRUE)) return(NULL)
         }
-        if (grepl(".", token_value, fixed = TRUE)) {
-            method <- type_hierarchy_s3_source(syntax, token_value, document, uri)
+    }
+    if (is.null(syntax)) {
+        syntax <- refactor_syntax(parsed)
+        if (is.null(syntax)) return(NULL)
+        selected <- navigation_token(list(syntax_data = syntax), row, col)
+        if (!selected || !syntax$token[[selected]] %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL", "STR_CONST")) return(NULL)
+        token_value <- class_token_text(syntax$text[[selected]])
+    }
+    type_hierarchy_source_lookup(syntax, token_value, document, uri)
+}
+
+# The declaration model can omit a nested factory, a syntactic call with
+# uncertain ownership, or a class mentioned only in an S4 method signature.
+# Preserve the historical discovery order and the physical selected range.
+type_hierarchy_source_lookup <- function(s, name, document, uri) {
+    calls <- class_query_sites(s)
+    if ("R6Class" %in% calls$name) {
+        aliases <- syntax_query_rows(s, "select(r_node('SYMBOL',
+            .prev=absent(r_node()), .next=absent(r_node()),
+            .parent=r_node('expr', .parent=r_node()@binding,
+                .after=r_node(c('LEFT_ASSIGN','EQ_ASSIGN'), .after=r_node('expr',
+                    .desc=r_node('SYMBOL_FUNCTION_CALL', .text='R6Class')))))@alias,
+            at=row(binding), where=text(alias) == param('name'))", params = list(name = name))
+        if (NROW(aliases)) return(list(name = name, uri = uri, range = class_index_range(document, s, aliases$at[[1L]]),
+            classType = "R6"))
+    }
+    for (helper in c("R6Class", "setClass", "setRefClass", "setMethod")) {
+        if (helper == "setMethod" && grepl(".", name, fixed = TRUE)) {
+            method <- type_hierarchy_s3_source(s, name, document, uri)
             if (!is.null(method)) return(method)
         }
+        for (site in calls$site[calls$name == helper]) {
+            args <- class_query_arguments(s, site, helper)
+            field <- switch(helper, R6Class = "classname", setMethod = "signature", "Class")
+            value <- args[[field]]
+            if (!is.integer(value) || length(value) != 1L || !value) next
+            pattern <- if (helper == "setMethod") "select(r_node(.desc=r_node('STR_CONST')@lit), at=row(lit))"
+            else "select(r_node(.child=r_node('STR_CONST')@lit), at=row(lit))"
+            literals <- syntax_query_rows(s, pattern, roots = value)$at
+            literals <- literals[class_token_text(s$text[literals]) == name]
+            if (length(literals)) {
+                type <- switch(helper, R6Class = "R6", setRefClass = "RefClass", "S4")
+                return(list(name = name, uri = uri, range = class_index_range(document, s, literals[[1L]]), classType = type))
+            }
+        }
     }
-
-    xdoc <- parse_data_xml(parsed)
-    if (is.null(xdoc)) return(NULL)
-    token <- xdoc_find_token(xdoc, row, col)
-    if (!length(token) || !xml_name(token) %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL", "STR_CONST")) return(NULL)
-    token_value <- class_token_text(xml_text(token))
-    enclosing_scopes <- xdoc_find_enclosing_scopes(xdoc, row, col, top = TRUE)
-
-    # Fallback scan for R6Class definition
-    r6_type <- detect_r6class(enclosing_scopes, token_value, document, uri)
-    if (!is.null(r6_type)) {
-        return(r6_type)
-    }
-
-    # Check for setClass (S4)
-    s4_type <- detect_s4class(enclosing_scopes, token_value, document, uri)
-    if (!is.null(s4_type)) {
-        return(s4_type)
-    }
-
-    # Check for setRefClass
-    refclass_type <- detect_refclass(enclosing_scopes, token_value, document, uri)
-    if (!is.null(refclass_type)) {
-        return(refclass_type)
-    }
-
-    # Check for S3 class method definitions
-    s3_type <- detect_s3class(enclosing_scopes, token_value, document, uri)
-    if (!is.null(s3_type)) {
-        return(s3_type)
-    }
-
     NULL
 }
 

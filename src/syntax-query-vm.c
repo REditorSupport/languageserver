@@ -737,41 +737,89 @@ SEXP ls_query_rows_index(SEXP syntax) {
     return ptr;
 }
 
+enum { ROW_CACHE_ENTRIES = 8, ROW_CACHE_BYTES = 16 * 1024 * 1024 };
+
+/* Charge the native adjacency and all borrowed column-vector payloads.
+ * Strings are interned by R; charging their spellings per occurrence is a
+ * conservative approximation when many rows share the same string. */
+static double row_index_bytes(SEXP ptr) {
+    SEXP input = R_ExternalPtrProtected(ptr);
+    if (TYPEOF(input) != VECSXP || XLENGTH(input) != RAW_INPUTS+1)
+        Rf_error("Invalid cached syntax index");
+    double bytes = (RAW_INPUTS+2) * 128.;
+    for (int k = 0; k <= RAW_INPUTS; k++) {
+        SEXP col = VECTOR_ELT(input,k);
+        R_xlen_t n = XLENGTH(col);
+        if (k == RAW_TEXT || k == RAW_KIND) {
+            bytes += (double)n * sizeof(SEXP);
+            for (R_xlen_t i = 0; i < n; i++) bytes += LENGTH(STRING_ELT(col,i)) + 1.;
+        } else bytes += (double)n * sizeof(int);
+    }
+    return bytes;
+}
+
+/* Only the active entry can exceed the aggregate budget. This makes a
+ * large document's successive queries reuse one index; opening/querying
+ * any newer revision evicts that large entry. No handles cross workers. */
 SEXP ls_query_cached_rows(SEXP syntax, SEXP cache) {
     if (TYPEOF(cache) != ENVSXP) return ls_query_rows_index(syntax);
-    SEXP key = Rf_install("native_rows");
+    SEXP key = Rf_install("native_rows"), bytes_key = Rf_install("native_row_bytes");
 #if R_VERSION >= R_Version(4, 5, 0)
     SEXP entries = R_getVarEx(key, cache, FALSE, R_NilValue);
 #else
     SEXP entries = Rf_findVarInFrame(cache, key);
 #endif
+    SEXP sizes = TYPEOF(entries) == VECSXP ? Rf_getAttrib(entries,bytes_key) : R_NilValue;
     SEXP cols[RAW_INPUTS];
     for (int k = 0; k < RAW_INPUTS; k++)
         cols[k] = column(syntax, raw_columns[k], k <= RAW_TEXT ? STRSXP : INTSXP, -1);
-    if (TYPEOF(entries) == VECSXP) {
-        for (int i = 0; i < Rf_length(entries); i++) {
+    if (TYPEOF(entries) == VECSXP && XLENGTH(entries) == ROW_CACHE_ENTRIES &&
+            TYPEOF(sizes) == REALSXP && XLENGTH(sizes) == ROW_CACHE_ENTRIES) {
+        for (int i = 0; i < ROW_CACHE_ENTRIES; i++) {
             SEXP ptr = VECTOR_ELT(entries,i);
             if (TYPEOF(ptr) != EXTPTRSXP || R_ExternalPtrAddr(ptr) != &raw_tag) continue;
             SEXP inputs = R_ExternalPtrProtected(ptr);
             int k = 0;
             while (k < RAW_INPUTS && VECTOR_ELT(inputs,k) == cols[k]) k++;
             if (k == RAW_INPUTS) {
-                /* Promote on a hit. This is a private process cache. */
                 if (i) {
-                    SET_VECTOR_ELT(entries,i,VECTOR_ELT(entries,0));
+                    double bytes = REAL(sizes)[i];
+                    for (int j = i; j > 0; j--) {
+                        SET_VECTOR_ELT(entries,j,VECTOR_ELT(entries,j-1));
+                        REAL(sizes)[j] = REAL(sizes)[j-1];
+                    }
                     SET_VECTOR_ELT(entries,0,ptr);
+                    REAL(sizes)[0] = bytes;
                 }
                 return ptr;
             }
         }
     } else {
-        entries = PROTECT(Rf_allocVector(VECSXP, 8));
+        entries = PROTECT(Rf_allocVector(VECSXP,ROW_CACHE_ENTRIES));
+        sizes = PROTECT(Rf_allocVector(REALSXP,ROW_CACHE_ENTRIES));
+        memset(REAL(sizes),0,ROW_CACHE_ENTRIES*sizeof(double));
+        Rf_setAttrib(entries,bytes_key,sizes);
         Rf_defineVar(key,entries,cache);
-        UNPROTECT(1);
+        UNPROTECT(2);
     }
     SEXP index = PROTECT(ls_query_rows_index(syntax));
-    for (int i = Rf_length(entries)-1; i > 0; i--) SET_VECTOR_ELT(entries,i,VECTOR_ELT(entries,i-1));
+    double cost = row_index_bytes(index), retained = cost;
+    int keep = 0;
+    while (keep+1 < ROW_CACHE_ENTRIES && VECTOR_ELT(entries,keep) != R_NilValue &&
+            retained + REAL(sizes)[keep] <= ROW_CACHE_BYTES) {
+        retained += REAL(sizes)[keep];
+        keep++;
+    }
+    for (int i = ROW_CACHE_ENTRIES-1; i > keep; i--) {
+        SET_VECTOR_ELT(entries,i,R_NilValue);
+        REAL(sizes)[i] = 0;
+    }
+    for (int i = keep; i > 0; i--) {
+        SET_VECTOR_ELT(entries,i,VECTOR_ELT(entries,i-1));
+        REAL(sizes)[i] = REAL(sizes)[i-1];
+    }
     SET_VECTOR_ELT(entries,0,index);
+    REAL(sizes)[0] = cost;
     UNPROTECT(1);
     return index;
 }
@@ -815,4 +863,20 @@ SEXP ls_query_match_rows(SEXP ptr, SEXP code, SEXP tests, SEXP pool, SEXP args, 
         }
     }
     return m.exhausted ? R_NilValue : result_columns(&m,output);
+}
+
+/* Lower an anchored, unfiltered child projection directly to its contiguous
+ * adjacency slice, including on compact worker snapshots. */
+SEXP ls_query_children(SEXP starts, SEXP ends, SEXP children, SEXP root) {
+    int row = Rf_asInteger(root);
+    if (TYPEOF(starts) != INTSXP || TYPEOF(ends) != INTSXP || TYPEOF(children) != INTSXP ||
+            !present_id(row, Rf_length(starts)) || XLENGTH(starts) != XLENGTH(ends))
+        Rf_error("Invalid syntax child projection");
+    int first = INTEGER(starts)[row - 1], last = INTEGER(ends)[row - 1];
+    if (first < 1 || last < first - 1 || last > XLENGTH(children)) Rf_error("Invalid child interval");
+    int n = last - first + 1;
+    SEXP result = PROTECT(Rf_allocVector(INTSXP, n));
+    if (n) memcpy(INTEGER(result), INTEGER(children) + first - 1, n * sizeof(int));
+    UNPROTECT(1);
+    return result;
 }

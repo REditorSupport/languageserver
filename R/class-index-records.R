@@ -140,12 +140,16 @@ class_index_from_records <- function(records, definitions, result) {
             if (!exists(key, first_members, inherits = FALSE)) first_members[[key]] <- call$members
             if (!exists(key, result$supertypes, inherits = FALSE)) result$supertypes[[key]] <- list()
         }
-        key <- class_index_key(call$type, call$child$name)
-        result$supertypes[[key]] <- c(result$supertypes[[key]], call$parents)
+        if (length(call$child$name) && nzchar(call$child$name)) {
+            key <- class_index_key(call$type, call$child$name)
+            result$supertypes[[key]] <- c(result$supertypes[[key]], call$parents)
+        }
+        child <- if (length(call$subtype)) call$subtype[[1L]] else call$child
         for (name in unique(vapply(call$parents, `[[`, "", "name"))) {
             if (!nzchar(name)) next
             key <- class_index_key(call$type, name)
-            result$subtypes[[key]] <- c(result$subtypes[[key]], list(call$child))
+            if (!exists(key, result$subtypes, inherits = FALSE)) result$subtypes[[key]] <- list()
+            if (!is.null(child)) result$subtypes[[key]] <- c(result$subtypes[[key]], list(child))
         }
     }
     for (def in definitions) {

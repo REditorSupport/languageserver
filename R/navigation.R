@@ -34,15 +34,6 @@ syntax_xml <- function(syntax) {
     xmlparsedata::xml_parse_data(data)
 }
 
-#' Direct children of a syntax row, in source order
-#' @noRd
-syntax_children <- function(index, row) {
-    if (!row) return(index$roots)
-    first <- index$child_start[[row]]
-    last <- index$child_end[[row]]
-    if (first > last) integer() else index$children[seq.int(first, last)]
-}
-
 #' Convert occurrences on each Unicode line in one batch
 #' @noRd
 syntax_unit_columns <- function(content, lines, start, end, non_ascii = NULL) {
@@ -124,6 +115,19 @@ navigation_parse_data <- function(syntax, records = navigation_records(syntax)) 
         as.numeric(utils::object.size(as.list(groups)))
     }, numeric(1L)))
     records
+}
+
+# XML-only worker snapshots keep the same source extents. Rehydrate their
+# navigation tables once so hover and signature use the same structural rules.
+navigation_snapshot <- function(parsed) {
+    if (is.null(parsed) || (!is.null(parsed$syntax_data) && !is.null(parsed$navigation_data))) return(parsed)
+    cached <- parsed$legacy_navigation
+    if (!is.null(cached)) return(cached)
+    syntax <- refactor_syntax(parsed)
+    if (is.null(syntax)) return(NULL)
+    view <- list(syntax_data = syntax, navigation_data = navigation_parse_data(syntax))
+    if (is.environment(parsed)) parsed$legacy_navigation <- view
+    view
 }
 
 navigation_exclude_masked <- function(syntax, records, masked) {

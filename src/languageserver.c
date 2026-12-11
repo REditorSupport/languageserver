@@ -43,6 +43,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"ls_query_language_roots", (DL_FUNC) &ls_query_language_roots, 2},
     {"ls_query_language_scan", (DL_FUNC) &ls_query_language_scan, 3},
     {"ls_query_language_rows", (DL_FUNC) &ls_query_language_rows, 1},
+    {"ls_query_children", (DL_FUNC) &ls_query_children, 4},
     {"ls_query_cached_rows", (DL_FUNC) &ls_query_cached_rows, 2},
     {"ls_query_match_rows", (DL_FUNC) &ls_query_match_rows, 11},
     {"ls_query_snapshot_tree", (DL_FUNC) &ls_query_snapshot_tree, 1},

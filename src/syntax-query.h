@@ -29,6 +29,7 @@ SEXP ls_query_snapshot_tree(SEXP tree);
 SEXP ls_query_index(SEXP snapshot);
 SEXP ls_query_match(SEXP ptr, SEXP code, SEXP tests, SEXP pool, SEXP args, SEXP seed,
     SEXP projection, SEXP budget, SEXP output);
+SEXP ls_query_children(SEXP starts, SEXP ends, SEXP children, SEXP root);
 SEXP ls_query_rows_index(SEXP syntax);
 SEXP ls_query_cached_rows(SEXP syntax, SEXP cache);
 SEXP ls_query_match_rows(SEXP ptr, SEXP code, SEXP tests, SEXP pool, SEXP args, SEXP kinds,

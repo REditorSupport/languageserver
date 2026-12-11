@@ -1,6 +1,6 @@
 # Querying syntax
 
-Compile a rule with `syntax_query_compile(text)`, build a reusable index with
+The package exports three functions for working with portable source snapshots. Compile a rule with `syntax_query_compile(text)`, build a reusable index with
 `syntax_query_index(source, parser = "r")` or `parser = "tree-sitter"`, and
 call `syntax_query_run(plan, index, params)`. The internal API returns a status
 and a data frame of projected columns. A complete empty answer, an unavailable
@@ -62,3 +62,25 @@ and unparenthesized mixed assignment precedence that differs between parsers.
 The concrete adapter retains the accepted parser's full rows for consumers
 that require exact R grammar behavior. The native retained-tree services can
 also supply bounded structural results before a worker accepts an edit.
+
+## Provider integration
+
+The server builds query-derived records at the point where each provider family
+can reuse them. Local definition, hover, signature, completion, references,
+highlight and rename share declaration and use indexes. Selection, folding,
+document and workspace symbols, semantic tokens, inline values, inlay hints,
+links, colors, linked editing and code lenses consume structural projections.
+Call and type hierarchy, type definition, implementations, code actions and
+refactorings use captured call sites, declarations, class records or edit
+boundaries. The server retains lexical and package resolution, LSP conversion,
+rankings, edit validation, and external formatting and diagnostic backends.
+
+Workspace scans can also query native R language objects. The executor recognizes
+single node selections, direct child selections and excluded ancestor patterns
+and can stream over original expressions without producing a second tree.
+Source edges, indirect argument tags, assignments, class declarations, members
+and method registrations share these operations. Older XML-only snapshots are
+adapted where the original parse rows are unavailable. Bounded Tree-sitter
+cursor operations remain for pending and incomplete edits, where recovering
+concrete delimiters or reproducing R's selection wrappers requires additional
+information.

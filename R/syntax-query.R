@@ -306,6 +306,8 @@ syntax_query_scalar_type <- function(value) {
         stop("Unsupported query value"))
 }
 
+#' @rdname syntax_query_compile
+#' @export
 syntax_query_run <- function(plan, index, params = list(), budget = 1e6L, roots = NULL) {
     format_rows <- function(cols) structure(stats::setNames(cols, plan$columns), class = "data.frame", row.names = .set_row_names(length(cols[[1L]])))
     empty <- function() {
@@ -345,6 +347,31 @@ syntax_query_run <- function(plan, index, params = list(), budget = 1e6L, roots 
 # Queries supplied by providers are compiled once per process. Bound the cache
 # so clients compiling generated expressions cannot pin arbitrary plans.
 syntax_query_plans <- new.env(hash = TRUE, parent = emptyenv())
+#' Compile and run declarative syntax queries
+#'
+#' @description Run a parser-independent structural pattern over an immutable
+#'   snapshot of R source. The query is compiled as data and never evaluated as R.
+#' @param text One query string. See the language specification installed in
+#'   `system.file("syntax-query.md", package = "languageserver")`.
+#' @param source Source text or lines, joined with LF between elements.
+#' @param data Optional accepted `utils::getParseData()` result from the same
+#'   source revision, for the R parser.
+#' @param parser Parser supplying the immutable native index.
+#' @param plan A plan returned by `syntax_query_compile()`.
+#' @param index An index returned by `syntax_query_index()`.
+#' @param params Named list of scalar values for `param("name")` predicates.
+#' @param budget Maximum native work units. Exhaustion discards partial matches.
+#' @param roots Optional row anchors for internal concrete parser-row views.
+#'   Omit this argument for portable source indexes.
+#' @return `syntax_query_compile()` returns a reusable plan.
+#'   `syntax_query_index()` returns a process-local snapshot index.
+#'   `syntax_query_run()` returns `status` and a data frame of projected
+#'   `rows`. Status is `"complete"`, `"unavailable"` or `"budget"`. The last
+#'   two also return a reason. Portable source ranges are half-open UTF-8 bytes.
+#' @examples
+#' q <- syntax_query_compile("select(assignment(target=identifier()@n), name=text(n))")
+#' syntax_query_run(q, syntax_query_index("score <- 2"))$rows
+#' @export
 syntax_query_compile <- function(text) {
     if (!is.character(text) || length(text) != 1L || is.na(text) || !nzchar(text) ||
             nchar(text, "bytes") > 8192L) stop("Expected a query string of at most 8192 bytes")
@@ -359,6 +386,8 @@ syntax_query_compile <- function(text) {
     plan
 }
 
+#' @rdname syntax_query_compile
+#' @export
 syntax_query_index <- function(source, data = NULL, parser = c("r", "tree-sitter")) {
     parser <- match.arg(parser)
     unavailable <- function(reason) list(status = "unavailable", reason = reason)
@@ -405,3 +434,38 @@ syntax_query_rows <- function(syntax, text, params = list(), roots = NULL) {
         budget = 1e9, roots = roots)
     if (identical(result$status, "complete")) result$rows
 }
+
+# Compile a single-column row selector for frequent scalar lookups. A plain
+# anchored child projection can read the accepted index's adjacency in place.
+# Other patterns execute the same validated program through the general VM.
+syntax_query_row_reader <- function(text) {
+    plan <- syntax_query_compile(text)
+    root <- plan$root
+    if (length(plan$columns) != 1L || is.null(plan$render) || plan$render[1L, 2L] != 8L) {
+        stop("The row reader requires one row(capture) projection")
+    }
+    edges <- root$edges
+    if (identical(root$op, "r_node") && !length(root$bind) && !length(root$tokens) && !length(root$raw) &&
+            identical(names(edges), ".child") && !nrow(plan$vm$tests)) {
+        child <- edges[[1L]]
+        if (identical(child$op, "r_node") && !length(child$edges) && !length(child$raw) &&
+                !length(child$tokens) && !isTRUE(child$negative) && length(child$bind) == 1L) {
+            return(function(index, row) {
+                .Call("ls_query_children", index$child_start, index$child_end, index$children,
+                    row, PACKAGE = "languageserver")
+            })
+        }
+    }
+    function(index, row) {
+        result <- syntax_query_run(plan, syntax_query_for_rows(index), roots = row, budget = 1e9)
+        if (result$status == "complete") result$rows[[1L]]
+    }
+}
+
+syntax_children <- local({
+    read <- syntax_query_row_reader("select(r_node(.child=r_node()@c), child=row(c))")
+    function(index, row) {
+        if (!row) return(index$roots)
+        read(index, row)
+    }
+})
