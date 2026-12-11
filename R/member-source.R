@@ -41,12 +41,15 @@ member_brace_ref <- function(node) {
 
 member_function_parts <- function(data) {
     parts <- new.env(hash = TRUE, parent = emptyenv())
-    functions <- data$parent[data$token %in% c("FUNCTION", r"('\\')")]
-    rows <- which(data$token == "expr" & data$parent %in% functions)
-    children <- split(rows, data$parent[rows])
-    for (row in which(data$id %in% functions)) {
-        selected <- children[[as.character(data$id[[row]])]]
-        selected <- selected[order(data$line1[selected], data$col1[selected])]
+    if (is.null(data)) return(parts)
+    # A function's default values and body are its direct expr children.
+    rows <- syntax_query_rows(data, r"(select(
+        r_node(c('FUNCTION',"'\\\\'"), .parent=r_node(.child=r_node('expr')@part)@fn),
+        owner=row(fn), part=row(part)))")
+    groups <- split(rows$part, rows$owner)
+    for (key in names(groups)) {
+        selected <- groups[[key]]
+        row <- as.integer(key)
         key <- paste(data$line1[[row]], data$col1[[row]], data$line2[[row]], data$col2[[row]], sep = ":")
         parts[[key]] <- lapply(selected, function(i) {
             c(data$line1[[i]], 0L, data$line2[[i]], 0L, data$col1[[i]], data$col2[[i]])

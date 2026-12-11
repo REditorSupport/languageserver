@@ -173,7 +173,7 @@ index_static_path <- function(expr) {
 #' @noRd
 index_source_specs <- function(expr) {
     result <- list()
-    calls <- .Call("source_calls_c", expr, PACKAGE = "languageserver")
+    calls <- index_source_calls(expr)
     for (node in calls) {
         head <- node[[1L]]
         name <- member_name(if (is.call(head)) head[[3L]] else head)
@@ -192,9 +192,15 @@ index_source_specs <- function(expr) {
 # parses and other unavailable syntax on the full reference lookup path.
 # Older shallow summaries may have no reference_tags field at all.
 index_reference_tags <- function(expressions) {
-    tags <- tryCatch(.Call("index_indirect_call_tags_c", expressions, names(glue_template_packages),
-            new.env(parent = emptyenv()), PACKAGE = "languageserver"), error = function(e) NULL)
-    if (is.null(tags)) FALSE else tags
+    if (!is.expression(expressions) && !is.call(expressions)) return(FALSE)
+    templates <- syntax_language_select(expressions, "
+        select(r_node(c('call','qualified_call','indirect_call'),
+            .text=c('glue','glue_data','str_glue','str_glue_data'))@site, site=row(site))")
+    if (length(templates)) return(FALSE)
+    calls <- syntax_language_select(expressions, "
+        select(r_node(c('qualified_call','indirect_call'))@site, site=row(site))")
+    tags <- unlist(lapply(calls, names), use.names = FALSE)
+    unique(c(character(), tags[nzchar(tags)]))
 }
 
 #' Open unconditional brace statements while preserving individual source ranges
@@ -404,18 +410,18 @@ index_shallow_summary <- function(path, content, workspace_root, metadata = NULL
         statements <- top_level_statements(expressions)
         srcrefs <- attr(statements, "srcref")
         source_specs <- index_source_specs(expressions)
+        bindings <- syntax_language_roots(statements, "
+            select(r_node('expression', .child=r_node('call', .text=c('<-','=',':='))@binding),
+                position=ordinal(binding), operator=text(binding))")
+        named_bind <- any(bindings$operator == ":=")
         # Record replacement values in hash tables and append each name once.
         # Growing named lists both copies the list and scans its names.
         definitions_store <- new.env(hash = TRUE, parent = emptyenv())
         functions_store <- new.env(hash = TRUE, parent = emptyenv())
         definition_names <- collections::queue()
         function_names <- collections::queue()
-        for (i in seq_along(statements)) {
+        for (i in bindings$position[bindings$operator != ":="]) {
             expr <- statements[[i]]
-            if (!(member_head(expr, "<-") || member_head(expr, "="))) {
-                if (!named_bind) named_bind <- member_head(expr, ":=")
-                next
-            }
             chain <- assignment_chain(expr)
             if (is.null(chain)) next
             value <- chain$value

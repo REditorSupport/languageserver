@@ -11,16 +11,6 @@ class_index_range <- function(document, syntax, row) {
     if (syntax$token[[row]] == "STR_CONST") class_literal_range(location, syntax$text[[row]]) else location
 }
 
-# Rows under a syntax node are contiguous in preorder, even when getParseData's
-# physical row order puts a token before its parent.
-class_index_subtree <- function(syntax, row) {
-    if (!length(row) || !row) return(integer())
-    next_row <- row
-    while (next_row && !syntax$next_sibling[[next_row]]) next_row <- syntax$parent_row[[next_row]]
-    last <- if (next_row) syntax$order_rank[[syntax$next_sibling[[next_row]]]] - 1L else length(syntax$order)
-    syntax$order[seq.int(syntax$order_rank[[row]], last)]
-}
-
 #' @inheritParams server-objects
 #' @noRd
 class_index_record <- function(document, syntax, row, helper, call, args, cls) {
@@ -43,13 +33,17 @@ class_index_record <- function(document, syntax, row, helper, call, args, cls) {
     at <- function(row) class_index_range(document, syntax, row)
     relative <- function(name, row) list(name = name, uri = document$uri, range = at(row), classType = cls$type)
     strings <- function(row) {
-        rows <- class_index_subtree(syntax, row)
-        rows[syntax$token[rows] == "STR_CONST"]
+        if (!length(row) || !row) return(integer())
+        syntax_query_rows(syntax, "select(r_node(.desc=r_node('STR_CONST')@literal), leaf=row(literal))", roots = row)$leaf
     }
     tag_symbols <- function(group, detail, kind, recursive = FALSE) {
         if (!length(group) || !group) return(list())
-        rows <- if (recursive) class_index_subtree(syntax, group) else syntax_children(syntax, group)
-        labels <- rows[syntax$token[rows] %in% c("SYMBOL_SUB", "STR_CONST")]
+        pattern <- if (recursive) {
+            "select(r_node(.desc=r_node(c('SYMBOL_SUB','STR_CONST'))@tag), token=row(tag))"
+        } else {
+            "select(r_node(.child=r_node(c('SYMBOL_SUB','STR_CONST'))@tag), token=row(tag))"
+        }
+        labels <- syntax_query_rows(syntax, pattern, roots = group)$token
         out <- list()
         for (tag in labels) {
             next_row <- syntax$next_sibling[[tag]]

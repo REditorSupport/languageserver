@@ -515,7 +515,7 @@ member_document_index <- function(content, parsed = NULL, syntax = NULL, incompl
     accessor_registrations <- FALSE
     refclasses <- initializers <- list()
     symbol_scope <- length(type_hints) > 0L
-    parts <- if (complete) member_function_parts(if (is.null(syntax)) utils::getParseData(parsed) else syntax) else NULL
+    parts <- if (complete) member_function_parts(if (is.null(syntax)) utils::getParseData(parsed) else wrapper_syntax) else NULL
     # Small scopes in recovered literate documents can be built when visited.
     # Bound foreground work by both source bytes and AST size, including dense
     # one-line functions. The complete function-part table is already shared.
@@ -537,10 +537,14 @@ member_document_index <- function(content, parsed = NULL, syntax = NULL, incompl
         syntax_names <- member_syntax_names(expr)
         check_accessors <- !accessor_registrations && ("registerS3method" %in% syntax_names ||
                 any(c("method", "method<-") %in% syntax_names) && any(c("$", "$<-", "[[", "[[<-") %in% syntax_names))
+        has_qualified <- any(c("::", ":::") %in% syntax_names)
+        has_member_write <- !symbol_scope && any(c("$", "@", "[[") %in% syntax_names) &&
+            any(c("<-", "=") %in% syntax_names)
+        if (check_accessors || has_qualified || has_member_write) language_index <- syntax_language_index(expr)
         if (check_accessors) {
             # A common method formal or a $ read in a method body is not a
             # registration. Inspect just the matching calls, including nested ones.
-            for (call in .Call("member_accessor_registrations_c", expr, PACKAGE = "languageserver")) {
+            for (call in member_accessor_calls(language_index)) {
                 if (member_s7_accessor_registration(call)) {
                     accessor_registrations <- TRUE
                     break
@@ -561,23 +565,18 @@ member_document_index <- function(content, parsed = NULL, syntax = NULL, incompl
         }
         class_scope <- class_scope || "R6Class" %in% syntax_names
         symbol_scope <- symbol_scope || any(syntax_names %in% c("R6Class", "setClass", "setRefClass", member_s7_intrinsics))
-        # The syntax names already cover nested calls. Walk the expression
-        # only when it could contain a qualified name or a member assignment.
-        if (any(c("::", ":::") %in% syntax_names) ||
-                (!symbol_scope && any(c("$", "@", "[[") %in% syntax_names) &&
-                        any(c("<-", "=") %in% syntax_names))) {
-            member_walk(expr, function(node) {
-                if (!is.call(node)) return()
-                if (!symbol_scope && (member_head(node, "<-") || member_head(node, "=")) &&
-                        is.symbol(node[[2L]]) && is.call(node[[3L]]) &&
-                        (member_head(node[[3L]], "$") || member_head(node[[3L]], "@") || member_head(node[[3L]], "[["))) {
-                    symbol_scope <<- TRUE
-                }
-                if (member_head(node, "::") || member_head(node, ":::")) {
-                    package <- member_name(node[[2L]])
-                    if (!is.null(package)) packages <<- union(packages, package)
-                }
-            })
+        if (has_qualified) {
+            namespaces <- syntax_language_rows(language_index, "
+                select(r_node('call', .text=c('::',':::'), .child=r_node(c('symbol','string'))@pkg,
+                    .ancestor=absent(r_node('pairlist'))), package=text(pkg), where=ordinal(pkg) == 2)")
+            packages <- union(packages, namespaces$package)
+        }
+        if (has_member_write && !symbol_scope) {
+            aliases <- syntax_language_rows(language_index, "
+                select(r_node('call', .text=c('<-','='), .child=r_node('symbol')@name,
+                    .child=r_node('call', .text=c('$','@','[['))@rhs, .ancestor=absent(r_node('pairlist')))@write,
+                    item=row(write), where=ordinal(name)==2 & ordinal(rhs)==3)")
+            symbol_scope <- nrow(aliases) > 0L
         }
         declaration <- if (member_head(expr, "<-") || member_head(expr, "=")) expr[[3L]] else expr
         if (is.call(declaration)) {
