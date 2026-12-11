@@ -1,0 +1,173 @@
+"""Compare real-package reopen by replaying stdio against two installed revisions.
+
+python3 inst/benchmarks/workspace-reopen.py --package /path/to/lintr \
+    --baseline /path/to/base/library --candidate /path/to/new/library --rounds 2
+Only DESCRIPTION, NAMESPACE and R/ are copied into isolated disposable fixtures.
+Open no editor buffer. Check a workspace symbol appearing in an opaque R file.
+The changed run replaces the name (same byte length) in the temporary copy.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+
+
+def snapshots(cache):
+    return {p.relative_to(cache): (p.stat().st_mtime_ns, p.stat().st_size)
+            for p in cache.rglob("*.rds") if p.parent.name.endswith("-parses")}
+
+
+def replay(root, cache, state, library, changed_file, name, timeout):
+    state.mkdir()
+    observer = Path(__file__).with_suffix(".R").resolve()
+    env = dict(os.environ, R_LIBS=os.pathsep.join(filter(None, [str(library), os.environ.get("R_LIBS")])),
+               R_USER_CACHE_DIR=str(cache), XDG_CACHE_HOME=str(cache),
+               R_LANGSVR_PACKAGE_CACHE_DIR=str(cache / "metadata"), LANGSVR_REOPEN_STATE=str(state))
+    before = snapshots(cache)
+    started = time.time()
+    deadline = time.monotonic() + timeout
+    with (state / "stderr.log").open("wb") as stderr:
+        process = subprocess.Popen(["Rscript", "--vanilla", str(observer)], cwd=root, env=env,
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr)
+        response = {}
+        seq = 0
+        condition = threading.Condition()
+        progress = []
+        write_lock = threading.Lock()
+
+        def write(packet):
+            body = json.dumps(packet).encode()
+            with write_lock:
+                process.stdin.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+                process.stdin.flush()
+
+        def read():
+            try:
+                while True:
+                    headers = {}
+                    while True:
+                        line = process.stdout.readline()
+                        if not line:
+                            return
+                        if line == b"\r\n":
+                            break
+                        k, v = line.decode().split(":", 1)
+                        headers[k.lower()] = v.strip()
+                    packet = json.loads(process.stdout.read(int(headers["content-length"])))
+                    if packet.get("method") == "window/workDoneProgress/create":
+                        write({"jsonrpc": "2.0", "id": packet["id"], "result": None})
+                    elif packet.get("method") == "$/progress" and str(packet["params"]["token"]).startswith("r-workspace-index-"):
+                        progress.append((time.time(), packet["params"]["value"]))
+                    elif "id" in packet and "method" not in packet:
+                        with condition:
+                            response[packet["id"]] = packet
+                            condition.notify_all()
+            finally:
+                with condition:
+                    response["closed"] = True
+                    condition.notify_all()
+
+        def send(method, params=None, notify=False):
+            nonlocal seq
+            seq += 1
+            msg = {"jsonrpc": "2.0", "method": method, "params": params}
+            if not notify:
+                msg["id"] = seq
+            write(msg)
+            if notify:
+                return
+            with condition:
+                condition.wait_for(lambda: seq in response or "closed" in response,
+                                   timeout=max(0, deadline - time.monotonic()))
+                if seq not in response:
+                    raise RuntimeError(f"no {method} response: {(state / 'stderr.log').read_text()[-1500:]}")
+                result = response.pop(seq)
+                if "error" in result:
+                    raise RuntimeError(result["error"])
+                return result["result"]
+
+        threading.Thread(target=read, daemon=True).start()
+        try:
+            send("initialize", {"rootUri": root.as_uri(), "capabilities": {"window": {"workDoneProgress": True}}})
+            send("initialized", {}, notify=True)
+            t = time.monotonic()
+            found = send("workspace/symbol", {"query": name})
+            symbol_ms = 1000 * (time.monotonic() - t)
+            if not any(item["name"] == name and item["location"]["uri"] == changed_file.as_uri() for item in found):
+                raise ValueError(f"Missing workspace symbol {name}")
+            if name.endswith("_new") and any(item["name"] == "reopen_probe_old" for item in
+                                             send("workspace/symbol", {"query": "reopen_probe_old"})):
+                raise ValueError("Changed definition retained its old name")
+            while not (state / "done").is_file() or not any(v["kind"] == "end" for _, v in progress):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Workspace index did not settle")
+                if send("completionItem/resolve", {"label": "reopen-heartbeat"})["label"] != "reopen-heartbeat":
+                    raise ValueError("Invalid heartbeat")
+                time.sleep(0.1)
+            send("shutdown")
+            send("exit", notify=True)
+            process.wait(timeout=15)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+    after = snapshots(cache)
+    retained = sum(after.get(k) == v for k, v in before.items())
+    return dict(symbol_ms=round(symbol_ms, 2),
+                catalog_ms=round(1000 * (float((state / "catalog").read_text()) - started), 2),
+                idle_ms=round(1000 * (float((state / "done").read_text()) - started), 2),
+                progress_end_ms=round(1000 * (next(t for t, v in progress if v["kind"] == "end") - started), 2),
+                progress_message=next(v.get("message", "") for _, v in progress if v["kind"] == "end"),
+                **json.loads((state / "counts.json").read_text()), full_snapshots=len(after),
+                full_files_preserved=retained, full_files_written=len(after) - retained)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--baseline", type=Path, required=True)
+    parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument("--rounds", type=int, default=2)
+    parser.add_argument("--timeout", type=int, default=180)
+    args = parser.parse_args()
+    if args.rounds < 1 or args.timeout <= 0:
+        parser.error("rounds and timeout must be positive")
+    if not (args.package / "DESCRIPTION").is_file() or not (args.package / "R").is_dir():
+        parser.error("package must be a source checkout with DESCRIPTION and R/")
+    revisions = [("base", args.baseline.resolve()), ("candidate", args.candidate.resolve())]
+    with tempfile.TemporaryDirectory(prefix="rls-workspace-reopen-") as output:
+        for i in range(args.rounds):
+            for label, library in (revisions if i % 2 == 0 else reversed(revisions)):
+                if not (library / "languageserver" / "DESCRIPTION").is_file():
+                    parser.error(f"{library} must contain an installed languageserver package")
+                run = Path(output) / f"{i}-{label}"
+                root = run / "package"
+                cache = run / "cache"
+                root.mkdir(parents=True)
+                cache.mkdir()
+                for f in ("DESCRIPTION", "NAMESPACE"):
+                    if (args.package / f).is_file():
+                        shutil.copy2(args.package / f, root / f)
+                shutil.copytree(args.package / "R", root / "R")
+                sources = sorted(p for p in (root / "R").iterdir() if p.suffix.lower() == ".r" and p.is_file())
+                if not sources:
+                    parser.error("package has no direct R source files")
+                changed = (root / "R" / "AAA.R") if (root / "R" / "AAA.R").is_file() else sources[0]
+                with changed.open("ab") as f:
+                    f.write(b"\ninvisible(NULL)\nreopen_probe_old <- function() NULL\n")
+                for phase in ("cold", "warm", "changed"):
+                    name = "reopen_probe_new" if phase == "changed" else "reopen_probe_old"
+                    if phase == "changed":
+                        changed.write_bytes(changed.read_bytes().replace(b"reopen_probe_old", name.encode()))
+                    result = replay(root, cache, run / phase, library, changed, name, args.timeout)
+                    print(json.dumps(dict(round=i + 1, revision=label, phase=phase, **result)), flush=True)
+
+
+if __name__ == "__main__":
+    main()
