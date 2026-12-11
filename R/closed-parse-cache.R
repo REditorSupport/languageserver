@@ -23,9 +23,10 @@ closed_parse_context <- function(uri, content, exclusions) {
 }
 
 closed_parse_prune <- function(path, size, max_bytes = 128 * 1024^2) {
-    paths <- list.files(dirname(path), pattern = "^[a-f0-9]+[.]rds$", full.names = TRUE)
-    paths <- setdiff(paths, path)
-    if (!length(paths)) return(invisible(NULL))
+    directory <- dirname(path)
+    entries <- setdiff(list.files(directory, pattern = "^[a-f0-9]+[.]rds$"), basename(path))
+    if (!length(entries)) return(invisible(NULL))
+    paths <- file.path(directory, entries)
     info <- file.info(paths, extra_cols = FALSE)
     present <- which(!is.na(info$size))
     newest <- present[order(info$mtime[present], decreasing = TRUE)]
