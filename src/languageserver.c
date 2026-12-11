@@ -15,6 +15,7 @@
 #include "member.h"
 #include "parse_xml.h"
 #include "document-tree.h"
+#include "syntax-query.h"
 #include <R_ext/Visibility.h>
 
 #ifdef _WIN32
@@ -38,6 +39,12 @@ SEXP process_is_detached(void) {
 #endif
 
 static const R_CallMethodDef CallEntries[] = {
+    {"ls_query_cached_rows", (DL_FUNC) &ls_query_cached_rows, 2},
+    {"ls_query_match_rows", (DL_FUNC) &ls_query_match_rows, 11},
+    {"ls_query_snapshot_tree", (DL_FUNC) &ls_query_snapshot_tree, 1},
+    {"ls_query_snapshot_r", (DL_FUNC) &ls_query_snapshot_r, 2},
+    {"ls_query_index", (DL_FUNC) &ls_query_index, 1},
+    {"ls_query_match", (DL_FUNC) &ls_query_match, 9},
     {"ls_tree_new", (DL_FUNC) &ls_tree_new, 1},
     {"ls_tree_new_bounded", (DL_FUNC) &ls_tree_new_bounded, 3},
     {"ls_tree_release", (DL_FUNC) &ls_tree_release, 1},
