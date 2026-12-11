@@ -63,7 +63,10 @@ test_that("closed parse pruning retains the replacement and the newest budgeted 
     paths <- file.path(root, paste0(c("a", "b", "c"), ".rds"))
     for (p in paths) writeBin(raw(16), p)
     Sys.setFileTime(paths[[1L]], Sys.time() - 120)
-    closed_parse_prune(paths[[3L]], 16L, 32L)
+    # The replacement must survive even if it is older than another entry
+    # and the caller spells its directory differently from list.files().
+    Sys.setFileTime(paths[[3L]], Sys.time() - 60)
+    closed_parse_prune(paste0(root, "//c.rds"), 16L, 32L)
     expect_identical(file.exists(paths), c(FALSE, TRUE, TRUE))
 })
 
