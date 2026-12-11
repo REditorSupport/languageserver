@@ -430,7 +430,8 @@ SEXP ls_query_snapshot_r(SEXP source, SEXP data) {
     size_t bytes = strlen(c.src);
     if (bytes > MAX_BYTES) return Rf_mkString("source byte budget");
     c.bytes = (int)bytes;
-    R_xlen_t length = XLENGTH(column(data, "id"));
+    SEXP ids = column(data, "id");
+    R_xlen_t length = ids == R_NilValue ? 0 : XLENGTH(ids);
     if (length > MAX_ROWS) return Rf_mkString("raw node budget");
     int n = (int)length;
     c.raw = (Raw*)R_alloc(n + 1, sizeof(Raw));
