@@ -352,10 +352,15 @@ static SEXP result_columns(Machine *m, SEXP output) {
         }
     }
     if (output == R_NilValue) {
-        SEXP out = PROTECT(Rf_allocMatrix(INTSXP, n, m->width));
-        for (int j = 0; j < m->width; j++)
-            for (int i = 0; i < n; i++)
-                INTEGER(out)[(size_t)j * n + i] = numeric_property(m, m->rows[(size_t)(order ? order[i] : i) * stride + 1 + j], 0);
+        SEXP out = PROTECT(Rf_allocVector(VECSXP, m->width));
+        for (int j = 0; j < m->width; j++) {
+            SEXP col = Rf_allocVector(INTSXP, n);
+            SET_VECTOR_ELT(out, j, col);
+            for (int i = 0; i < n; i++) {
+                int id = m->rows[(size_t)(order ? order[i] : i) * stride + 1 + j];
+                INTEGER(col)[i] = numeric_property(m, id, 0);
+            }
+        }
         UNPROTECT(1);
         return out;
     }
@@ -435,8 +440,10 @@ static int run(Machine *m, int pc, int id, const Frame *stack, int exists, int d
             else if (axis == PREV_ONE || axis == PREV_CODE || axis == BEFORE) candidate = m->prev[row];
             else candidate = m->first[row];
             if (axis == NEXT_CODE || axis == PREV_CODE) {
-                while (candidate && !strcmp(CHAR(STRING_ELT(m->kind, m->original[candidate-1]-1)), "COMMENT"))
+                while (candidate && !strcmp(CHAR(STRING_ELT(m->kind, m->original[candidate-1]-1)), "COMMENT")) {
+                    if (!spend(m, 1)) goto done;
                     candidate = axis == NEXT_CODE ? m->next[candidate-1] : m->prev[candidate-1];
+                }
             }
             while (candidate && !m->exhausted && spend(m, 1)) {
                 if (axis != ROLE || (m->snapshot && m->snapshot->nodes[candidate].field == in->key)) {

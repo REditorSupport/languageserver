@@ -69,20 +69,20 @@ navigation_records <- function(s) {
     operators <- which(token %in% c("LEFT_ASSIGN", "EQ_ASSIGN", "RIGHT_ASSIGN"))
     sites <- syntax_query_rows(s, navigation_assignment_pattern, roots = unique(s$parent_row[operators]))
     formals <- syntax_query_rows(s, "select(r_node('SYMBOL_FORMALS', .parent=r_node()@fn)@arg,
-        arg=row(arg), scope=row(fn))", roots = which(token == "SYMBOL_FORMALS"))
+        arg=row(arg), scope=row(fn))")
     loops <- syntax_query_rows(s, "select(r_node('forcond', .parent=r_node()@loop,
-        .child=r_node('SYMBOL')@var), arg=row(var), scope=row(loop))", roots = which(token == "forcond"))
+        .child=r_node('SYMBOL')@var), arg=row(var), scope=row(loop))")
     if (is.null(sites) || is.null(formals) || is.null(loops)) return(NULL)
 
     # Simple navigation can reuse a pending parse only when all assignments
     # and evaluations are accounted for. This is a lexical visibility policy.
     left <- operators[token[operators] != "RIGHT_ASSIGN"]
     parens <- s$parent_row[token == "'('"]
-    simple <- all(token[s$terminals] %in% c("LEFT_ASSIGN", "EQ_ASSIGN", "SYMBOL", "SYMBOL_FORMALS",
-        "NUM_CONST", "STR_CONST", "NULL_CONST", "FUNCTION", "COMMENT", "'('", "')'", "'{'", "'}'",
-        "','", "EQ_FORMALS", "'+'", "'-'", "'*'", "'/'", "'^'")) &&
-        all(s$text[left] %in% c("<-", "=")) && !any(parens == 0L) && all(s$function_close[parens] > 0L) &&
-        all(operators %in% sites$op)
+    simple <- !any(parens == 0L) && all(s$function_close[parens] > 0L) &&
+        all(operators %in% sites$op) && all(s$text[left] %in% c("<-", "=")) &&
+        all(token[s$terminals] %in% c("LEFT_ASSIGN", "EQ_ASSIGN", "SYMBOL", "SYMBOL_FORMALS",
+            "NUM_CONST", "STR_CONST", "NULL_CONST", "FUNCTION", "COMMENT", "'('", "')'", "'{'", "'}'",
+            "','", "EQ_FORMALS", "'+'", "'-'", "'*'", "'/'", "'^'"))
     sites <- sites[order(s$order_rank[sites$site]), , drop = FALSE]
     functions <- syntax_query_rows(s, navigation_function_pattern, roots = sites$value[token[sites$op] != "RIGHT_ASSIGN"])
     if (is.null(functions)) return(NULL)
