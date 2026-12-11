@@ -301,9 +301,13 @@ type_hierarchy_s3_source <- function(s, name, document, uri) {
         .parent=r_node('expr', .parent=r_node()@site, .next_code=r_node(c('LEFT_ASSIGN','EQ_ASSIGN'),
             .next_code=r_node('expr', .child=r_node('FUNCTION'))))), site=row(site))", roots = tokens)
     if (!NROW(hits)) return(NULL)
-    generic <- syntax_query_rows(s, "select(r_node('SYMBOL_FUNCTION_CALL', .text='UseMethod',
-        .parent=r_node('expr', .next_code=r_node(\"'('\", .next_code=r_node('expr', .child=r_node('STR_CONST')@name)))),
-        name=text(name))")
+    # The generic is the first argument expression. A tag, equals sign and
+    # comments can intervene without changing which expression it is.
+    generic <- syntax_query_rows(s, r"(select(r_node('SYMBOL_FUNCTION_CALL', .text='UseMethod',
+        .parent=r_node('expr', .next_code=r_node("'('", .next_code=either(
+            r_node('expr', .child=r_node('STR_CONST')@name),
+            r_node(c('SYMBOL_SUB','STR_CONST','NULL_CONST'), .next_code=r_node('EQ_SUB',
+                .next_code=r_node('expr', .child=r_node('STR_CONST')@name))))))), name=text(name)))")
     class <- type_hierarchy_s3_name(name, class_token_text(generic$name))
     if (length(class)) list(name = class, uri = uri, range = navigation_range(document, s, hits$site[[1L]]), classType = "S3")
 }

@@ -453,3 +453,18 @@ test_that("current and XML-only snapshots query class signatures without documen
         expect_null(lookup(2L, 2L))
     }
 })
+
+
+test_that("S3 hierarchy recognizes a named UseMethod argument", {
+    fixture <- provider_fixture(c(
+        'local.generic <- function(x) base::UseMethod(generic = "local.generic")',
+        'local.generic.Model <- function(x) x',
+        'unused <- function(x) UseMethod(other, object = "lookalike")',
+        'lookalike.Wrong <- function(x) x'
+    ))
+    lookup <- function(row) detect_type_definition(fixture$uri, fixture$workspace, fixture$document,
+        list(row = row, col = 1L), "")
+    expect_identical(lookup(1L)$name, "Model")
+    expect_identical(lookup(1L)$classType, "S3")
+    expect_null(lookup(3L))
+})
