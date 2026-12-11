@@ -62,3 +62,50 @@ test_that("concrete query cache bounds retained revisions and reuses the active 
     index(small)
     expect_true(all(vapply(cache$native_rows[-1L], is.null, FALSE)))
 })
+
+test_that("reused native programs keep parameters, budgets and captures request-local", {
+    syntax <- syntax_parse_data(utils::getParseData(parse(text = c("x", "y", "`caf\u00e9`"), keep.source = TRUE)))
+    index <- syntax_query_for_rows(syntax)
+    text <- "select(r_node('SYMBOL')@s, name=text(s), id=row(s), where=text(s)==param('name'))"
+    plan <- syntax_query_compile(text)
+    wire <- serialize(plan, NULL)
+    run <- function(name, p = plan) syntax_query_run(p, index, list(name = name))$rows
+    for (name in c("x", "y", "`caf\u00e9`", "absent")) {
+        expected <- run(name)
+        expect_identical(expected, syntax_query_rows(syntax, text, params = list(name = name)))
+        expect_identical(expected$name, if (name == "absent") character() else name)
+    }
+    expect_identical(serialize(plan, NULL), wire)
+    expect_identical(run("y", unserialize(wire)), run("y"))
+    expect_identical(syntax_query_run(plan, index, list(name = "x"), budget = 0L)$status, "budget")
+    expect_identical(run("x")$name, "x")
+    for (bad in list(NA_character_, 1L, structure("x", class = "bad"), c("x", "y"))) {
+        expect_error(run(bad))
+    }
+    changed <- plan
+    changed$vm$code[1L, 1L] <- 99L
+    expect_error(run("x", changed), "Invalid query opcode")
+    expect_identical(run("y")$name, "y")
+})
+
+test_that("unresolved parameter equality shares a runtime type across operands", {
+    index <- syntax_query_index("x")
+    plan <- syntax_query_compile("select(identifier()@x, name=text(x), where=param('a') == param('b'))")
+    check <- function(...) syntax_query_run(plan, index, list(...))$rows$name
+    expect_identical(check(b = 2.0, a = 2L), "x")
+    expect_identical(check(a = "a", b = "b"), character())
+    expect_identical(check(a = FALSE, b = FALSE), "x")
+    expect_error(check(a = TRUE, b = 1L), "Incompatible")
+    expect_error(check(a = "x"))
+})
+
+test_that("serialized prepared plans run in a worker with fresh process-local storage", {
+    q <- syntax_query_compile("select(identifier()@n, name=text(n), where=text(n)==param('key'))")
+    call <- function(q) syntax_query_run(q, syntax_query_index("x+y"), list(key = "y"))
+    parent <- call(q)
+    child <- callr::r(function(plan) {
+        n <- asNamespace("languageserver")
+        n$syntax_query_run(plan, n$syntax_query_index("x+y"), list(key = "y"))
+    }, list(q), libpath = .libPaths())
+    expect_identical(parent, child)
+})

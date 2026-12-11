@@ -84,3 +84,11 @@ adapted where the original parse rows are unavailable. Bounded Tree-sitter
 cursor operations remain for pending and incomplete edits, where recovering
 concrete delimiters or reproducing R's selection wrappers requires additional
 information.
+
+
+Repeated queries reuse prepared native instructions within a process. A worker
+receiving a serialized R plan prepares its own native copy on first use.
+The cache is bounded and retains only immutable plan data. Each request binds
+its own arguments and starts with a fresh work budget and capture state. An
+anchored projection of plain parent/child pairs can copy the accepted tree's
+adjacency slices directly into two ordered result columns.

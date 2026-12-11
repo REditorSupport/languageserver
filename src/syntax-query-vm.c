@@ -31,7 +31,7 @@ static SEXP column(SEXP tree, const char *name, SEXPTYPE type, int n) {
     for (int i = 0; i < Rf_length(tree); i++) {
         if (!strcmp(CHAR(STRING_ELT(names, i)), name)) {
             SEXP col = VECTOR_ELT(tree, i);
-            if (TYPEOF(col) != type || (n >= 0 && XLENGTH(col) != n)) break;
+            if ((SEXPTYPE)TYPEOF(col) != type || (n >= 0 && XLENGTH(col) != n)) break;
             return col;
         }
     }
@@ -75,6 +75,8 @@ typedef struct {
     SEXP kind, text;
     QuerySnapshot *snapshot;
     Instruction *program, *tests;
+    Value *args;
+    SEXP prepared_owner;
     double remaining;
     unsigned int ticks;
     /* Row zero is valid, so hash slots contain the row number plus one. */
@@ -84,7 +86,7 @@ typedef struct {
 
 static Value scalar(SEXP x) {
     Value v = {0};
-    if (XLENGTH(x) != 1) Rf_error("Expected a scalar predicate operand");
+    if (x == R_NilValue || XLENGTH(x) != 1 || Rf_isObject(x)) Rf_error("Expected a scalar query value");
     switch (TYPEOF(x)) {
     case STRSXP:
         if (STRING_ELT(x, 0) == NA_STRING) Rf_error("Missing string operand");
@@ -150,7 +152,7 @@ static Value node_string(Machine *m, int id, int op) {
     return string_value(s, (int)strlen(s));
 }
 
-static void decode_program(Machine *m, SEXP code, SEXP pool) {
+static void decode_program(Machine *m, SEXP code, SEXP pool, int portable) {
     for (int i = 0; i < m->ncode; i++) {
         Instruction *in = m->program + i;
         int op = INTEGER(code)[i], arg = INTEGER(code)[i + m->ncode];
@@ -160,7 +162,7 @@ static void decode_program(Machine *m, SEXP code, SEXP pool) {
             in->constant = operand(pool, arg);
             if (TYPEOF(in->constant) != STRSXP || !XLENGTH(in->constant) ||
                     (op != TEXT && op != TOKEN && XLENGTH(in->constant) != 1)) Rf_error("Invalid string operand");
-            if (m->snapshot && op == KIND) in->key = symbol_key(STRING_ELT(in->constant, 0), 0);
+            if (portable && op == KIND) in->key = symbol_key(STRING_ELT(in->constant, 0), 0);
             if (op == EDGE) {
                 const char *a = CHAR(STRING_ELT(in->constant, 0));
                 in->axis = !strcmp(a, ".child") ? CHILD : !strcmp(a, ".desc") ? DESC :
@@ -168,8 +170,8 @@ static void decode_program(Machine *m, SEXP code, SEXP pool) {
                     !strcmp(a, ".next") ? NEXT_ONE : !strcmp(a, ".prev") ? PREV_ONE :
                     !strcmp(a, ".next_code") ? NEXT_CODE : !strcmp(a, ".prev_code") ? PREV_CODE :
                     !strcmp(a, ".before") ? BEFORE : !strcmp(a, ".after") ? AFTER : ROLE;
-                if (in->axis >= NEXT_ONE && m->snapshot) Rf_error("Concrete sibling axis requires parser rows");
-                if (m->snapshot && in->axis == ROLE) in->key = symbol_key(STRING_ELT(in->constant, 0), 1);
+                if (in->axis >= NEXT_ONE && portable) Rf_error("Concrete sibling axis requires parser rows");
+                if (portable && in->axis == ROLE) in->key = symbol_key(STRING_ELT(in->constant, 0), 1);
             }
             break;
         case BIND:
@@ -184,27 +186,46 @@ static void decode_program(Machine *m, SEXP code, SEXP pool) {
     }
 }
 
-static void decode_tests(Machine *m, SEXP tests, SEXP pool, SEXP args) {
+static int comparison_type(int op, int a, int b) {
+    if ((a && b && a != b) || (op >= 12 && op <= 15 && ((a && a != NUMBER) || (b && b != NUMBER))) ||
+            (op >= 16 && ((a && a != BOOLEAN) || (b && b != BOOLEAN)))) Rf_error("Incompatible predicate types");
+    return BOOLEAN;
+}
+
+static void decode_tests(Machine *m, SEXP tests, SEXP pool, SEXP signature) {
     int types[MAX_PRED], top = 0;
     for (int i = 0; i < m->ntests; i++) {
         Instruction *in = m->tests + i;
         int op = INTEGER(tests)[i], arg = INTEGER(tests)[m->ntests + i];
         in->op = op; in->arg = arg;
-        if (op == 1 || op == 2) {
-            in->value = scalar(operand(op == 1 ? pool : args, arg));
+        if (op == 1) {
+            in->constant = operand(pool,arg);
+            in->value = scalar(in->constant);
+            /* The compiler normalizes literal strings to UTF-8. A caller can
+             * also supply a modified plan; never cache a transient translation. */
+            if (in->value.type == STRING) {
+                SEXP value = STRING_ELT(in->constant,0);
+                if (Rf_getCharCE(value) == CE_UTF8 || !strcmp(CHAR(value),in->value.text)) {
+                    in->value.text = CHAR(value);
+                } else Rf_error("Expected a UTF-8 query literal");
+            }
             types[top++] = in->value.type;
+        } else if (op == 2) {
+            if (!present_id(arg,Rf_length(signature))) Rf_error("Invalid predicate parameter");
+            const char *type = CHAR(STRING_ELT(signature,arg-1));
+            types[top++] = !strcmp(type,"string") ? STRING : !strcmp(type,"number") ? NUMBER :
+                !strcmp(type,"boolean") ? BOOLEAN : 0;
+            in->arg--;
         } else if ((op >= 3 && op <= 9) || (op >= 18 && op <= 22)) {
             if (!present_id(arg, MAX_SLOTS)) Rf_error("Invalid predicate capture slot");
             in->arg--;
             types[top++] = op <= 5 ? STRING : NUMBER;
         } else if (op >= 10 && op <= 17 && top >= 2) {
             int b = types[--top], a = types[top - 1];
-            if (a != b || (op >= 12 && op <= 15 && a != NUMBER) ||
-                    (op >= 16 && a != BOOLEAN)) Rf_error("Incompatible predicate types");
-            types[top - 1] = BOOLEAN;
+            types[top - 1] = comparison_type(op,a,b);
         } else Rf_error("Invalid predicate program");
     }
-    if (m->ntests && (top != 1 || types[0] != BOOLEAN)) Rf_error("Predicate must return a boolean");
+    if (m->ntests && (top != 1 || (types[0] && types[0] != BOOLEAN))) Rf_error("Predicate must return a boolean");
 }
 
 /* Property IDs are the output mapping shared with the query compiler. */
@@ -229,7 +250,7 @@ static int matches_predicate(Machine *m) {
         Instruction *in = m->tests + i;
         int op = in->op;
         if (op <= 2) {
-            stack[top++] = in->value;
+            stack[top++] = op == 1 ? in->value : m->args[in->arg];
         } else if (op <= 9 || op >= 18) {
             int id = m->bound[in->arg];
             if (!id) Rf_error("Predicate reads an unbound capture");
@@ -481,18 +502,143 @@ done:
     return found;
 }
 
-static void prepare(Machine *m, SEXP code, SEXP tests, SEXP pool, SEXP args,
-        SEXP projection, SEXP budget) {
-    m->ncode = matrix_rows(code, MAX_CODE); m->ntests = matrix_rows(tests, MAX_PRED);
-    if (!m->ncode || TYPEOF(projection) != INTSXP ||
+/* Plans stay plain serializable R values. The process cache retains validated
+ * instructions plus their owning R constants, without retaining documents,
+ * request parameter values, roots, results or work counters. 128 entries
+ * with at most MAX_CODE+MAX_PRED instructions bound native retention. */
+enum { PLAN_CACHE_SLOTS = 128, PLAN_CACHE_WAYS = 4 };
+typedef struct {
+    int portable, ncode, ntests, width;
+    SEXP vm, signature, params, projection, pool, seed;
+    int check_dynamic;
+    Instruction instructions[];
+} Prepared;
+
+static SEXP plan_field(SEXP object, const char *name) {
+    if (TYPEOF(object) != VECSXP) Rf_error("Expected a query plan");
+    SEXP names = Rf_getAttrib(object,R_NamesSymbol);
+    if (TYPEOF(names) != STRSXP || XLENGTH(names) != XLENGTH(object)) Rf_error("Invalid query plan fields");
+    for (int i = 0; i < Rf_length(object); i++)
+        if (!strcmp(CHAR(STRING_ELT(names,i)),name)) return VECTOR_ELT(object,i);
+    Rf_error("Missing query plan field %s",name);
+    return R_NilValue;
+}
+
+static void free_prepared(SEXP handle) {
+    free(R_ExternalPtrAddr(handle));
+    R_ClearExternalPtr(handle);
+}
+
+static Prepared *prepared_query(SEXP vm, SEXP cache, int portable, Machine *m) {
+    if (TYPEOF(cache) != ENVSXP) Rf_error("Expected process-local query cache");
+    /* Only the owning VM is retained. R copy-on-modify invalidates the key
+     * when the caller edits its code, constants, parameter types or captures. */
+    SEXP key = Rf_install("native_plans");
+#if R_VERSION >= R_Version(4, 5, 0)
+    SEXP entries = R_getVarEx(key,cache,FALSE,R_NilValue);
+#else
+    SEXP entries = Rf_findVarInFrame(cache,key);
+#endif
+    if (TYPEOF(entries) != VECSXP || XLENGTH(entries) != PLAN_CACHE_SLOTS) {
+        entries = PROTECT(Rf_allocVector(VECSXP,PLAN_CACHE_SLOTS));
+        Rf_defineVar(key,entries,cache);
+        UNPROTECT(1);
+    }
+    uint32_t which = mix((uint32_t)((uintptr_t)vm >> 4) + (uint32_t)portable);
+    int first = (which % (PLAN_CACHE_SLOTS/PLAN_CACHE_WAYS))*PLAN_CACHE_WAYS;
+    SEXP tag = Rf_install("languageserver_prepared_query");
+    for (int i = first; i < first+PLAN_CACHE_WAYS; i++) {
+        SEXP handle = VECTOR_ELT(entries,i);
+        if (TYPEOF(handle) != EXTPTRSXP || R_ExternalPtrTag(handle) != tag) continue;
+        Prepared *p = R_ExternalPtrAddr(handle);
+        if (!p || p->vm != vm || p->portable != portable) continue;
+        if (i != first) {
+            SET_VECTOR_ELT(entries,i,VECTOR_ELT(entries,first));
+            SET_VECTOR_ELT(entries,first,handle);
+        }
+        m->prepared_owner = handle;
+        return p;
+    }
+    SEXP code = plan_field(vm,"code"), pool = plan_field(vm,"pool"), tests = plan_field(vm,"tests");
+    SEXP signature = plan_field(vm,"signature"), params = plan_field(vm,"params"), projection = plan_field(vm,"projection");
+    SEXP seed = plan_field(vm,"seed");
+    int ncode = matrix_rows(code,MAX_CODE), ntests = matrix_rows(tests,MAX_PRED);
+    if (!ncode || TYPEOF(pool) != VECSXP || TYPEOF(signature) != STRSXP || TYPEOF(params) != STRSXP ||
+            XLENGTH(params) != XLENGTH(signature) || TYPEOF(seed) != VECSXP || XLENGTH(seed) != 3 ||
+            XLENGTH(signature) > MAX_PRED || TYPEOF(projection) != INTSXP ||
             !XLENGTH(projection) || XLENGTH(projection) > MAX_SLOTS) Rf_error("Invalid query execution plan");
-    m->width = Rf_length(projection); m->projection = INTEGER(projection);
-    for (int i = 0; i < m->width; i++) if (!present_id(m->projection[i], MAX_SLOTS)) Rf_error("Invalid output capture");
-    m->program = ALLOC(m->ncode, Instruction); m->tests = ALLOC(m->ntests, Instruction);
-    decode_program(m, code, pool); decode_tests(m, tests, pool, args);
+    int width = Rf_length(projection);
+    for (int i = 0; i < width; i++) if (!present_id(INTEGER(projection)[i],MAX_SLOTS)) Rf_error("Invalid output capture");
+    size_t bytes = sizeof(Prepared)+(size_t)(ncode+ntests)*sizeof(Instruction);
+    SEXP handle = PROTECT(R_MakeExternalPtr(NULL,tag,vm));
+    R_RegisterCFinalizerEx(handle,free_prepared,TRUE);
+    Prepared *p = calloc(1,bytes);
+    if (!p) Rf_error("Could not allocate query instructions");
+    R_SetExternalPtrAddr(handle,p);
+    p->portable = portable; p->vm = vm; p->pool = pool; p->seed = seed; p->projection = projection;
+    p->signature = signature; p->params = params; p->width = width; p->ncode = ncode; p->ntests = ntests;
+    for (int i = 0; i < Rf_length(signature); i++)
+        if (CHAR(STRING_ELT(signature,i))[0] == '?') p->check_dynamic = 1;
+    m->ncode = ncode; m->ntests = ntests;
+    m->program = p->instructions; m->tests = p->instructions+ncode;
+    decode_program(m,code,pool,portable);
+    decode_tests(m,tests,pool,signature);
+    for (int i = first+PLAN_CACHE_WAYS-1; i > first; i--) SET_VECTOR_ELT(entries,i,VECTOR_ELT(entries,i-1));
+    SET_VECTOR_ELT(entries,first,handle);
+    m->prepared_owner = handle;
+    UNPROTECT(1);
+    return p;
+}
+
+static int eq_type(const char *name, int type) {
+    return type == STRING ? !strcmp(name,"string") : type == BOOLEAN ? !strcmp(name,"boolean") : !strcmp(name,"number");
+}
+
+static Prepared *prepare(Machine *m, SEXP vm, SEXP params, SEXP budget, SEXP cache) {
+    Prepared *p = prepared_query(vm,cache,m->snapshot != NULL,m);
+    /* Keep the program alive for this call even if an interrupt/finalizer
+     * runs another query and evicts the entry. The matcher releases it. */
+    PROTECT(m->prepared_owner);
+    m->program = p->instructions; m->tests = p->instructions+p->ncode;
+    m->width = p->width; m->projection = INTEGER(p->projection);
+    m->ncode = p->ncode; m->ntests = p->ntests;
+    int count = Rf_length(p->signature);
+    if (count) {
+        if (TYPEOF(params) != VECSXP) Rf_error("Expected named query parameters");
+        SEXP names = Rf_getAttrib(params,R_NamesSymbol);
+        if (TYPEOF(names) != STRSXP || XLENGTH(names) != XLENGTH(params)) Rf_error("Expected a scalar query value");
+        m->args = ALLOC(count,Value);
+        for (int i = 0; i < count; i++) {
+            SEXP key = STRING_ELT(p->params,i);
+            int at = 0;
+            while (at < Rf_length(names) && !same_text(key,STRING_ELT(names,at))) at++;
+            if (at == Rf_length(names)) Rf_error("Expected a scalar query value");
+            Value v = scalar(VECTOR_ELT(params,at));
+            const char *type = CHAR(STRING_ELT(p->signature,i));
+            if (*type != '?' && !eq_type(type,v.type)) Rf_error("Incompatible query parameter type");
+            m->args[i] = v;
+        }
+    }
+    /* The common typed plan was checked at decode. Unconstrained equality
+     * variables must additionally agree at execution, including on empty trees. */
+    if (p->check_dynamic) {
+        int stack[MAX_PRED], top = 0;
+        for (int i = 0; i < m->ntests; i++) {
+            Instruction *in = m->tests+i;
+            if (in->op == 1) stack[top++] = in->value.type;
+            else if (in->op == 2) stack[top++] = m->args[in->arg].type;
+            else if ((in->op >= 3 && in->op <= 9) || in->op >= 18) stack[top++] = in->op <= 5 ? STRING : NUMBER;
+            else {
+                int b = stack[--top];
+                stack[top-1] = comparison_type(in->op,stack[top-1],b);
+            }
+        }
+        if (m->ntests && stack[0] != BOOLEAN) Rf_error("Predicate must return a boolean");
+    }
     m->remaining = Rf_asReal(budget);
     if (!R_FINITE(m->remaining) || m->remaining < 0) Rf_error("Invalid native query budget");
     m->ordered = 1;
+    return p;
 }
 
 /* The resident path keeps both posting families in contiguous integer
@@ -613,7 +759,7 @@ SEXP ls_query_index(SEXP handle) {
 }
 
 typedef struct { const int *ids, *ends; int lo, hi; } Candidates;
-static Candidates candidates(QuerySnapshot *s, PackedIndex *p, SEXP seed, SEXP pool, SEXP args) {
+static Candidates candidates(QuerySnapshot *s, PackedIndex *p, SEXP seed, SEXP pool, const Value *args, int nargs) {
     if (TYPEOF(seed) != VECSXP || XLENGTH(seed) != 3) Rf_error("Invalid native seed");
     SEXP kind = VECTOR_ELT(seed,0), texts = VECTOR_ELT(seed,1), bounds = VECTOR_ELT(seed,2);
     Candidates c = {NULL,NULL,0,s->count};
@@ -638,7 +784,8 @@ static Candidates candidates(QuerySnapshot *s, PackedIndex *p, SEXP seed, SEXP p
     for (int i = 0; i < n && c.lo < c.hi; i++) {
         int op = INTEGER(bounds)[i], src = INTEGER(bounds)[n+i], slot = INTEGER(bounds)[2*n+i];
         if (!present_id(op,4) || !present_id(src,2)) Rf_error("Invalid native seed predicate");
-        Value limit = scalar(operand(src == 1 ? pool : args, slot));
+        if (src == 2 && !present_id(slot,nargs)) Rf_error("Invalid seed parameter slot");
+        Value limit = src == 1 ? scalar(operand(pool,slot)) : args[slot-1];
         if (limit.type != NUMBER) Rf_error("Expected a numeric range bound");
         int lo = c.lo, hi = c.hi;
         while (lo < hi) {
@@ -652,8 +799,7 @@ static Candidates candidates(QuerySnapshot *s, PackedIndex *p, SEXP seed, SEXP p
     return c;
 }
 
-SEXP ls_query_match(SEXP ptr, SEXP code, SEXP tests, SEXP pool, SEXP args, SEXP seed,
-        SEXP projection, SEXP budget, SEXP output) {
+SEXP ls_query_match(SEXP ptr, SEXP vm, SEXP args, SEXP budget, SEXP output, SEXP cache) {
     if (TYPEOF(ptr) != EXTPTRSXP || R_ExternalPtrAddr(ptr) != &packed_tag)
         Rf_error("Native posting index is unavailable in this process");
     SEXP owned = R_ExternalPtrProtected(ptr);
@@ -664,15 +810,17 @@ SEXP ls_query_match(SEXP ptr, SEXP code, SEXP tests, SEXP pool, SEXP args, SEXP 
     m.n = m.snapshot->count;
     packed_layout(&p, INTEGER(VECTOR_ELT(owned,1)), m.n);
     m.first = p.first; m.next = p.next; m.last = p.last; m.ordinal = p.ordinal;
-    prepare(&m,code,tests,pool,args,projection,budget);
-    Candidates c = candidates(m.snapshot,&p,seed,pool,args);
+    Prepared *plan = prepare(&m,vm,args,budget,cache);
+    Candidates c = candidates(m.snapshot,&p,plan->seed,plan->pool,m.args,Rf_length(plan->params));
     for (int i = c.lo; i < c.hi; i++) {
         m.root = c.ids ? c.ids[i] : i+1;
         if (!spend(&m,1)) break;
         run(&m,0,m.root,NULL,0,0);
         if (m.exhausted) break;
     }
-    return m.exhausted ? R_NilValue : result_columns(&m, output);
+    SEXP result = m.exhausted ? R_NilValue : result_columns(&m, output);
+    UNPROTECT(1); /* prepared_owner */
+    return result;
 }
 
 /* Concrete parser rows retain punctuation, comments and expr wrappers. The
@@ -831,8 +979,7 @@ SEXP ls_query_cached_rows(SEXP syntax, SEXP cache) {
     return index;
 }
 
-SEXP ls_query_match_rows(SEXP ptr, SEXP code, SEXP tests, SEXP pool, SEXP args, SEXP kinds,
-        SEXP projection, SEXP budget, SEXP output, SEXP roots, SEXP unanchored) {
+static SEXP match_rows(SEXP ptr, SEXP vm, SEXP args, SEXP budget, SEXP output, SEXP roots, SEXP cache) {
     if (TYPEOF(ptr) != EXTPTRSXP || R_ExternalPtrAddr(ptr) != &raw_tag) Rf_error("Unavailable concrete query index");
     Machine m = {0};
     SEXP input = R_ExternalPtrProtected(ptr);
@@ -843,8 +990,9 @@ SEXP ls_query_match_rows(SEXP ptr, SEXP code, SEXP tests, SEXP pool, SEXP args, 
     m.original = data + ORIGINAL*n; m.parent = data + UP*n; m.first = data + FIRST*n;
     m.prev = data + PREV*n; m.next = data + NEXT*n; m.last = data + LAST*n; m.ordinal = data + ORDINAL*n;
     for (int k = 0; k < 4; k++) m.coords[k] = INTEGER(VECTOR_ELT(input, LINE1+k));
-    prepare(&m, code, tests, pool, args, projection, budget);
-    if (Rf_asLogical(unanchored) != TRUE) {
+    Prepared *plan = prepare(&m,vm,args,budget,cache);
+    SEXP kinds = operand(plan->seed,1);
+    if (roots != R_NilValue) {
         if (TYPEOF(roots) != INTSXP) Rf_error("Expected integer root rows");
         for (R_xlen_t i = 0; i < XLENGTH(roots) && !m.exhausted; i++) {
             int row = INTEGER(roots)[i];
@@ -869,7 +1017,40 @@ SEXP ls_query_match_rows(SEXP ptr, SEXP code, SEXP tests, SEXP pool, SEXP args, 
             run(&m, 0, i, NULL, 0, 0);
         }
     }
-    return m.exhausted ? R_NilValue : result_columns(&m,output);
+    SEXP result = m.exhausted ? R_NilValue : result_columns(&m,output);
+    UNPROTECT(1); /* prepared_owner */
+    return result;
+}
+
+SEXP ls_query_match_rows(SEXP ptr, SEXP vm, SEXP args, SEXP budget, SEXP output, SEXP roots, SEXP cache) {
+    return match_rows(ptr,vm,args,budget,output,roots,cache);
+}
+
+/* Built-in source queries acquire the row index, bind request parameters and
+ * execute the prepared plan in one call. Preserve original row anchors, the
+ * trusted work limit, typed empty columns, and the common result ordering. */
+SEXP ls_query_select_rows(SEXP syntax, SEXP plan, SEXP params, SEXP roots, SEXP cache) {
+    SEXP vm = plan_field(plan,"vm"), profile = plan_field(plan,"profile");
+    if (TYPEOF(profile) != STRSXP || XLENGTH(profile) != 1 || !strcmp(CHAR(STRING_ELT(profile,0)),"portable"))
+        Rf_error("Query vocabulary and snapshot differ");
+    SEXP names = plan_field(plan,"columns");
+    if (TYPEOF(names) != STRSXP) Rf_error("Invalid result columns");
+    SEXP index = PROTECT(ls_query_cached_rows(syntax,cache));
+    SEXP budget = PROTECT(Rf_ScalarReal(1e9));
+    SEXP ids = PROTECT(roots == R_NilValue ? R_NilValue : Rf_coerceVector(roots,INTSXP));
+    SEXP result = PROTECT(match_rows(index,vm,params,budget,plan_field(plan,"render"),ids,cache));
+    if (result != R_NilValue) {
+        if (TYPEOF(result) != VECSXP || !XLENGTH(result) || XLENGTH(result) != XLENGTH(names)) Rf_error("Invalid query result");
+        int rows = Rf_length(VECTOR_ELT(result,0));
+        SEXP rn = PROTECT(Rf_allocVector(INTSXP,rows ? 2 : 0));
+        if (rows) { INTEGER(rn)[0] = NA_INTEGER; INTEGER(rn)[1] = -rows; }
+        Rf_setAttrib(result,R_NamesSymbol,names);
+        Rf_setAttrib(result,R_RowNamesSymbol,rn);
+        Rf_setAttrib(result,R_ClassSymbol,Rf_mkString("data.frame"));
+        UNPROTECT(1);
+    }
+    UNPROTECT(4);
+    return result;
 }
 
 /* Lower an anchored, unfiltered child projection directly to its contiguous

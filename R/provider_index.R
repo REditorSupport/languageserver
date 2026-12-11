@@ -1,6 +1,7 @@
 #' Build serializable indexes for viewport providers in the parse worker
 #' @noRd
 range_provider_parse_data <- function(data, content, syntax = NULL) {
+    if (is.null(syntax) && NROW(data)) syntax <- syntax_parse_data(data)
     empty <- list(
         variables = list(
             name = character(), line = integer(), col = integer(),
@@ -20,11 +21,10 @@ range_provider_parse_data <- function(data, content, syntax = NULL) {
         ),
         argument_order = integer(),
         argument_lines = integer(),
-        strings = range_provider_strings(if (is.null(syntax)) data else syntax)
+        strings = range_provider_strings(syntax)
     )
     if (is.null(data) || !nrow(data)) return(empty)
 
-    if (is.null(syntax)) syntax <- syntax_parse_data(data)
     if (!is.null(syntax$id_next) && length(syntax$id_next) != nrow(data)) stop("invalid shared provider syntax")
     index <- viewport_syntax_matches(syntax, data)
     variable_rows <- index$variable
@@ -121,25 +121,26 @@ viewport_syntax_matches <- function(syntax, data) {
     # Parser row order is part of the serialized argument/call index.
     if (is.unsorted(calls$call)) calls <- calls[order(calls$call), , drop = FALSE]
     if (anyDuplicated(calls$call)) calls <- calls[!duplicated(calls$call, fromLast = TRUE), , drop = FALSE]
-    namespaces <- syntax_query_rows(syntax, "select(r_node(.child=r_node('SYMBOL_PACKAGE')@pkg)@head,
-        head=row(head), pkg=row(pkg))", roots = calls$head)
+    # Namespace, member, and pipe operators are much rarer than call heads.
+    # Start from their kind postings and project one neighboring expression.
+    namespaces <- syntax_query_rows(syntax, "select(r_node('SYMBOL_PACKAGE',
+        .parent=r_node()@head)@pkg, head=row(head), pkg=row(pkg))")
     pkg <- namespaces$pkg[match(calls$head, namespaces$head)]
-    members <- syntax_query_rows(syntax, "select(r_node(.child=r_node(c(\"'$'\", \"'@'\", 'LBB')))@head,
-        head=row(head))", roots = calls$head)
-    pipes <- syntax_query_rows(syntax, "select(r_node(.prev_code=r_node(c('PIPE','SPECIAL'),
-        .text=c('|>','%>%','%<>%','%T>%'))@op)@call, call=row(call), op=row(op))", roots = calls$call)
+    members <- syntax_query_rows(syntax, "select(r_node(c(\"'$'\", \"'@'\", 'LBB'),
+        .parent=r_node()@head), head=row(head))")
+    pipes <- syntax_query_rows(syntax, "select(r_node(c('PIPE','SPECIAL'),
+        .text=c('|>','%>%','%<>%','%T>%'), .next_code=r_node()@call)@op, call=row(call), op=row(op))")
     pipe <- pipes$op[match(calls$call, pipes$call)]
-    parts <- syntax_query_rows(syntax, "select(r_node(.child=r_node()@part)@call,
-        call=row(call), part=row(part), where=kind(part) != 'COMMENT')", roots = calls$call)
-    part_call <- match(parts$call, calls$call)
+    pairs <- syntax_direct_parts(syntax, calls$call)
+    keep <- data$token[pairs$child] != "COMMENT"
+    part_call <- match(pairs$parent[keep], calls$call)
+    parts <- pairs$child[keep]
     # Each capture group is already in source order. Only reorder entire
     # groups when the parser's call rows and physical preorder differ.
     if (is.unsorted(part_call)) {
         by_call <- order(part_call, method = "radix")
-        parts <- parts$part[by_call]
+        parts <- parts[by_call]
         part_call <- part_call[by_call]
-    } else {
-        parts <- parts$part
     }
     is_end <- data$token[parts] %in% c("','", "')'")
     ends <- which(is_end)

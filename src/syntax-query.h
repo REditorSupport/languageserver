@@ -27,11 +27,11 @@ SEXP query_snapshot_from_ts(TSTree *tree, const char *source, int bytes);
 SEXP ls_query_snapshot_r(SEXP source, SEXP data);
 SEXP ls_query_snapshot_tree(SEXP tree);
 SEXP ls_query_index(SEXP snapshot);
-SEXP ls_query_match(SEXP ptr, SEXP code, SEXP tests, SEXP pool, SEXP args, SEXP seed,
-    SEXP projection, SEXP budget, SEXP output);
+SEXP ls_query_match(SEXP ptr, SEXP vm, SEXP args, SEXP budget, SEXP output, SEXP cache);
+SEXP ls_query_select_rows(SEXP syntax, SEXP plan, SEXP params, SEXP roots, SEXP cache);
+SEXP ls_query_child_pairs(SEXP starts, SEXP ends, SEXP children, SEXP ranks, SEXP roots);
 SEXP ls_query_children(SEXP starts, SEXP ends, SEXP children, SEXP root);
 SEXP ls_query_rows_index(SEXP syntax);
 SEXP ls_query_cached_rows(SEXP syntax, SEXP cache);
-SEXP ls_query_match_rows(SEXP ptr, SEXP code, SEXP tests, SEXP pool, SEXP args, SEXP kinds,
-    SEXP projection, SEXP budget, SEXP output, SEXP roots, SEXP unanchored);
+SEXP ls_query_match_rows(SEXP ptr, SEXP vm, SEXP args, SEXP budget, SEXP output, SEXP roots, SEXP cache);
 #endif

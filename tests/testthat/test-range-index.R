@@ -251,3 +251,18 @@ test_that("native semantic deltas reconstruct edits across long common prefixes"
     }
     expect_error(semantic_token_delta(1L, integer()), "complete integer tokens")
 })
+test_that("direct child-pair projections preserve root order, multiplicity and general fallback", {
+    lines <- c("f(x, g(y), named = h(a))", "z <- list(one = 1L)", "f(x)")
+    data <- utils::getParseData(parse(text = lines, keep.source = TRUE))
+    syntax <- syntax_parse_data(data)
+    calls <- syntax_query_rows(syntax, "select(r_node(\"'('\", .parent=r_node()@call), root=row(call))")$root
+    cases <- list(c(rev(calls), calls, 0L, NA_integer_, 99999L), integer(), calls[1L], NULL)
+    for (q in c(
+        "select(r_node(.child=r_node()@child)@p, parent=row(p), child=row(child))",
+        "select(r_node(.child=r_node()@child)@p, first=row(child), second=row(p))",
+        "select(r_node(.child=r_node('expr')@child)@p, first=row(child), second=row(p))"
+    )) {
+        select <- syntax_query_pairs_reader(q)
+        for (roots in cases) expect_identical(select(syntax, roots), syntax_query_rows(syntax, q, roots = roots))
+    }
+})

@@ -330,24 +330,14 @@ syntax_query_run <- function(plan, index, params = list(), budget = 1e6L, roots 
     if ((plan$profile == "portable" && !is.null(index$concrete)) ||
             (plan$profile == "concrete" && is.null(index$concrete))) stop("Query vocabulary and snapshot differ")
     vm <- plan$vm
-    arguments <- list()
-    if (length(vm$params)) {
-        arguments <- params[vm$params]
-        actual <- vapply(arguments, syntax_query_scalar_type, character(1), USE.NAMES = FALSE)
-        signature <- vm$signature
-        variables <- startsWith(signature, "?")
-        signature[variables] <- actual[match(signature[variables], signature)]
-        if (!identical(actual, signature)) stop("Incompatible query parameter type")
-        for (i in which(actual == "string")) arguments[[i]] <- enc2utf8(arguments[[i]])
-    }
+    if (!is.list(params) && length(vm$params)) params <- as.list(params)
     if (!is.null(index$concrete)) {
-        result <- .Call("ls_query_match_rows", index$concrete, vm$code, vm$tests, vm$pool, arguments,
-            vm$seed[[1L]], vm$projection, as.double(budget), plan$render, as.integer(roots),
-            is.null(roots), PACKAGE = "languageserver")
+        result <- .Call("ls_query_match_rows", index$concrete, vm, params, as.double(budget), plan$render,
+            if (!is.null(roots)) as.integer(roots), syntax_query_row_cache, PACKAGE = "languageserver")
     } else {
         if (!is.null(roots)) stop("Row anchors require a concrete syntax tree")
-        result <- .Call("ls_query_match", index$resident, vm$code, vm$tests, vm$pool, arguments,
-            vm$seed, vm$projection, as.double(budget), plan$render, PACKAGE = "languageserver")
+        result <- .Call("ls_query_match", index$resident, vm, params, as.double(budget), plan$render,
+            syntax_query_row_cache, PACKAGE = "languageserver")
     }
     if (is.null(result)) return(list(status = "budget", rows = empty(), reason = "Query exhausted work budget"))
     list(status = "complete", rows = format_rows(result))
@@ -444,9 +434,11 @@ syntax_query_for_rows <- function(syntax) {
 }
 
 syntax_query_rows <- function(syntax, text, params = list(), roots = NULL) {
-    result <- syntax_query_run(syntax_query_compile(text), syntax_query_for_rows(syntax), params,
-        budget = 1e9, roots = roots)
-    if (identical(result$status, "complete")) result$rows
+    plan <- syntax_query_compile(text)
+    if (is.data.frame(syntax)) syntax <- syntax_parse_data(syntax)
+    if (is.null(syntax$parent_row)) return(NULL)
+    .Call("ls_query_select_rows", syntax, plan, params, roots, syntax_query_row_cache,
+        PACKAGE = "languageserver")
 }
 
 # Compile a single-column row selector for frequent scalar lookups. A plain
