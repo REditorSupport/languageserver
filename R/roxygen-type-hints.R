@@ -271,6 +271,12 @@ roxygen_function_row <- function(syntax, row, declaration = roxygen_declaration_
         rhs <- syntax_query_rows(syntax,
             "select(r_node(.next_code=r_node(c('EQ_SUB','EQ_FORMALS'), .next_code=r_node()@value)),
                 value=row(value))", roots = row)$value
+        if (is.null(rhs)) {
+            eq <- syntax_next_code_row(syntax, row)
+            if (!eq || !token[[eq]] %in% c("EQ_SUB", "EQ_FORMALS")) return(0L)
+            rhs <- syntax_next_code_row(syntax, eq)
+            if (!rhs) return(0L)
+        }
         if (length(rhs) != 1L) return(0L)
         row <- rhs[[1L]]
     } else {
@@ -313,7 +319,21 @@ roxygen_topic_declaration <- function(syntax, row) {
         .prev_code=absent(r_node()), .next_code=absent(r_node()))@x), at=row(x))", roots = row)
     if (length(empty$at)) return(list(doc_only = TRUE))
     binding <- syntax_query_rows(syntax, roxygen_topic_binding_query, roots = row)
-    if (length(binding$name) == 1L) return(list(binding = reference_symbol_names(binding$name)))
+    if (is.null(empty) || is.null(binding)) {
+        parts <- syntax_children(syntax, row)
+        parts <- parts[syntax$token[parts] != "COMMENT"]
+        if (length(parts) == 1L && syntax$token[[parts]] == "NULL_CONST") return(list(doc_only = TRUE))
+        if (length(parts) != 3L) return(list())
+        op <- syntax$text[[parts[[2L]]]]
+        target <- if (op %in% c("<-", "=")) parts[[1L]] else if (op == "->") parts[[3L]]
+        if (is.null(target)) return(list())
+        symbol <- syntax_children(syntax, target)
+        if (length(symbol) == 1L && syntax$token[[symbol]] == "SYMBOL") {
+            return(list(binding = reference_symbol_names(syntax$text[[symbol]])))
+        }
+    } else if (length(binding$name) == 1L) {
+        return(list(binding = reference_symbol_names(binding$name)))
+    }
     list()
 }
 

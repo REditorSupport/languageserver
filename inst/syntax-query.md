@@ -57,8 +57,27 @@ caches the index until a successful edit. Older snapshot handles retain their
 own immutable source. Package identity, dispatch, binding resolution and edit
 validation use the resulting syntax facts.
 
-The portable view declines malformed or unsupported input, source-map directives
-and unparenthesized mixed assignment precedence that differs between parsers.
+The cross-parser contract applies to valid R source supported by both
+adapters. Given the same UTF-8 source and sufficient budget, a portable query
+over that common subset returns the same normalized nodes, roles, spellings,
+half-open byte ranges and row order. Each adapter uses its selected parser's
+acceptance rules. For example, Tree-sitter can project the parameters in
+`function(a, a) a`, while the R parser rejects the duplicate formal and its
+index reports `unavailable`. A complete index describes the selected parser's
+syntax. Use the R parser when R acceptance is required. Unsupported projection
+shapes, source-map directives and unparenthesized mixed assignment precedence
+that differs between parsers also produce `unavailable`.
+
+The work budget covers candidate and VM traversal, predicate instructions and
+result materialization. Rendering costs one unit per projected cell plus one
+unit per full 64 bytes of each projected string. Sorting an unordered result
+charges one unit per row to initialize the order and one per row for each
+merge pass. Posting seeds can reduce the work required to obtain the same
+answer. The capture buffer is bounded separately. Result vectors and the
+logical bytes of their projected spellings together have a 64 MiB payload
+limit, counting repeated spellings for each output cell. Exhaustion returns
+`budget` with typed empty columns, including when it occurs during rendering.
+
 The concrete adapter retains the accepted parser's full rows for consumers
 that require exact R grammar behavior. The native retained-tree services can
 also supply bounded structural results before a worker accepts an edit.

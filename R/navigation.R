@@ -34,6 +34,15 @@ syntax_xml <- function(syntax) {
     xmlparsedata::xml_parse_data(data)
 }
 
+# Step over comment siblings in an accepted compact parse.
+syntax_next_code_row <- function(syntax, row) {
+    while (row) {
+        row <- syntax$next_sibling[[row]]
+        if (!row || syntax$token[[row]] != "COMMENT") break
+    }
+    row
+}
+
 #' Convert occurrences on each Unicode line in one batch
 #' @noRd
 syntax_unit_columns <- function(content, lines, start, end, non_ascii = NULL) {

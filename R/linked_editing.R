@@ -155,6 +155,21 @@ linked_editing_range_reply <- function(id, uri, workspace, document, point) {
                     .parent=r_node('expr', .next_code=r_node(c('LEFT_ASSIGN','EQ_ASSIGN'),
                         .next_code=r_node('expr', .child=r_node(c('FUNCTION', \"'\\\\\\\\'\")))@fn)))@name,
                     fn=row(fn), where=text(name) == param('symbol'))", list(symbol = symbol))$fn
+                if (is.null(functions)) {
+                    s <- syntax
+                    names <- s$order[s$token[s$order] == "SYMBOL" & s$text[s$order] == symbol]
+                    functions <- vapply(names, function(row) {
+                        lhs <- s$parent_row[[row]]
+                        if (!lhs || s$token[[lhs]] != "expr") return(0L)
+                        op <- syntax_next_code_row(s, lhs)
+                        if (!op || !s$token[[op]] %in% c("LEFT_ASSIGN", "EQ_ASSIGN")) return(0L)
+                        fn <- syntax_next_code_row(s, op)
+                        if (!fn || s$token[[fn]] != "expr") return(0L)
+                        children <- syntax_children(s, fn)
+                        if (any(s$token[children] %in% c("FUNCTION", r"('\\')"))) fn else 0L
+                    }, integer(1L))
+                    functions <- functions[functions > 0L]
+                }
             }
             functions <- functions[in_definition(syntax$line1[functions], syntax$col1[functions],
                 syntax$line2[functions], syntax$col2[functions])]
@@ -164,6 +179,11 @@ linked_editing_range_reply <- function(id, uri, workspace, document, point) {
         formals <- syntax_query_rows(syntax,
             "select(r_node(.child=r_node('SYMBOL_FORMALS')@formal), at=row(formal), name=text(formal))",
             roots = fn)
+        if (is.null(formals)) {
+            rows <- syntax_children(syntax, fn)
+            rows <- rows[syntax$token[rows] == "SYMBOL_FORMALS"]
+            formals <- data.frame(at = rows, name = syntax$text[rows])
+        }
         linked <- list()
         for (i in seq_len(nrow(formals))) {
             name <- formals$name[[i]]
