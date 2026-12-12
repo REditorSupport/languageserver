@@ -2,23 +2,19 @@
 index_cache_version <- 31L
 
 index_file_info <- function(paths) {
-    if (.Platform$OS.type != "windows") return(file.info(paths, extra_cols = FALSE))
-
-    # Base R's Windows ctime is the creation time. libuv reports the
-    # filesystem's ChangeTime independently of creation and last write.
-    info <- fs::file_info(paths, fail = FALSE)
-    ctime <- as.numeric(info$change_time)
-    ctime[!is.finite(ctime) | ctime <= 0] <- NA_real_
-    result <- data.frame(size = as.numeric(info$size), isdir = info$type == "directory",
-        mtime = as.numeric(info$modification_time), ctime = ctime)
-    # fs stats the link itself. Use the target's size/mtime for discovery
-    # and validate its source hash whenever a summary crosses a cache boundary.
-    links <- which(info$type %in% "symlink")
-    if (length(links)) {
-        target <- file.info(paths[links], extra_cols = FALSE)
-        result[links, ] <- list(target$size, target$isdir, as.numeric(target$mtime), NA_real_)
+    info <- file.info(paths, extra_cols = FALSE)
+    if (.Platform$OS.type == "windows" && length(paths)) {
+        # Keep base R's exact mtime for callers comparing workspace and disk
+        # records. On Windows only ctime needs replacing: base reports creation
+        # time, while libuv reads the filesystem's independent ChangeTime.
+        native <- fs::file_info(paths, fail = FALSE)
+        ctime <- as.numeric(native$change_time)
+        # libuv stats the link itself. Verify the target content by hash when
+        # its change time is unavailable.
+        ctime[!is.finite(ctime) | ctime <= 0 | native$type %in% "symlink"] <- NA_real_
+        info$ctime <- .POSIXct(ctime)
     }
-    result
+    info
 }
 
 # Use the fast codec when the running R supports it. Older R installations
