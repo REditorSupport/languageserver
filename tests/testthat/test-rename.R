@@ -367,3 +367,20 @@ test_that("workspace rename checks names visible through source dependencies", {
     expect_equal(change("occupied")$error$code, ErrorCodes$RequestFailed)
     expect_setequal(names(change("isolated")$result$changes), c(decl$uri, main$uri))
 })
+
+
+test_that("rename scope recovery retains the nearest complete function when a query exhausts", {
+    parsed <- provider_fixture("outer <- function(x) { inner <- function() x; inner() }")$document$parse_data
+    s <- parsed$syntax_data
+    reads <- which(s$token == "SYMBOL" & s$text == "x")
+    functions <- which(s$function_close > 0L)
+    expect_length(functions, 2L)
+    # Retained partial syntax may carry an incomplete innermost scope.
+    inner <- functions[which.max(s$order_rank[functions])]
+    s$function_close[[inner]] <- 0L
+    outer <- setdiff(functions, inner)
+    expect_identical(rename_binding_scopes(s, reads), outer)
+    state <- local_exhaust_queries(function(text, caller) identical(caller, rename_binding_scopes))
+    expect_identical(rename_binding_scopes(s, reads), outer)
+    expect_gt(state$count, 0L)
+})

@@ -48,6 +48,17 @@ rename_binding_scopes <- function(syntax, rows) {
     if (!length(pending)) return(scopes)
     hits <- syntax_query_rows(syntax, "select(r_node(.ancestor=r_node()@scope)@site,
         site=row(site), scope=row(scope))", roots = rows[pending])
+    if (is.null(hits)) {
+        # Reconstruct the nearest complete enclosing function in one preorder
+        # pass, even when the requested rows share long ancestor chains.
+        enclosing <- integer(length(syntax$parent_row))
+        for (row in syntax$order) {
+            parent <- syntax$parent_row[[row]]
+            if (parent) enclosing[[row]] <- if (syntax$function_close[[parent]] > 0L) parent else enclosing[[parent]]
+        }
+        scopes[pending] <- enclosing[rows[pending]]
+        return(scopes)
+    }
     valid <- hits[syntax$function_close[hits$scope] > 0L, , drop = FALSE]
     valid <- valid[order(syntax$order_rank[valid$scope], decreasing = TRUE), , drop = FALSE]
     scopes[pending] <- c(0L, valid$scope)[match(rows[pending], valid$site, nomatch = 0L) + 1L]

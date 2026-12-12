@@ -329,6 +329,12 @@ prepare_call_hierarchy_reply <- function(id, uri, workspace, document, point) {
     )
 }
 
+# Compact columns for legacy snapshots without the normal call-site index.
+call_hierarchy_syntax_spans <- function(syntax, rows) {
+    data.frame(name = syntax$text[rows], l = syntax$line1[rows], c = syntax$col1[rows],
+        el = syntax$line2[rows], ec = syntax$col2[rows])
+}
+
 #' @inheritParams server-objects
 #' @noRd
 call_hierarchy_incoming_calls_reply <- function(id, workspace, item) {
@@ -354,6 +360,10 @@ call_hierarchy_incoming_calls_reply <- function(id, workspace, item) {
         calls <- syntax_query_rows(syntax, "select(r_node('SYMBOL_FUNCTION_CALL')@fn,
             l=line(fn), c=col(fn), el=end_line(fn), ec=end_col(fn), where=text(fn) == param('name'))",
             list(name = item$name))
+        if (is.null(calls)) {
+            rows <- syntax$order[syntax$token[syntax$order] == "SYMBOL_FUNCTION_CALL" & syntax$text[syntax$order] == item$name]
+            calls <- call_hierarchy_syntax_spans(syntax, rows)
+        }
         defns <- workspace$get_definitions_for_uri(doc_uri)
 
         for (defn in defns) {
@@ -508,6 +518,12 @@ call_hierarchy_outgoing_calls_reply <- function(id, workspace, item) {
         where=(line(fn) > param('first') | (line(fn) == param('first') & col(fn) >= param('start'))) &
             (end_line(fn) < param('last') | (end_line(fn) == param('last') & end_col(fn) <= param('end'))))",
         list(first = line1, start = col1, last = line2, end = col2))
+    if (is.null(symbols)) {
+        rows <- syntax$order[syntax$token[syntax$order] == "SYMBOL_FUNCTION_CALL"]
+        rows <- rows[(syntax$line1[rows] > line1 | syntax$line1[rows] == line1 & syntax$col1[rows] >= col1) &
+                (syntax$line2[rows] < line2 | syntax$line2[rows] == line2 & syntax$col2[rows] <= col2)]
+        symbols <- call_hierarchy_syntax_spans(syntax, rows)
+    }
     out_calls <- collections::dict()
     for (i in seq_len(nrow(symbols))) {
         symbol_point <- list(row = symbols$l[[i]] - 1, col = symbols$c[[i]])
