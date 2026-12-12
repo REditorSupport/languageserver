@@ -184,6 +184,71 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 }
             }
         },
+        package_metadata_pending = function(uris) {
+            for (manager in list(self$resolve_task_manager, self$member_task_manager)) {
+                if (is.function(manager$has_work) && manager$has_work() && is.function(manager$has) &&
+                        any(vapply(uris, manager$has, logical(1L)))) return(TRUE)
+            }
+            FALSE
+        },
+        wait_display_sources = function(request, workspace, document, needed, reference_scan, wait_metadata = TRUE) {
+            pending <- character()
+            for (peer in needed) {
+                available <- private$package_source_ready(request, workspace, peer)
+                if (is.null(available)) return(NULL)
+                if (!available) {
+                    pending <- c(pending, peer)
+                    if (length(pending) >= 8L) break
+                }
+            }
+            if (length(pending)) {
+                reference_scan$display_waiting <- pending
+                return(FALSE)
+            }
+            sources <- unique(c(document$uri, needed))
+            if (wait_metadata && length(needed)) {
+                aliases <- workspace_s4_open_uris(workspace, document$uri, workspace$documents$keys())
+                sources <- union(sources, unname(aliases[names(aliases) %in% needed]))
+            }
+            if ((wait_metadata && private$package_metadata_pending(sources)) ||
+                    isTRUE(attr(needed, "recheck"))) {
+                reference_scan$display_waiting <- sources
+                return(FALSE)
+            }
+            # A top-level extract reserves a name across the workspace. The
+            # provider checks for a settled index before offering that edit.
+            if (identical(request$method, "textDocument/codeAction") &&
+                    !identical(request$params$range$start, request$params$range$end) &&
+                    code_action_kind_requested(CodeActionKind$RefactorExtract, request$params$context$only) &&
+                    (!workspace$index$complete() || isTRUE(workspace$index$worker_running))) return(FALSE)
+            TRUE
+        },
+        # A presentation request with ambiguous bindings can need its whole
+        # package. Admit a bounded batch only while this request is alive.
+        # A cancelled viewport must not switch how the workspace indexes
+        # subsequent sources or continue scheduling the rest of the package.
+        wait_display_scope = function(request, workspace, document, scan) {
+            index <- workspace$index
+            if (!index$catalog_complete() || any(vapply(scan$scope_waiting, index$document_pending, logical(1L)))) return(FALSE)
+            peers <- package_display_scope(index, document$uri, references = TRUE)
+            loaded <- workspace$documents$keys()
+            open <- workspace_s4_open_uris(workspace, document$uri, loaded)
+            missing <- setdiff(peers, c(loaded, names(open)))
+            if (length(missing)) {
+                missing <- missing[!vapply(missing, index$parse_failed, logical(1L))]
+                batch <- utils::head(missing, 8L)
+                if (length(batch)) {
+                    if (is.null(scan$scope_waiting)) {
+                        logger$info("Preparing package sources for request:", list(method = request$method,
+                                uri = document$uri, range = request$params$range, remaining = length(missing)))
+                    }
+                    for (peer in batch) private$queue_workspace_document(workspace, peer)
+                    scan$scope_waiting <- batch
+                    return(FALSE)
+                }
+            }
+            index$complete() && !private$package_metadata_pending(c(document$uri, peers, unname(open[names(open) %in% peers])))
+        },
         package_request_ready = function(request, workspace, document, reference_scan = NULL, missing_read = FALSE) {
             index <- workspace$index
             if (is.null(document) && !is.null(request$params$textDocument$uri)) {
@@ -246,11 +311,10 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 }
                 if (!missing_read || !is.null(parsed$definitions[[name]])) return(TRUE)
                 if (!index$catalog_complete()) return(FALSE)
-                # No source declaration supplied the missing name. Loading
-                # the remaining attachments may enrich a later request; their
-                # metadata is not a prerequisite for an ordinary editor reply.
-                private$load_package_context(workspace, request)
-                return(TRUE)
+                # A peer attachment can supply this name. Look up only sources
+                # that could affect the binding while the request is pending.
+                needed <- package_display_sources(workspace, document, name)
+                return(private$wait_display_sources(request, workspace, document, needed, reference_scan))
             }
             context <- package_request_uses_context(request, document, self$ClientCapabilities, workspace)
             if (is.na(context)) {
@@ -258,8 +322,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             } else if (!context) {
                 return(TRUE)
             }
-            if (request$method %in% c("textDocument/references", "textDocument/rename", "codeLens/resolve")) {
-                if (request$method != "codeLens/resolve" && !is.null(document) && !is.null(request$params$position)) {
+            if (request$method %in% c("textDocument/references", "textDocument/rename")) {
+                if (!is.null(document) && !is.null(request$params$position)) {
                     if (is.null(document$parse_failure) && !identical(document$version, document$parse_data$version)) return(FALSE)
                     formal <- package_reference_formal_scope(document, request$params$position)
                     if (identical(formal, "document")) return(TRUE)
@@ -281,11 +345,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 # before publishing, including any newly relevant files.
                 if (!is.null(reference_scan) &&
                         any(vapply(reference_scan$waiting, index$document_pending, logical(1L)))) return(FALSE)
-                candidates <- if (request$method == "codeLens/resolve") {
-                    package_lens_candidates(workspace, document, request$params)
-                } else {
-                    package_reference_candidates(workspace, document, request$params)
-                }
+                candidates <- package_reference_candidates(workspace, document, request$params)
                 if (!is.null(candidates)) {
                     for (uri in candidates) private$queue_workspace_document(workspace, uri)
                     waiting <- candidates[vapply(candidates, index$document_pending, logical(1L))]
@@ -297,40 +357,23 @@ LanguageServer <- R6::R6Class("LanguageServer",
                         self$deliver(ResponseErrorMessage$new(request$id, "InternalError", "Could not parse a required reference source"))
                         return(NULL)
                     }
-                    # References and Rename have already satisfied their index
-                    # dependency. CodeLens can simply enter its normal handler.
-                    if (request$method != "codeLens/resolve") reference_scan$verified <- TRUE
+                    reference_scan$verified <- TRUE
                     return(TRUE)
                 }
             }
-            if (identical(request$method, "textDocument/inlayHint") && identical(index$package_documents, "catalog")) {
+            display <- request$method %in% c("textDocument/inlayHint", "textDocument/documentLink", "textDocument/codeAction",
+                "textDocument/codeLens", "codeLens/resolve")
+            if (display && identical(index$package_documents, "catalog") && !is.null(document)) {
                 if (!index$catalog_complete()) return(FALSE)
-                metadata_pending <- function(uris) {
-                    for (manager in list(self$resolve_task_manager, self$member_task_manager)) {
-                        if (is.function(manager$has_work) && manager$has_work() && is.function(manager$has) &&
-                                any(vapply(uris, manager$has, logical(1L)))) return(TRUE)
-                    }
-                    FALSE
-                }
-                # Remember outstanding work, then reclassify the viewport before
-                # delivery. Settings, NAMESPACE or owners can change during a wait.
-                waiting <- reference_scan$inlay_waiting
+                # Reclassify after outstanding work finishes: an edit, a new
+                # attachment or a settings change can affect the dependency set.
+                waiting <- reference_scan$display_waiting
                 if (length(waiting) && (any(vapply(waiting, index$document_pending, logical(1L))) ||
-                            metadata_pending(waiting))) return(FALSE)
-                needed <- inlay_package_sources(workspace, document, request$params$range)
+                            private$package_metadata_pending(waiting))) return(FALSE)
+                needed <- package_display_request_sources(request, workspace, document, self$ClientCapabilities)
                 if (!is.null(needed)) {
-                    ready <- TRUE
-                    for (peer in needed) {
-                        available <- private$package_source_ready(request, workspace, peer)
-                        if (is.null(available)) return(NULL)
-                        ready <- ready && available
-                    }
-                    sources <- unique(c(document$uri, needed))
-                    if (!ready || metadata_pending(sources)) {
-                        if (!is.null(reference_scan)) reference_scan$inlay_waiting <- sources
-                        return(FALSE)
-                    }
-                    return(TRUE)
+                    return(private$wait_display_sources(request, workspace, document, needed, reference_scan,
+                            wait_metadata = !identical(request$method, "codeLens/resolve")))
                 }
             }
             if (identical(index$package_documents, "catalog") ||
@@ -349,6 +392,10 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     if (!length(target)) return(TRUE)
                     return(private$package_source_ready(request, workspace, target))
                 }
+            }
+            if (identical(index$package_documents, "catalog") && !is.null(document) &&
+                    request$method %in% package_display_methods) {
+                return(private$wait_display_scope(request, workspace, document, reference_scan))
             }
             private$load_package_context(workspace, request)
             if (!index$complete()) return(FALSE)
@@ -407,8 +454,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     return(TRUE)
                 }
             }
-            reference_scan <- if (request$method %in% c("textDocument/references", "textDocument/rename",
-                    "codeLens/resolve", "textDocument/inlayHint")) {
+            reference_scan <- if (request$method %in% c("textDocument/references", "textDocument/rename", package_display_methods)) {
                 new.env(parent = emptyenv())
             }
             # Visible lenses can arrive in a burst. Their package-candidate
