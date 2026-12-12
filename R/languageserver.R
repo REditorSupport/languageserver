@@ -165,11 +165,13 @@ LanguageServer <- R6::R6Class("LanguageServer",
             private$queue_workspace_document(workspace, uri, request)
             !workspace$index$document_pending(uri)
         },
-        load_package_context = function(workspace) {
+        load_package_context = function(workspace, request) {
             index <- workspace$index
             if (identical(index$package_documents, "catalog")) {
                 index$package_documents <- "loading"
                 peers <- index$active_package_source_uris()
+                logger$info("Promoting package catalog:", list(method = request$method,
+                        document = request$params$textDocument$uri %s3_or% request$params$data$uri, files = length(peers)))
                 if (length(peers)) {
                     # Validating every file here would run on the request
                     # handler's stack. Admit peers in the normal loader slice.
@@ -247,7 +249,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 # No source declaration supplied the missing name. Loading
                 # the remaining attachments may enrich a later request; their
                 # metadata is not a prerequisite for an ordinary editor reply.
-                private$load_package_context(workspace)
+                private$load_package_context(workspace, request)
                 return(TRUE)
             }
             context <- package_request_uses_context(request, document, self$ClientCapabilities, workspace)
@@ -301,6 +303,36 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     return(TRUE)
                 }
             }
+            if (identical(request$method, "textDocument/inlayHint") && identical(index$package_documents, "catalog")) {
+                if (!index$catalog_complete()) return(FALSE)
+                metadata_pending <- function(uris) {
+                    for (manager in list(self$resolve_task_manager, self$member_task_manager)) {
+                        if (is.function(manager$has_work) && manager$has_work() && is.function(manager$has) &&
+                                any(vapply(uris, manager$has, logical(1L)))) return(TRUE)
+                    }
+                    FALSE
+                }
+                # Remember outstanding work, then reclassify the viewport before
+                # delivery. Settings, NAMESPACE or owners can change during a wait.
+                waiting <- reference_scan$inlay_waiting
+                if (length(waiting) && (any(vapply(waiting, index$document_pending, logical(1L))) ||
+                            metadata_pending(waiting))) return(FALSE)
+                needed <- inlay_package_sources(workspace, document, request$params$range)
+                if (!is.null(needed)) {
+                    ready <- TRUE
+                    for (peer in needed) {
+                        available <- private$package_source_ready(request, workspace, peer)
+                        if (is.null(available)) return(NULL)
+                        ready <- ready && available
+                    }
+                    sources <- unique(c(document$uri, needed))
+                    if (!ready || metadata_pending(sources)) {
+                        if (!is.null(reference_scan)) reference_scan$inlay_waiting <- sources
+                        return(FALSE)
+                    }
+                    return(TRUE)
+                }
+            }
             if (identical(index$package_documents, "catalog") ||
                     request$method %in% c("textDocument/completion", "textDocument/definition")) {
                 if (identical(request$method, "textDocument/definition") && !is.null(document) &&
@@ -318,7 +350,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     return(private$package_source_ready(request, workspace, target))
                 }
             }
-            private$load_package_context(workspace)
+            private$load_package_context(workspace, request)
             if (!index$complete()) return(FALSE)
             # A closed source can attach a package that supplies another
             # document's bare name or member. Finish those newly demanded
@@ -375,7 +407,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     return(TRUE)
                 }
             }
-            reference_scan <- if (request$method %in% c("textDocument/references", "textDocument/rename", "codeLens/resolve")) {
+            reference_scan <- if (request$method %in% c("textDocument/references", "textDocument/rename",
+                    "codeLens/resolve", "textDocument/inlayHint")) {
                 new.env(parent = emptyenv())
             }
             # Visible lenses can arrive in a burst. Their package-candidate

@@ -427,3 +427,28 @@ test_that("server syntax fingerprints retain source semantics without captured e
     expect_false(identical(hash(first), hash(make("function(x = 2L) { x + 2L }", "copy.R", "two"))))
     expect_false(identical(hash(first), hash(make("function(x = 1L) { x - 2L }", "copy.R", "two"))))
 })
+
+test_that("S3 validation fingerprints canonical syntax together with its binding", {
+    make <- function(source, filename) {
+        scope <- new.env(parent = baseenv())
+        srcrefs <- srcfilecopy(filename, source)
+        eval(parse(text = source, srcfile = srcrefs, keep.source = TRUE), envir = scope)
+    }
+    text <- "function(x, digits = 1L, ...) { on.exit(invisible(NULL)); x + 1L }"
+    method <- make(text, "first.R")
+    copied <- make(text, "copy.R")
+    record <- function(fn, owner = "stats", kind = "value") {
+        binding <- list(kind = kind, owner = owner, foreign_environment = FALSE, syntax = fn, primitive = NULL)
+        package_metadata_validation_record(binding, "method")
+    }
+    initial <- record(method)
+    expect_identical(record(compiler::cmpfun(copied)), initial)
+    method(2L)
+    expect_identical(record(method), initial)
+    expect_false(identical(record(method, owner = "utils"), initial))
+    expect_false(identical(record(method, kind = "active"), initial))
+    formals(copied)$digits <- 3L
+    expect_false(identical(record(copied), initial))
+    body(method) <- quote(x + 2L)
+    expect_false(identical(record(method), initial))
+})

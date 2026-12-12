@@ -1153,6 +1153,7 @@ parse_callback <- function(self, uri, version, parse_data, source_content = NULL
         return(NULL)
     }
 
+    if (isTRUE(parse_data$closed_cache_hit)) logger$info("Closed parse restored from disk:", uri)
     parse_data$version <- version
     doc$parse_failure <- NULL
     old_parse_data <- doc$parse_data
@@ -1632,8 +1633,14 @@ resolve_member_task <- function(self, uri, document, packages, namespace_package
         target = package_call(member_resolve_packages),
         args = list(pkgs = packages, lib_paths = state$request$lib_paths, namespace_packages = namespace_packages,
             prepare = TRUE, prepare_s3 = FALSE, known_members = known, cache_dir = state$request$cache_dir,
-            member_packages = member_packages),
+            member_packages = member_packages,
+            report_cache = isTRUE(lsp_settings$get("debug")) || isTRUE(lsp_settings$get("trace"))),
         callback = function(result) {
+            if (!is.null(result$cache_observations)) {
+                # Log once per finished worker before sharing with subscribers.
+                logger$info("Member metadata cache outcomes:", result$cache_observations)
+                result$cache_observations <- NULL
+            }
             if (is.null(sharing)) callback(result) else sharing$complete(result)
         },
         error = function(e) {

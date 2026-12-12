@@ -179,3 +179,17 @@ The runner copies the sources and uses a private disk cache for each round.
 R_LANGSVR_POOL_SIZE=2 python3 inst/benchmarks/workspace-reopen.py \
     --baseline BASE_LIB --candidate CANDIDATE_LIB --rounds 2 --package PACKAGE_SOURCE
 ```
+
+## Reopening a project with editor tabs
+
+Use repeated `--open FILE` arguments to restore package-relative buffers in
+`workspace-reopen.py`. Add `--inlay-range START END` to request hints on the
+first buffer before the index is ready, using a zero-based, half-open line
+range. The harness checks workspace-symbol locations and compares hint
+positions and labels across revisions.
+
+The optional `--metadata-idle` measurement ends once the requested editors
+have opened, the inlay reply has arrived, and the source, resolve and member
+queues have settled. The source-only measurement records the last transition
+to an idle source index within the same run. A package metadata worker may
+need to validate live R bindings even when its model is already on disk.
