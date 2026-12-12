@@ -111,6 +111,12 @@ source_link_bindings_current <- function(bindings, workspace, document) {
 source_document_link_ranges <- function(strings, document, syntax, workspace) {
     names <- syntax_query_rows(syntax, "select(r_node('SYMBOL_FUNCTION_CALL',
         .text=c('source', 'sys.source'), .parent=r_node(.parent=r_node()@call))@f, at=row(f), call=row(call))")
+    if (is.null(names)) {
+        at <- syntax$order[syntax$token[syntax$order] == "SYMBOL_FUNCTION_CALL" & syntax$text[syntax$order] %in% c("source", "sys.source")]
+        at <- at[syntax$parent_row[at] > 0L]
+        call <- syntax$parent_row[syntax$parent_row[at]]
+        names <- data.frame(at = at[call > 0L], call = call[call > 0L])
+    }
     spans <- list()
     owners <- new.env(parent = emptyenv())
     view <- if (nrow(names)) member_workspace_view(workspace, document)

@@ -107,8 +107,19 @@ range_provider_parse_data <- function(data, content, syntax = NULL) {
 # Extract call heads and direct argument slots once for the viewport providers.
 # An empty argument occupies a slot, including the sole slot in f().
 viewport_syntax_matches <- function(syntax, data) {
+    matches <- viewport_query_matches(syntax, data)
+    if (!is.null(matches)) return(matches)
+    index <- .Call("range_provider_fallback_c", syntax, PACKAGE = "languageserver")
+    index$variable <- index$variable[order(syntax$order_rank[index$variable])]
+    index$member <- as.logical(index$member)
+    index$implicit_argument <- as.logical(index$implicit_argument)
+    index
+}
+
+viewport_query_matches <- function(syntax, data) {
     variables <- syntax_query_rows(syntax, "select(r_node(c('SYMBOL', 'SYMBOL_FORMALS'),
         .prev_code=absent(r_node(c(\"'$'\", \"'@'\", 'NS_GET', 'NS_GET_INT'))))@v, at=row(v))")$at
+    if (is.null(variables)) return(NULL)
     calls <- syntax_query_rows(syntax, "select(r_node(\"'('\",
         .prev_code=r_node(c('expr','expr_or_assign_or_help'), .prev=absent(r_node()),
             .child=either(r_node('SYMBOL_FUNCTION_CALL')@name,
@@ -118,19 +129,24 @@ viewport_syntax_matches <- function(syntax, data) {
         .parent=r_node(c('expr', 'expr_or_assign_or_help'),
             .child=r_node(\"')'\"))@call)@open,
         call=row(call), open=row(open), head=row(head), name=row(name))")
+    if (is.null(calls)) return(NULL)
     # Parser row order is part of the serialized argument/call index.
     if (is.unsorted(calls$call)) calls <- calls[order(calls$call), , drop = FALSE]
     if (anyDuplicated(calls$call)) calls <- calls[!duplicated(calls$call, fromLast = TRUE), , drop = FALSE]
     namespaces <- syntax_query_rows(syntax, "select(r_node(.child=r_node('SYMBOL_PACKAGE')@pkg)@head,
         head=row(head), pkg=row(pkg))", roots = calls$head)
+    if (is.null(namespaces)) return(NULL)
     pkg <- namespaces$pkg[match(calls$head, namespaces$head)]
     members <- syntax_query_rows(syntax, "select(r_node(.child=r_node(c(\"'$'\", \"'@'\", 'LBB')))@head,
         head=row(head))", roots = calls$head)
+    if (is.null(members)) return(NULL)
     pipes <- syntax_query_rows(syntax, "select(r_node(.prev_code=r_node(c('PIPE','SPECIAL'),
         .text=c('|>','%>%','%<>%','%T>%'))@op)@call, call=row(call), op=row(op))", roots = calls$call)
+    if (is.null(pipes)) return(NULL)
     pipe <- pipes$op[match(calls$call, pipes$call)]
     parts <- syntax_query_rows(syntax, "select(r_node(.child=r_node()@part)@call,
         call=row(call), part=row(part), where=kind(part) != 'COMMENT')", roots = calls$call)
+    if (is.null(parts)) return(NULL)
     part_call <- match(parts$call, calls$call)
     # Each capture group is already in source order. Only reorder entire
     # groups when the parser's call rows and physical preorder differ.
@@ -161,6 +177,7 @@ viewport_syntax_matches <- function(syntax, data) {
     leaves <- syntax_query_rows(syntax, "select(r_node(c('expr','expr_or_assign_or_help'),
         .child=r_node(c('SYMBOL','PLACEHOLDER'), .prev=absent(r_node()),
             .next=absent(r_node()))@leaf)@value, value=row(value), leaf=row(leaf))", roots = last[present])
+    if (is.null(leaves)) return(NULL)
     leaf <- leaves$leaf[match(last, leaves$value)]
     plain <- which(first == last & !is.na(leaf) & data$token[leaf] == "SYMBOL")
     symbol[plain] <- leaf[plain]
@@ -198,6 +215,11 @@ viewport_parse_index <- function(parsed, content) {
 range_provider_strings <- function(data) {
     literals <- syntax_query_rows(data, "select(r_node('STR_CONST')@s,
         line=line(s), col1=col(s), col2=end_col(s), where=line(s) == end_line(s))")
+    if (is.null(literals)) {
+        rows <- which(data$token == "STR_CONST" & data$line1 == data$line2)
+        if (length(rows)) rows <- rows[order(data$line1[rows], data$col1[rows])]
+        literals <- list(line = data$line1[rows], col1 = data$col1[rows], col2 = data$col2[rows])
+    }
     width <- literals$col2 - literals$col1
     keep <- which(width > 1L & width <= 256L)
     list(line = as.integer(literals$line[keep]), col1 = as.integer(literals$col1[keep]),
