@@ -34,6 +34,15 @@ syntax_xml <- function(syntax) {
     xmlparsedata::xml_parse_data(data)
 }
 
+# Step over comment siblings in an accepted compact parse.
+syntax_next_code_row <- function(syntax, row) {
+    while (row) {
+        row <- syntax$next_sibling[[row]]
+        if (!row || syntax$token[[row]] != "COMMENT") break
+    }
+    row
+}
+
 #' Convert occurrences on each Unicode line in one batch
 #' @noRd
 syntax_unit_columns <- function(content, lines, start, end, non_ascii = NULL) {
@@ -247,8 +256,12 @@ navigation_argument_call <- function(syntax, row) {
 
 # A function's direct formals exclude parameters of nested functions.
 navigation_formals <- function(syntax, declaration) {
-    syntax_query_rows(syntax, "select(r_node(.child=r_node('SYMBOL_FORMALS')@arg),
+    result <- syntax_query_rows(syntax, "select(r_node(.child=r_node('SYMBOL_FORMALS')@arg),
         formal=row(arg), name=text(arg))", roots = declaration)
+    if (!is.null(result)) return(result)
+    children <- syntax_children(syntax, declaration)
+    formals <- children[syntax$token[children] == "SYMBOL_FORMALS"]
+    data.frame(formal = formals, name = syntax$text[formals], stringsAsFactors = FALSE)
 }
 
 navigation_bare_symbol <- function(syntax, row) {

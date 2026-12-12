@@ -262,8 +262,8 @@ test_that("streamed language object selectors agree with native indexed joins", 
         "select(r_node('call', .text='<-', .ancestor=absent(r_node('call', .text='function')))@x, x=row(x))",
         "select(r_node('qualified_call')@x, x=row(x))"
     )) {
-        plan <- syntax_query_compile(query)
-        out <- syntax_query_run(plan, index)$rows[[1L]]
+        plan <- syntax_query_plan(query)
+        out <- syntax_query_execute(plan, index)$rows[[1L]]
         if (plan$render[[2L]] == 8L) out <- index$objects[out]
         expect_identical(syntax_language_select(expr, query), out)
     }

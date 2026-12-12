@@ -266,3 +266,12 @@ test_that("direct child-pair projections preserve root order, multiplicity and g
         for (roots in cases) expect_identical(select(syntax, roots), syntax_query_rows(syntax, q, roots = roots))
     }
 })
+
+test_that("lowered child pairs check result size before copying the selected slice", {
+    # Supply compact integer sequences for the index columns. The requested
+    # first anchor alone would fill two columns beyond the projected-cell cap.
+    n <- as.integer(2^23 + 2)
+    syntax <- list(child_start = seq_len(n), child_end = (n - 1L):0L,
+        children = 2L:n, order_rank = seq_len(n))
+    expect_null(syntax_direct_parts(syntax, 1L))
+})

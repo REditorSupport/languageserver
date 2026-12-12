@@ -46,6 +46,12 @@ member_function_parts <- function(data) {
     rows <- syntax_query_rows(data, r"(select(
         r_node(c('FUNCTION',"'\\\\'"), .parent=r_node(.child=r_node('expr')@part)@fn),
         owner=row(fn), part=row(part)))")
+    if (is.null(rows)) {
+        syntax <- if (is.data.frame(data)) syntax_parse_data(data) else data
+        owners <- syntax$parent_row[syntax$token %in% c("FUNCTION", r"('\\')") & syntax$parent_row > 0L]
+        part <- syntax$order[syntax$token[syntax$order] == "expr" & syntax$parent_row[syntax$order] %in% owners]
+        rows <- list(part = part, owner = syntax$parent_row[part])
+    }
     groups <- split(rows$part, rows$owner)
     for (key in names(groups)) {
         selected <- groups[[key]]
