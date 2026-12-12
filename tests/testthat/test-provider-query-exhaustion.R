@@ -93,3 +93,12 @@ test_that("provider and parse-worker responses survive exhausted syntax projecti
     expect_identical(read(), expected)
     expect_gt(state$count, 5L)
 })
+
+test_that("an exhausted child-pair reader preserves the viewport index", {
+    lines <- "outer(inner(1L), name = 2L)"
+    data <- utils::getParseData(parse(text = lines, keep.source = TRUE))
+    syntax <- syntax_parse_data(data)
+    expected <- range_provider_parse_data(data, lines, syntax)
+    local_mocked_bindings(syntax_direct_parts = function(...) NULL)
+    expect_identical(range_provider_parse_data(data, lines, syntax), expected)
+})

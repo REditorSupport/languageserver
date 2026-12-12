@@ -1085,7 +1085,18 @@ SEXP ls_query_children(SEXP starts, SEXP ends, SEXP children, SEXP root) {
     if (first < 1 || last < first - 1 || last > XLENGTH(children)) Rf_error("Invalid child interval");
     int n = last - first + 1;
     SEXP result = PROTECT(Rf_allocVector(INTSXP, n));
-    if (n) memcpy(INTEGER(result), INTEGER(children) + first - 1, n * sizeof(int));
+    if (n) {
+        int *out = INTEGER(result);
+        const int *input = INTEGER(children) + first - 1;
+        while (n > 16384) {
+            memcpy(out, input, 16384 * sizeof(int));
+            R_CheckUserInterrupt();
+            out += 16384;
+            input += 16384;
+            n -= 16384;
+        }
+        memcpy(out, input, (size_t)n * sizeof(int));
+    }
     UNPROTECT(1);
     return result;
 }
