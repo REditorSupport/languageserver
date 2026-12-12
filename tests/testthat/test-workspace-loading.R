@@ -389,7 +389,10 @@ test_that("reopen accepts unchanged snapshots without resaving or reindexing the
     old <- cold
     old$version <- 29L
     old$settings <- NULL
-    old$summaries <- lapply(old$summaries, function(s) { s$ctime <- NULL; s })
+    old$summaries <- lapply(old$summaries, function(s) {
+        s$ctime <- NULL
+        s
+    })
     saveRDS(old, cache)
     stamp <- file.info(path[[2L]])$mtime
     writeLines("other <- 2", path[[2L]])
@@ -429,6 +432,84 @@ test_that("persistent summaries are scoped to the hint configuration", {
     current$discover()
     expect_identical(current$restored_count, 0L)
     expect_identical(unname(current$pending), path_to_uri(file))
+})
+
+test_that("restoring a disk summary detects an in-place edit with the original size and mtime", {
+    workspace_loading_settings(index_mode = "full", index_persistent_cache = TRUE)
+    root <- withr::local_tempdir()
+    path <- file.path(root, c("stable.R", "edited.R"))
+    stamp <- as.POSIXct("2024-01-01", tz = "UTC")
+    cache <- file.path(root, "index.rds")
+    index <- WorkspaceIndex$new(root, cache_path = cache)
+    for (file in path) {
+        writeLines("first <- 1", file)
+        Sys.setFileTime(file, stamp)
+        index$update_path(file)
+    }
+    index$save_cache()
+    before <- file.info(path)[c("size", "mtime")]
+    writeLines("other <- 2", path[[2L]])
+    Sys.setFileTime(path[[2L]], stamp)
+    expect_identical(file.info(path)[c("size", "mtime")], before)
+
+    reopen <- function() {
+        restored <- WorkspaceIndex$new(root, cache_path = cache)
+        restored$discover()
+        expect_identical(restored$restored_count, 1L)
+        expect_identical(unname(restored$pending), path_to_uri(path[[2L]]))
+        expect_null(restored$summaries$get(path_to_uri(path[[2L]]), NULL))
+    }
+    reopen()
+
+    # A schema-30 creation time that happens to equal today's ChangeTime is
+    # still unverified on Windows. Only the content can certify that entry.
+    if (.Platform$OS.type == "windows") {
+        old <- readRDS(cache)
+        old$version <- 30L
+        old$summaries <- lapply(old$summaries, function(s) {
+            s$ctime <- index_file_info(s$path)$ctime[[1L]]
+            s
+        })
+        saveRDS(old, cache)
+        reopen()
+    }
+})
+
+test_that("files without a change time are verified by content at worker handoff", {
+    workspace_loading_settings(index_mode = "full", index_persistent_cache = TRUE)
+    stat <- index_file_info
+    local_mocked_bindings(index_file_info = function(paths) {
+        info <- stat(paths)
+        info$ctime[] <- NA_real_
+        info
+    })
+    root <- withr::local_tempdir()
+    path <- file.path(root, "target.R")
+    stamp <- as.POSIXct("2024-01-01", tz = "UTC")
+    writeLines("first <- 1", path)
+    Sys.setFileTime(path, stamp)
+    cache <- file.path(root, "index.rds")
+    original <- WorkspaceIndex$new(root, cache_path = cache)
+    original$update_path(path)
+    original$save_cache()
+    manager <- workspace_loading_manager()
+    reopened <- WorkspaceIndex$new(root, cache_path = cache)
+    reopened$attach_worker(manager)
+    reopened$discover()
+    reopened$process_batch()
+    completed <- workspace_loading_result(manager)
+    expect_identical(names(completed$result$summaries[[1L]]$definitions), "first")
+    writeLines("other <- 2", path)
+    Sys.setFileTime(path, stamp)
+    completed$private$callback(completed$result)
+    workspace_loading_drain(reopened, manager)
+    expect_identical(reopened$restored_count, 0L)
+    expect_identical(unname(reopened$pending), path_to_uri(path))
+    reopened$process_batch()
+    fresh <- workspace_loading_result(manager)
+    fresh$private$callback(fresh$result)
+    expect_true(reopened$has_definition("other"))
+    expect_false(reopened$has_definition("first"))
 })
 
 test_that("closed parse hits reuse their own validated summary and release the parse gate", {
