@@ -35,6 +35,10 @@
 - Show the number of remaining R package metadata jobs in the editor, including
   after workspace files have finished indexing.
 
+- Reopening a package with editor tabs can now show parameter-name hints
+  for ordinary calls without loading every package source. Restoring cached
+  member information also spends less time validating S3 methods.
+
 - Reuse recently completed package metadata for up to ten minutes when opening
   R files with the same imports. Compact cache entries keep more import
   combinations in memory. Qualifying a package that was successfully attached,

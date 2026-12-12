@@ -205,6 +205,19 @@ inlay_hint_reply <- function(id, uri, workspace, document, request_range) {
     Response$new(id, result = list())
 }
 
+# Use the same inclusive line index and half-open position rule when deciding
+# which peer sources are needed and when producing the response.
+inlay_visible_arguments <- function(indexed, area) {
+    ids <- indexed$argument_order[range_line_indices(indexed$argument_lines, area$start$line, area$end$line)]
+    args <- indexed$arguments
+    ids[range_position_selected(args$line[ids], args$col[ids], area)]
+}
+
+inlay_minimum_arguments <- function() {
+    n <- lsp_settings$get("inlay_hints_minimum_arguments")
+    if (is.numeric(n) && length(n) == 1L && !is.na(n) && n >= 0L) n else 2L
+}
+
 #' Resolve hints only for calls with an argument visible in the viewport
 #' @inheritParams server-objects workspace
 #' @inheritParams optional-server-objects document
@@ -213,13 +226,7 @@ indexed_inlay_hint_reply <- function(id, uri, workspace, indexed, request_range,
     previous_formals = NULL, use_previous_formals = FALSE, regions = NULL,
     fallback_lines = NULL, recovered = NULL, document = NULL) {
     arguments <- indexed$arguments
-    visible <- indexed$argument_order[range_line_indices(
-        indexed$argument_lines,
-        request_range$start$line, request_range$end$line
-    )]
-    visible <- visible[range_position_selected(
-        arguments$line[visible], arguments$col[visible], request_range
-    )]
+    visible <- inlay_visible_arguments(indexed, request_range)
     if (!is.null(regions)) {
         visible <- visible[regions$line_type[arguments$line[visible] + 1L] == "r"]
     }
@@ -247,11 +254,7 @@ indexed_inlay_hint_reply <- function(id, uri, workspace, indexed, request_range,
     visible_by_call <- list2env(split(visible, arguments$call[visible]),
         parent = emptyenv())
 
-    minimum_arguments <- lsp_settings$get("inlay_hints_minimum_arguments")
-    if (!is.numeric(minimum_arguments) || length(minimum_arguments) != 1L ||
-            is.na(minimum_arguments) || minimum_arguments < 0L) {
-        minimum_arguments <- 2L
-    }
+    minimum_arguments <- inlay_minimum_arguments()
     minimum_argument_length <- lsp_settings$get("inlay_hints_minimum_argument_length")
     if (!is.numeric(minimum_argument_length) || length(minimum_argument_length) != 1L ||
             is.na(minimum_argument_length) || minimum_argument_length < 0L) {

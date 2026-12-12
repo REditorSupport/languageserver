@@ -998,3 +998,108 @@ test_that("catalog and full package Rename return the same complete edits and fa
     expect_match(full$cold$selector$error$message, "@inheritParams selector")
     expect_equal(full$cold$invalid$error$code, ErrorCodes$InvalidParams)
 })
+
+test_that("viewport parameter hints read ordinary callees and promote only their owners", {
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: inlaycatalog", file.path(root, "DESCRIPTION"))
+    writeLines("exportPattern('^[a-z]')", file.path(root, "NAMESPACE"))
+    paths <- file.path(root, "R", c("caller.R", "owner.R", "spare.R"))
+    writeLines(c("caller <- function() {", '    base::grepl("needle", "haystack")',
+            "    grepl(123L, 456L)", "}"), paths[[1L]])
+    writeLines("grepl <- function(first_argument, second_argument) NULL", paths[[2L]])
+    writeLines("spare <- function() 1L", paths[[3L]])
+    run <- function(mode) {
+        policy_settings(index_mode = mode, diagnostics = FALSE)
+        w <- policy_workspace(root)
+        server <- PolicyServer$new(w)
+        server$register_handlers()
+        server$load_workspace(w)
+        caller <- policy_open(server, paths[[1L]])
+        policy_drain(server)
+        lapply(1:2, function(row) {
+            request <- list(id = row, method = "textDocument/inlayHint", params = list(
+                textDocument = list(uri = caller$uri), range = range(position(row, 0L), position(row + 1L, 0L))))
+            before <- length(server$replies)
+            server$handle_request(request)
+            policy_drain(server, reply_count = before + 1L)
+            reply <- utils::tail(server$replies, 1L)[[1L]]
+            expect_identical(reply$id, row)
+            expect_null(reply$error)
+            if (mode == "auto") {
+                expect_identical(w$index$package_documents, "catalog")
+                expect_identical(w$documents$has(path_to_uri(paths[[2L]])), row == 2L)
+                expect_false(w$documents$has(path_to_uri(paths[[3L]])))
+            }
+            reply$result
+        })
+    }
+    full <- run("full")
+    expect_identical(run("auto"), full)
+    expect_identical(vapply(full[[1L]], `[[`, "", "label"), "pattern =")
+    expect_identical(vapply(full[[2L]], `[[`, "", "label"), c("first_argument =", "second_argument ="))
+})
+
+test_that("S3 hints keep full context for a compacted factory and custom method", {
+    policy_settings(index_mode = "auto", diagnostics = FALSE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: inlaydispatch", file.path(root, "DESCRIPTION"))
+    writeLines("exportPattern('^[a-z]')", file.path(root, "NAMESPACE"))
+    paths <- file.path(root, "R", c("caller.R", "factory.R", "spare.R"))
+    writeLines("duplicated(construct(), 42)", paths[[1L]])
+    factory <- paste0('construct <- function(unused = "', strrep("z", 70000L), '") structure(1L, class = "demo")')
+    writeLines(c(factory, "duplicated.demo <- function(x, custom_arg, ...) 11L"), paths[[2L]])
+    writeLines("spare <- function() 1L", paths[[3L]])
+    w <- policy_workspace(root)
+    server <- PolicyServer$new(w)
+    server$register_handlers()
+    server$load_workspace(w)
+    caller <- policy_open(server, paths[[1L]])
+    policy_drain(server)
+    request <- list(id = 42L, method = "textDocument/inlayHint", params = list(textDocument = list(uri = caller$uri),
+            range = range(position(0L, 0L), position(1L, 0L))))
+    before <- length(server$replies)
+    server$handle_request(request)
+    policy_drain(server, reply_count = before + 1L)
+    reply <- utils::tail(server$replies, 1L)[[1L]]
+    expect_identical(w$index$package_documents, "full")
+    expect_identical(reply$id, 42L)
+    expect_null(reply$error)
+    expect_identical(vapply(reply$result, `[[`, "", "label"), "custom_arg =")
+})
+
+test_that("waiting inlay requests recheck the current argument threshold before delivery", {
+    policy_settings(index_mode = "auto", diagnostics = FALSE, inlay_hints_minimum_arguments = 2L)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: inlaywait", file.path(root, "DESCRIPTION"))
+    paths <- file.path(root, "R", c("caller.R", "owner.R", "spare.R"))
+    writeLines("api(10)", paths[[1L]])
+    writeLines("api <- function(expected) NULL", paths[[2L]])
+    writeLines("spare <- function() NULL", paths[[3L]])
+    w <- policy_workspace(root)
+    server <- PolicyServer$new(w)
+    server$register_handlers()
+    server$load_workspace(w)
+    caller <- policy_open(server, paths[[1L]])
+    policy_drain(server)
+    manager <- policy_manager()
+    manager$has_work <- function() manager$tasks$size() > 0L
+    manager$tasks$set(caller$uri, TRUE)
+    server$member_task_manager <- manager
+    server$handle_request(list(id = 7L, method = "textDocument/inlayHint", params = list(
+        textDocument = list(uri = caller$uri), range = range(position(0L, 0L), position(1L, 0L)))))
+    expect_length(server$replies, 0L)
+    expect_false(w$documents$has(path_to_uri(paths[[2L]])))
+
+    lsp_settings$set("inlay_hints_minimum_arguments", 1L)
+    manager$tasks$remove(caller$uri)
+    policy_drain(server, reply_count = 1L)
+    reply <- server$replies[[1L]]
+    expect_null(reply$error)
+    expect_identical(vapply(reply$result, `[[`, "", "label"), "expected =")
+    expect_identical(reply$result[[1L]]$position, position(0L, 4L))
+    expect_true(w$documents$has(path_to_uri(paths[[2L]])))
+    expect_false(w$documents$has(path_to_uri(paths[[3L]])))
+})
