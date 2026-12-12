@@ -86,7 +86,11 @@ test_that("a warm package promotes the demanded opaque signature owner through t
     names(paths) <- c("owner", "spare", "caller", "method")
     uris <- vapply(paths, function(path) path_to_uri(index_normalize_path(path)), "")
     writeLines(c("if (FALSE) invisible(NULL)", "publicHelper <- function(expected = TRUE) expected"), paths[["owner"]])
-    writeLines(c("if (FALSE) invisible(NULL)", "publicSpare <- length(1L)"), paths[["spare"]])
+    spare <- paths[["spare"]]
+    spare_code <- c("if (FALSE) invisible(NULL)", "publicSpare <- length(1L)")
+    writeLines(spare_code, spare)
+    stamp <- as.POSIXct("2024-01-01", tz = "UTC")
+    Sys.setFileTime(spare, stamp)
     writeLines("publicHelper()", paths[["caller"]])
     writeLines(c("if (FALSE) invisible(NULL)", "print.warm <- function(x, ...) x"), paths[["method"]])
     cache <- file.path(withr::local_tempdir(), "index.rds")
@@ -103,6 +107,20 @@ test_that("a warm package promotes the demanded opaque signature owner through t
     expect_true(cold$workspace$documents$has(uris[["owner"]]))
     cold$workspace$index$save_cache()
     expect_true(file.exists(cache))
+
+    # Unchanged full-derived facts are available immediately after migrating
+    # the previous cache format, before any semantic document is promoted.
+    legacy <- readRDS(cache)
+    legacy$version <- 30L
+    saveRDS(legacy, cache)
+    migrated <- WorkspaceIndex$new(root, cache_path = cache)
+    expect_true(uris[["owner"]] %in% migrated$load_cache())
+    expect_true(migrated$summaries$get(uris[["owner"]])$closed_catalog_admitted)
+    expect_true("publicHelper" %in% migrated$package_completion_labels(uris[["owner"]])$functions)
+    expect_true(migrated$cache_dirty)
+    migrated$save_cache()
+    expect_identical(readRDS(cache)$version, index_cache_version)
+
     warm <- reopen()
     w <- warm$workspace
     expect_true(w$index$complete())
@@ -121,6 +139,17 @@ test_that("a warm package promotes the demanded opaque signature owner through t
     expect_true(w$documents$has(uris[["owner"]]))
     expect_false(w$documents$has(uris[["spare"]]))
     expect_equal(w$get_definitions_for_uri(uris[["owner"]])$publicHelper$range$start, position(1L, 0L))
+
+    # An in-place edit can retain both size and mtime across editor sessions.
+    # The old catalog must not advertise the previous name on workspace reopen.
+    before <- file.info(spare)[c("size", "mtime")]
+    writeLines(sub("publicSpare", "publicFresh", spare_code, fixed = TRUE), spare)
+    Sys.setFileTime(spare, stamp)
+    expect_identical(file.info(spare)[c("size", "mtime")], before)
+    edited <- reopen()$workspace
+    expect_length(edited$index$definitions_for_query("publicSpare", exact = TRUE), 0L)
+    expect_length(edited$index$definitions_for_query("publicFresh", exact = TRUE), 1L)
+    expect_false(edited$documents$has(uris[["owner"]]))
 
     # Explicit full mode loads every package source even with a valid old cache.
     lsp_settings$set("index_mode", "full")

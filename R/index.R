@@ -1735,10 +1735,8 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             # This field belongs to the current foreground session. Recompute
             # it when accepting persisted data and discard it for editor input.
             summary$closed_catalog_admitted <- NULL
-            if (restored && isTRUE(summary$cache_upgrade)) {
-                summary$cache_upgrade <- NULL
-                restored <- FALSE
-            }
+            dirty <- !restored || isTRUE(summary$cache_upgrade)
+            summary$cache_upgrade <- NULL
             if (restored && isTRUE(lsp_settings$get("index_mode") == "auto") && closed_catalog_admissible(summary)) {
                 summary$closed_catalog_admitted <- TRUE
             }
@@ -1859,7 +1857,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             }
             private$failed_parses$pop(uri, NULL)
             if (private$awaiting_parses$has(uri)) private$awaiting_parses$remove(uri)
-            if (!restored) private$mark_dirty(uri, summary)
+            if (dirty) private$mark_dirty(uri, summary)
             self$revision <- self$revision + 1
             invisible(summary)
         },
