@@ -1,5 +1,25 @@
-# Rebuild disk summaries with bounded, decoded lexical reference names.
-index_cache_version <- 30L
+# Schema 31 records status-change time on Windows as well as POSIX.
+index_cache_version <- 31L
+
+index_file_info <- function(paths) {
+    if (.Platform$OS.type != "windows") return(file.info(paths, extra_cols = FALSE))
+
+    # Base R's Windows ctime is the creation time. libuv reports the
+    # filesystem's ChangeTime independently of creation and last write.
+    info <- fs::file_info(paths, fail = FALSE)
+    ctime <- as.numeric(info$change_time)
+    ctime[!is.finite(ctime) | ctime <= 0] <- NA_real_
+    result <- data.frame(size = as.numeric(info$size), isdir = info$type == "directory",
+        mtime = as.numeric(info$modification_time), ctime = ctime)
+    # fs stats the link itself. Use the target's size/mtime for discovery
+    # and validate its source hash whenever a summary crosses a cache boundary.
+    links <- which(info$type %in% "symlink")
+    if (length(links)) {
+        target <- file.info(paths[links], extra_cols = FALSE)
+        result[links, ] <- list(target$size, target$isdir, as.numeric(target$mtime), NA_real_)
+    }
+    result
+}
 
 # Use the fast codec when the running R supports it. Older R installations
 # write gzip; readRDS detects either stream on compatible versions.
@@ -30,38 +50,53 @@ index_cache_settings <- function() {
 index_cache_entries <- function(path, root) {
     if (is.null(path) || !file.exists(path)) return(NULL)
     saved <- tryCatch(readRDS(path), error = function(e) NULL)
-    if (!is.list(saved) || !(identical(saved$version, 29L) || identical(saved$version, index_cache_version)) ||
+    if (!is.list(saved) || !is.integer(saved$version) ||
+            !isTRUE(saved$version %in% c(29L, 30L, index_cache_version)) ||
             !identical(saved$root, root) || !is.list(saved$summaries)) return(NULL)
     if (!is.null(saved$settings) && !identical(saved$settings, index_cache_settings())) return(NULL)
     # Older caches have no setting provenance. Migrate only default hint
     # semantics and recompute nondefault configurations from source.
     if (is.null(saved$settings) && (!roxygen_type_hints_enabled() ||
-            isTRUE(lsp_settings$get("roxygen_advisory_type_hints")))) return(NULL)
+                isTRUE(lsp_settings$get("roxygen_advisory_type_hints")))) return(NULL)
     scalar_text <- function(x) is.character(x) && length(x) == 1L && !is.na(x) && nzchar(x)
     scalar_number <- function(x) is.numeric(x) && length(x) == 1L && is.finite(x)
     keep <- vapply(saved$summaries, function(s) {
         is.list(s) && scalar_text(s$uri) && scalar_text(s$path) && scalar_text(s$content_hash) &&
             scalar_number(s$mtime) && scalar_number(s$size) && s$size >= 0 &&
-            (is.null(s$ctime) || scalar_number(s$ctime)) && identical(path_to_uri(s$path), s$uri) &&
+            (is.null(s$ctime) || scalar_number(s$ctime) || identical(s$ctime, NA_real_)) &&
+            identical(path_to_uri(s$path), s$uri) &&
             is.list(s$definitions) && is.list(s$functions) && !isFALSE(s$cacheable) &&
             !isTRUE(attr(s$class_declarations, "attachment_rules", exact = TRUE))
     }, logical(1L))
     entries <- saved$summaries[keep]
+    if (!identical(saved$version, index_cache_version)) {
+        # Older snapshots may carry a creation time or a stat taken after a
+        # delayed parse. Verify the source before adopting today's stamp.
+        entries <- lapply(entries, function(s) {
+            s$ctime <- NULL
+            s
+        })
+    }
     list2env(stats::setNames(entries, vapply(entries, `[[`, "", "uri")), hash = TRUE, parent = emptyenv())
+}
+
+index_summary_current <- function(summary, size, mtime, ctime) {
+    if (is.na(size) || !identical(as.numeric(size), summary$size)) return(FALSE)
+    if (!is.null(summary$ctime)) {
+        if (!identical(as.numeric(mtime), summary$mtime)) return(FALSE)
+        if (is.finite(summary$ctime) && is.finite(ctime)) return(identical(as.numeric(ctime), summary$ctime))
+    }
+    content <- tryCatch(read_text_lines(summary$path), error = function(e) NULL)
+    !is.null(content) && identical(get_content_hash(content), summary$content_hash)
 }
 
 index_cache_match <- function(summary, file) {
     if (is.null(summary) || !identical(file$path, summary$path) ||
-            !identical(file$size, summary$size) || !identical(file$mtime, summary$mtime)) return(NULL)
-    if (is.null(summary$ctime)) {
-        # Schema 29 recorded mtime and size. Compare the content hash once
-        # before adopting its records under the stronger file identity.
-        content <- tryCatch(read_text_lines(file$path), error = function(e) NULL)
-        if (is.null(content) || !identical(get_content_hash(content), summary$content_hash)) return(NULL)
+            !index_summary_current(summary, file$size, file$mtime, file$ctime)) return(NULL)
+    if (!identical(summary$ctime, file$ctime)) {
+        summary$mtime <- file$mtime
         summary$ctime <- file$ctime
         summary$cache_upgrade <- TRUE
-    } else if (!identical(file$ctime, summary$ctime)) {
-        return(NULL)
     }
     summary
 }
@@ -82,11 +117,11 @@ index_is_package <- local({
     function(root) {
         if (!length(root) || !nzchar(root) || !dir.exists(file.path(root, "R"))) return(FALSE)
         path <- file.path(root, "DESCRIPTION")
-        info <- file.info(path)
+        info <- index_file_info(path)
         if (is.na(info$size) || isTRUE(info$isdir) || info$size > 65536L) return(FALSE)
         identity <- info[c("size", "mtime", "ctime")]
         previous <- get0(root, cached, inherits = FALSE)
-        if (identical(previous$identity, identity)) return(previous$package)
+        if (is.finite(info$ctime[[1L]]) && identical(previous$identity, identity)) return(previous$package)
         value <- tryCatch(read.dcf(path, fields = "Package"), error = function(e) NULL)
         package <- !is.null(value) && nrow(value) == 1L && !is.na(value[[1L]]) && nzchar(value[[1L]])
         if (length(cached) >= 64L) rm(list = ls(cached, all.names = TRUE), envir = cached)
@@ -423,7 +458,7 @@ index_shallow_summary <- function(path, content, workspace_root, metadata = NULL
     parse_data = NULL) {
     path <- index_normalize_path(path)
     workspace_root <- index_normalize_path(workspace_root)
-    if (is.null(metadata)) metadata <- file.info(path)
+    if (is.null(metadata)) metadata <- index_file_info(path)
     expressions <- statements <- NULL
     incomplete_lines <- NULL
     parse_error <- isTRUE(parse_data$parse_error)
@@ -858,8 +893,8 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             processed <- 0L
             first <- private$discovery_position
             last <- min(length(result$files), first + batch_size - 1L)
-            info <- if (first <= last) file.info(vapply(result$files[seq.int(first, last)],
-                    `[[`, "", "path"), extra_cols = FALSE)
+            info <- if (first <= last) index_file_info(vapply(result$files[seq.int(first, last)],
+                    `[[`, "", "path"))
             while (private$discovery_position <= last) {
                 i <- private$discovery_position
                 private$discovery_position <- i + 1L
@@ -877,9 +912,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                 summary <- result$summaries[[i]]
                 buffer <- isFALSE(self$summaries$get(uri, NULL)$cacheable)
                 if (!buffer && !private$parse_blocked(uri) && !is.null(summary) &&
-                        identical(as.numeric(info$size[[at]]), summary$size) &&
-                        identical(as.numeric(info$mtime[[at]]), summary$mtime) &&
-                        identical(as.numeric(info$ctime[[at]]), summary$ctime) &&
+                        index_summary_current(summary, info$size[[at]], info$mtime[[at]], info$ctime[[at]]) &&
                         index_source_candidates_current(summary)) {
                     self$restored_count <- self$restored_count + 1L
                     accepted <- self$set_summary(summary, restored = TRUE)
@@ -954,11 +987,8 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                     }
                     next
                 }
-                info <- file.info(request$path)
-                if (!nrow(info) || is.na(info$size[[1L]]) ||
-                        !identical(as.numeric(info$size[[1L]]), summary$size) ||
-                        !identical(as.numeric(info$mtime[[1L]]), summary$mtime) ||
-                        !identical(as.numeric(info$ctime[[1L]]), summary$ctime) ||
+                info <- index_file_info(request$path)
+                if (!index_summary_current(summary, info$size[[1L]], info$mtime[[1L]], info$ctime[[1L]]) ||
                         !index_source_candidates_current(summary)) {
                     self$pending <- union(self$pending, request$uri)
                     next
@@ -1448,7 +1478,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             hits <- character(length(summaries))
             count <- 0L
             paths <- vapply(summaries, `[[`, "", "path")
-            info <- file.info(paths, extra_cols = FALSE)
+            info <- index_file_info(paths)
             for (i in seq_along(summaries)) {
                 summary <- summaries[[i]]
                 uri <- summary$uri
@@ -1594,7 +1624,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                     full.names = TRUE), error = function(e) character())
                 if (!length(entries)) next
                 entries <- sort(enc2utf8(entries), method = "radix")
-                info <- file.info(entries)
+                info <- index_file_info(entries)
                 # Discovery roots are absolute, so list.files() returns absolute
                 # paths too. Batch the fs calculations instead of repeatedly
                 # expanding the working directory and platform for every entry.
@@ -1719,10 +1749,8 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             # This field belongs to the current foreground session. Recompute
             # it when accepting persisted data and discard it for editor input.
             summary$closed_catalog_admitted <- NULL
-            if (restored && isTRUE(summary$cache_upgrade)) {
-                summary$cache_upgrade <- NULL
-                restored <- FALSE
-            }
+            dirty <- !restored || isTRUE(summary$cache_upgrade)
+            summary$cache_upgrade <- NULL
             if (restored && isTRUE(lsp_settings$get("index_mode") == "auto") && closed_catalog_admissible(summary)) {
                 summary$closed_catalog_admitted <- TRUE
             }
@@ -1844,7 +1872,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             }
             private$failed_parses$pop(uri, NULL)
             if (private$awaiting_parses$has(uri)) private$awaiting_parses$remove(uri)
-            if (!restored) private$mark_dirty(uri)
+            if (dirty) private$mark_dirty(uri)
             self$revision <- self$revision + 1
             invisible(summary)
         },
@@ -1859,7 +1887,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                 cacheable <- private$awaiting_parses$get(uri)
             }
             self$invalidate(uri)
-            if (is.null(metadata)) metadata <- file.info(path)
+            if (is.null(metadata)) metadata <- index_file_info(path)
             previous <- self$summaries$get(uri, NULL)
             key <- parse_data$full_cache_key
             reuse <- isTRUE(parse_data$closed_cache_hit) && isTRUE(cacheable) &&
@@ -1903,7 +1931,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             if (!self$enabled || !self$should_index(path) || !file.exists(path)) {
                 return(NULL)
             }
-            info <- file.info(path)
+            info <- index_file_info(path)
             if (!nrow(info) || is.na(info$size[[1L]]) ||
                     info$size[[1L]] > self$max_file_bytes()) return(NULL)
             content <- tryCatch(read_text_lines(path),
