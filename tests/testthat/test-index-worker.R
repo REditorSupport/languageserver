@@ -371,7 +371,9 @@ test_that("large discovery transfers are installed in bounded server batches", {
 
 test_that("discovery transfers retain every cached summary without oversized cache batches", {
     discovery_worker_settings(index_persistent_cache = TRUE)
-    root <- withr::local_tempdir()
+    withr::local_dir(withr::local_tempdir())
+    dir.create("project")
+    root <- file.path(getwd(), "project")
     paths <- file.path(root, sprintf("file-%03d.R", seq_len(50L)))
     summaries <- lapply(seq_along(paths), function(i) {
         content <- paste0("value", i, " <- function(x = ", i, ") x")
@@ -386,7 +388,8 @@ test_that("discovery transfers retain every cached summary without oversized cac
     for (i in seq_along(keys)) {
         limit <- c(20L, 1L)[[i]]
         key <- keys[[i]]
-        result <- index_worker_discover(key, root, settings = list(index_mode = "full"),
+        worker_root <- if (i == 1L) "project" else root
+        result <- index_worker_discover(key, worker_root, settings = list(index_mode = "full"),
             cache_file = cache_file, batch_size = 512L, summary_batch_size = limit)
         files <- list()
         restored <- list()

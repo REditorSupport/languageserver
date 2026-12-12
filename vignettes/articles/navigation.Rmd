@@ -77,9 +77,9 @@ On a formal parameter of a top-level package function, **Find References** can r
 
 ## Track package indexing
 
-When you open a package project, the server prioritizes indexing its source files. In a client that displays work-done progress, **Indexing R workspace** tracks files. A separate **R package metadata** indicator can show a count such as **3 left** while the server prepares information about imported packages. That count can change as new imports are found and can remain visible after source indexing finishes. Short metadata jobs usually finish before the indicator appears.
+On reopening a package, the server rediscovers eligible files so it can detect new, removed and changed sources. **Indexing R workspace** reports how many validated summaries came from disk. A cache hit can still require loading the semantic information used for navigation or completion. For closed package source files the server can also reuse that analysis in the parse worker when the source, parser and import context match. A separate **R package metadata** indicator can show a count such as **3 left** while the server prepares information about imported packages. That count can change as new imports are found and can remain visible after source indexing finishes. Short metadata jobs usually finish before the indicator appears.
 
-In an open file, hover over a call whose function is documented in another, closed R source file of the package. The server renders its documentation when you first ask for it. Opening another file with the same imports can reuse successful package metadata for up to ten minutes in the same server session. Existing on-disk workspace indexes rebuild once after updating to this version. [Indexing settings](../reference/languageserver-settings.html#workspace-indexing)
+In an open file, hover over a call whose function is documented in another, closed R source file of the package. The server renders its documentation when you first ask for it. Opening another file with the same imports can reuse successful package metadata for up to ten minutes in the same server session. [Indexing settings](../reference/languageserver-settings.html#workspace-indexing)
 
 ## Generated package definitions
 

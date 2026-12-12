@@ -89,6 +89,10 @@ on_shutdown <- function(self, id, params) {
     if (is.function(self$end_all_progress)) self$end_all_progress()
     if (!is.null(self$text_document_content)) self$text_document_content$clear()
     if (is.function(self$stop_task_managers)) self$stop_task_managers()
+    if (!is.null(self$workspaces)) for (workspace in self$workspaces$values()) {
+        index <- workspace$index
+        if (isTRUE(index$cache_dirty)) index$checkpoint_cache()
+    }
     self$deliver(Response$new(id = id, result = NULL))
 }
 

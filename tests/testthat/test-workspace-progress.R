@@ -182,6 +182,22 @@ test_that("workspace progress is capability gated and starts after client acknow
     expect_identical(payload$params$value$kind, "begin")
 })
 
+test_that("workspace progress identifies summaries actually restored from disk", {
+    fixture <- progress_fixture()
+    progress_accept(fixture$server)
+    uri <- path_to_uri(file.path(fixture$root, "restored.R"))
+    fixture$index$files$set(uri, list(uri = uri))
+    fixture$index$restored_count <- 1L
+    fixture$server$report_workspace_progress(now = 1)
+    report <- utils::tail(progress_values(fixture$server), 1L)[[1L]]
+    expect_match(report$message, "1 summary from cache", fixed = TRUE)
+    fixture$index$discovering <- FALSE
+    fixture$server$report_workspace_progress(now = 2)
+    end <- utils::tail(progress_values(fixture$server), 1L)[[1L]]
+    expect_identical(end$kind, "end")
+    expect_match(end$message, "1 summary from cache", fixed = TRUE)
+})
+
 test_that("automatic standalone workspaces do not start discovery or progress", {
     fixture <- progress_fixture(mode = "auto")
     expect_true(fixture$index$is_lazy())

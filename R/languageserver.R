@@ -827,7 +827,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             if (!is.null(alias)) return(invisible(alias))
             if (!is.null(existing) && !reload) return(invisible(existing))
             path <- path_from_uri(uri)
-            if (!file.exists(path) || dir.exists(path)) {
+            metadata <- index_file_info(path)
+            if (is.na(metadata$size[[1L]]) || isTRUE(metadata$isdir[[1L]])) {
                 if (!is.null(workspace$index)) workspace$index$remove(uri)
                 if (!is.null(existing)) {
                     workspace_remove_document(self, workspace, uri)
@@ -859,6 +860,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }
             doc <- Document$new(
                 uri, language = "r", version = NULL, content = content)
+            # A delayed parse must retain the identity observed before reading its source.
+            doc$disk_metadata <- metadata
             workspace_track_source(existing)
             workspace$documents$set(uri, doc)
             if (!is.null(existing)) s3_release_hint_document(self, workspace, uri, existing)
@@ -1237,6 +1240,10 @@ LanguageServer <- R6::R6Class("LanguageServer",
                         private$workspace_document_keys$values())
                 status <- state$index$indexing_status(vapply(queued, `[[`, character(1L), "uri"))
                 state$last_report <- now
+                restored <- state$index$restored_count
+                cache_note <- if (length(restored) && restored > 0L) {
+                    sprintf(" (%d %s from cache)", restored, if (restored == 1L) "summary" else "summaries")
+                } else ""
                 if (status$done) {
                     message <- if (status$failed) {
                         sprintf("Indexing finished (%d R files failed)", status$failed)
@@ -1245,7 +1252,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     } else {
                         sprintf("Indexed %d R files", status$total)
                     }
-                    self$end_workspace_progress(workspace, message)
+                    self$end_workspace_progress(workspace, paste0(message, cache_note))
                     next
                 }
                 value <- list(kind = "report", cancellable = FALSE)
@@ -1258,6 +1265,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     value$percentage <- state$percentage
                     value$message <- sprintf("Indexed %d of %d R files", status$completed, status$total)
                 }
+                value$message <- paste0(value$message, cache_note)
                 if (!identical(value, state$last_value)) {
                     private$send_progress(state, value)
                     state$last_value <- value

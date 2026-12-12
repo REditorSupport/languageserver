@@ -14,25 +14,35 @@ index_worker_discover <- function(key, root, settings = NULL, cache_file = NULL,
     state <- states$pop(key, NULL)
     if (!is.null(settings)) {
         for (name in names(settings)) lsp_settings$set(name, settings[[name]])
+        # Enumerate once. The receiving server builds the live search and
+        # dependency indexes after it accepts a summary against current state.
         lsp_settings$set("index_persistent_cache", !is.null(cache_file))
         index <- WorkspaceIndex$new(root, cache_path = cache_file)
         index$discover(full = is.null(directory), directory = directory,
-            known_uris = known_uris, file_limit = file_limit)
-        state <- list(files = index$files$values(), summaries = index$summaries,
+            known_uris = known_uris, file_limit = file_limit, restore_cache = FALSE)
+        state <- list(files = index$files$values(), summaries = index_cache_entries(cache_file, index$root),
             position = 1L, truncated = index$truncated)
     }
     if (is.null(state)) return(list(restart = TRUE))
     last <- min(state$position + batch_size - 1L, length(state$files))
     files <- if (last >= state$position) state$files[seq.int(state$position, last)] else list()
-    summaries <- lapply(files, function(file) state$summaries$get(file$uri, NULL))
-    # Metadata is small, but cached summaries can be large. Keep their count at
-    # the previous transport limit while allowing more uncached file entries.
-    cached <- which(!vapply(summaries, is.null, logical(1L)))
-    if (length(cached) > summary_batch_size) {
-        count <- cached[[summary_batch_size + 1L]] - 1L
-        files <- files[seq_len(count)]
-        summaries <- summaries[seq_len(count)]
-        last <- state$position + count - 1L
+    summaries <- vector("list", length(files))
+    restored <- 0L
+    for (i in seq_along(files)) {
+        file <- files[[i]]
+        summary <- index_cache_match(state$summaries[[file$uri]], file)
+        if (is.null(summary)) next
+        summary$package_root <- file$package_root
+        summaries[[i]] <- summary
+        restored <- restored + 1L
+        # Do not verify the rest of the catalog only to discard it at this
+        # batch boundary. In particular, a schema-29 entry reads its file.
+        if (restored >= summary_batch_size) {
+            files <- files[seq_len(i)]
+            summaries <- summaries[seq_len(i)]
+            last <- state$position + i - 1L
+            break
+        }
     }
     state$position <- last + 1L
     done <- state$position > length(state$files)
@@ -59,7 +69,9 @@ index_worker_release <- function(key) {
 #' @noRd
 index_worker_batch <- function(key, root, updates, requests, bootstrap = FALSE,
     cache_file = NULL, revision = NULL, time_budget_ms = 25,
-    max_file_bytes = 2 * 1024^2) {
+    max_file_bytes = 2 * 1024^2, settings = index_cache_settings()) {
+    lsp_settings$set("roxygen_type_hints", settings$roxygen_type_hints)
+    lsp_settings$set("roxygen_advisory_type_hints", settings$advisory_hints)
     state_name <- ".languageserver_workspace_indexes"
     states <- get0(state_name, envir = index_worker_state, inherits = FALSE)
     if (!is.environment(states) || !identical(states$.__class__, "ordered_dict")) {
@@ -90,16 +102,14 @@ index_worker_batch <- function(key, root, updates, requests, bootstrap = FALSE,
         request <- requests[[i]]
         processed <- i
         path <- request$path
-        info <- file.info(path)
+        info <- index_file_info(path)
         if (nrow(info) && !isTRUE(info$isdir[[1L]]) &&
                 !is.na(info$size[[1L]]) && info$size[[1L]] <= max_file_bytes) {
             content <- tryCatch(read_text_lines(path), error = function(e) NULL)
             if (!is.null(content)) {
                 summary <- index_shallow_summary(path, content, root, info)
-                after <- file.info(path)
-                if (nrow(after) &&
-                        identical(as.numeric(after$size[[1L]]), summary$size) &&
-                        identical(as.numeric(after$mtime[[1L]]), summary$mtime)) {
+                after <- index_file_info(path)
+                if (index_summary_current(summary, after$size[[1L]], after$mtime[[1L]], after$ctime[[1L]])) {
                     summaries[[i]] <- summary
                 } else {
                     retry[[i]] <- TRUE
@@ -115,7 +125,7 @@ index_worker_batch <- function(key, root, updates, requests, bootstrap = FALSE,
         dir.create(dirname(cache_file), recursive = TRUE, showWarnings = FALSE)
         temp_file <- tempfile("index-", tmpdir = dirname(cache_file))
         saved <- tryCatch({
-            suppressWarnings(saveRDS(list(version = index_cache_version, root = root,
+            suppressWarnings(saveRDS(list(version = index_cache_version, root = root, settings = settings,
                         summaries = unname(as.list(state))), temp_file))
             TRUE
         }, error = function(e) FALSE)

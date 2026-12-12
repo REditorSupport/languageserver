@@ -57,6 +57,7 @@ Document <- R6::R6Class(
         pending_diagnostics = FALSE,
         diagnostics_generation = NULL,
         index_content_hash = NULL,
+        disk_metadata = NULL,
         reference_tags = NULL,
         diagnostics_delay = 0,
 
@@ -73,6 +74,7 @@ Document <- R6::R6Class(
         },
 
         did_open = function() {
+            self$disk_metadata <- NULL
             if (!self$is_open) document_source_changed(self)
             self$is_open <- TRUE
             if (is.null(self$position_cache)) self$position_cache <- .Call("ls_position_cache", PACKAGE = "languageserver")
@@ -93,6 +95,7 @@ Document <- R6::R6Class(
         },
 
         set_content = function(version, content, change = NULL, tree_edit = NULL) {
+            self$disk_metadata <- NULL
             self$read_edit <- NULL
             self$reference_tags <- NULL
             # All other physical R lines still match the accepted snapshot. A
@@ -658,6 +661,9 @@ parser_hooks <- list(
     }
 )
 
+# A project may install hooks that consult arbitrary external state.
+standard_parser_hooks <- parser_hooks
+
 parse_expr <- function(content, expr, env, srcref = attr(expr, "srcref")) {
     if (length(expr) == 0L || is.symbol(expr) || is.atomic(expr)) {
         return(env)
@@ -807,7 +813,7 @@ parse_cache_content <- function(content, normalized = normalize_parse_content(co
 
 parse_document <- function(uri, content, is_rmarkdown = FALSE,
     content_hash = NULL, include_xml = TRUE, attachment_exclusions = NULL, tree_gap = NULL,
-    defer_documentation = FALSE, recovery_tree = tree_sitter_new) {
+    defer_documentation = FALSE, recovery_tree = tree_sitter_new, keep_package_candidates = FALSE) {
     # Provider indexes need R's token table even if the worker's startup
     # profile disabled parse data for ordinary user code.
     if (!isTRUE(getOption("keep.parse.data"))) {
@@ -939,6 +945,7 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
         "definition_names", "documentation_names", "function_names"
     ), envir = env)
 
+    if (keep_package_candidates) env$package_candidates <- env$packages
     env$packages <- basename(find.package(env$packages, quiet = TRUE))
     env$navigation_data <- navigation_parse_data(env$syntax_data)
     verified <- NULL
@@ -1174,6 +1181,7 @@ parse_callback <- function(self, uri, version, parse_data, source_content = NULL
     # Cache parse results in the main process (child-process caches are not shared)
     if (cache && !is.null(parse_data$content_hash)) {
         cache_entry <- as.list(parse_data)
+        cache_entry$closed_cache_hit <- NULL
         cache_entry$xml_doc <- NULL
         if (!is.null(cache_entry$navigation_data)) {
             cache_entry$navigation_data$cache <- new.env(hash = TRUE, parent = emptyenv())
@@ -1420,17 +1428,15 @@ parse_task <- function(self, uri, document, delay = 0, retry = TRUE) {
         }
     }
 
+    args <- list(uri = uri, content = content, is_rmarkdown = document$is_rmarkdown,
+        content_hash = content_hash, include_xml = FALSE, attachment_exclusions = document$attachment_exclusions,
+        tree_gap = if (!document$is_rmarkdown && !is.null(document$tree_cache)) document_tree_edit_gap(document),
+        defer_documentation = !was_open)
+    cache_path <- closed_parse_cache_path(index, uri, was_open, document$is_rmarkdown)
+    if (!is.null(cache_path)) args$cache_path <- cache_path
     task <- create_task(
-        target = package_call(parse_document),
-        args = list(
-            uri = uri,
-            content = content,
-            is_rmarkdown = document$is_rmarkdown,
-            content_hash = content_hash,
-            include_xml = FALSE, attachment_exclusions = document$attachment_exclusions,
-            tree_gap = if (!document$is_rmarkdown && !is.null(document$tree_cache)) document_tree_edit_gap(document),
-            defer_documentation = !was_open
-        ),
+        target = if (is.null(cache_path)) package_call(parse_document) else package_call(parse_closed_document),
+        args = args,
         callback = function(result) parse_callback(self, uri, version, result, source_content),
         error = function(e) {
             logger$info("parse_task:", e)
