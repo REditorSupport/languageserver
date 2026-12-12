@@ -41,7 +41,9 @@
 
 - On a warm reopen, the index worker can checkpoint just the changed files
   and open-buffer removals. Fresh member workers reuse validated package
-  installation information across requests.
+  installation information across requests. The metadata cache retains up to
+  2,048 records within its 256 MiB disk budget so that a full-package read
+  can reuse more S3 and member records across import contexts.
 
 - Automatic code actions, document links, call counts and parameter hints
   use the package catalog to find the sources they need. An ambiguous

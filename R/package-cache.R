@@ -276,6 +276,9 @@ package_metadata_help_context <- local({
 
 package_metadata_cache_format <- 3L
 package_metadata_cache_max_bytes <- 256 * 1024^2
+# A package-wide request can populate hundreds of small installation, S3
+# and member records across import contexts, well below the byte budget.
+package_metadata_cache_max_entries <- 2048L
 
 package_metadata_server_load_state <- new.env(parent = emptyenv())
 
@@ -411,11 +414,11 @@ package_metadata_cache_write <- function(path, identity, value) {
             if (!file.rename(temporary, path)) return(invisible(NULL))
         }
         files <- list.files(directory, pattern = "\\.rds$", full.names = TRUE)
-        info <- file.info(files)
-        order <- order(info$mtime, decreasing = TRUE, na.last = TRUE)
+        info <- file.info(files, extra_cols = FALSE)
+        order <- order(info$mtime, basename(files) == basename(path), decreasing = TRUE, na.last = TRUE)
         sizes <- info$size[order]
         sizes[is.na(sizes)] <- 0
-        expired <- order[seq_along(order) > 512L | cumsum(sizes) > package_metadata_cache_max_bytes]
+        expired <- order[seq_along(order) > package_metadata_cache_max_entries | cumsum(sizes) > package_metadata_cache_max_bytes]
         if (length(expired)) unlink(files[expired])
     }), error = function(e) NULL)
     invisible(NULL)
@@ -432,7 +435,7 @@ package_metadata_context_observation <- function(packages, lib_paths) {
     # An earlier invalid installation can become valid when its Meta/package.rds
     # changes even if its DESCRIPTION already existed.
     paths <- unique(c(package_metadata_watch_paths(packages, directories, lib_paths), candidates,
-        file.path(candidates, "DESCRIPTION"), file.path(candidates, "Meta", "package.rds")))
+            file.path(candidates, "DESCRIPTION"), file.path(candidates, "Meta", "package.rds")))
     list(paths = paths, stamp = package_metadata_file_info_stamp(paths))
 }
 
@@ -473,10 +476,10 @@ package_metadata_context_installations <- function(packages, lib_paths) {
     })
     if (!is.null(before) && all(vapply(identities, function(identity) is.null(identity$error), logical(1L))) &&
             identical(before, tryCatch(package_metadata_context_observation(traversal$packages, lib_paths),
-                error = function(e) NULL)) &&
+                    error = function(e) NULL)) &&
             package_metadata_missing_absent(traversal$missing, lib_paths)) {
         package_metadata_cache_write(path, key, list(identities = identities, paths = before$paths,
-            stamp = before$stamp, missing = traversal$missing))
+                stamp = before$stamp, missing = traversal$missing))
     }
     identities
 }

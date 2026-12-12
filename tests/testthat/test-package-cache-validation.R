@@ -253,3 +253,21 @@ test_that("Disk budget eviction preserves the newest valid cache record", {
     expect_false(file.exists(old))
     expect_identical(package_metadata_cache_read(new, identity), list(field = 42L))
 })
+
+test_that("Small metadata records are pruned by recency at the entry limit", {
+    directory <- withr::local_tempdir()
+    withr::local_options(languageserver.package_cache_dir = directory)
+    testthat::local_mocked_bindings(package_metadata_cache_max_entries = 3L,
+        package_metadata_cache_server = function() "test", .package = "languageserver")
+    paths <- file.path(directory, paste0(1:4, ".rds"))
+    identity <- list(package = "fixture")
+    for (i in 1:3) {
+        package_metadata_cache_write(paths[[i]], identity, list(value = i))
+        Sys.setFileTime(paths[[i]], Sys.time() - (4 - i) * 60)
+    }
+    # Reading the oldest entry moves it ahead of the two untouched records.
+    expect_identical(package_metadata_cache_read(paths[[1L]], identity), list(value = 1L))
+    package_metadata_cache_write(paths[[4L]], identity, list(value = 4L))
+    expect_identical(file.exists(paths), c(TRUE, FALSE, TRUE, TRUE))
+    expect_identical(package_metadata_cache_read(paths[[4L]], identity), list(value = 4L))
+})
