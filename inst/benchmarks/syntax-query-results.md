@@ -132,3 +132,50 @@ Run from the repository root with separate installed libraries:
 ```sh
 R_LANGSVR_POOL_SIZE=2 python3 inst/benchmarks/workspace-reopen.py --package /path/to/package-source --baseline /path/to/before-lib --candidate /path/to/after-lib --rounds 2
 ```
+
+## Deferring verified closed package files on reopen
+
+The baseline was `a6fbb47b` from #960, which already restores shallow
+summaries and persists full parses. Each package ran twice in each revision,
+alternating which revision ran first. Each round started three fresh stdio
+servers over the same disposable package copy. The first created the cache,
+the second reopened the unchanged package, and the third reopened after a
+same-length symbol rename in one opaque R source. All 24 launches checked
+the symbol's name and URI. The changed-file runs also checked that the old
+symbol disappeared.
+
+The table reports median seconds from two observations per cell on Apple
+arm64, R 4.6.1, with two worker slots. The symbol column times the first
+`workspace/symbol` request sent immediately after initialization. Progress
+end and idle both start at server launch. Progress end is the client's arrival
+time for the workspace-index `$/progress` end notification. Idle is the
+server's first observation of complete indexing, no active index worker and
+no pending catalog write. Their relative order can vary with the progress
+notification interval. Each pair lists baseline then candidate.
+
+| Source fixture | Cache state | Workspace symbol (s) | Index progress end (s) | Index and cache idle (s) | Full semantic documents loaded |
+| --- | --- | ---: | ---: | ---: | ---: |
+| languageserver, 137 R files | Cold | 7.388 → 7.590 | 11.176 → 10.714 | 11.478 → 10.770 | 65 → 65 |
+| languageserver | Unchanged | 5.060 → 2.152 | 6.393 → 3.136 | 6.242 → 3.028 | 65 → 17 |
+| languageserver | One file changed | 5.267 → 2.332 | 6.449 → 3.301 | 6.809 → 3.541 | 65 → 18 |
+| lintr, 148 R files | Cold | 2.482 → 2.585 | 6.317 → 5.752 | 6.251 → 5.655 | 30 → 30 |
+| lintr | Unchanged | 1.855 → 1.017 | 3.021 → 2.030 | 3.014 → 1.912 | 30 → 1 |
+| lintr | One file changed | 2.032 → 1.275 | 3.265 → 2.313 | 3.467 → 2.980 | 30 → 2 |
+
+On unchanged reopen the candidate restored all 137 languageserver and 148
+lintr summaries. The validated catalogs deferred 48 and 29 additional closed
+sources, respectively. The remaining 17 and one followed normal semantic
+loading. The benchmark checked that all 65 and 30 persisted full-parse files
+kept their timestamps and sizes. Each changed-file run restored all but
+one summary, rebuilt exactly one snapshot and left the others intact.
+Cold symbol requests took 0.20 s and 0.10 s longer in these two fixtures.
+
+To reproduce, install the baseline and candidate into separate R libraries.
+Use the same source snapshot in both runs. The measurements above used
+languageserver `a6fbb47b` and lintr `c3d2935d` as the input packages.
+The runner copies the sources and uses a private disk cache for each round.
+
+```sh
+R_LANGSVR_POOL_SIZE=2 python3 inst/benchmarks/workspace-reopen.py \
+    --baseline BASE_LIB --candidate CANDIDATE_LIB --rounds 2 --package PACKAGE_SOURCE
+```

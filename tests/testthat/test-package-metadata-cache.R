@@ -406,3 +406,24 @@ test_that("Documentation and rendered help reuse the shared package cache", {
     expect_identical(get_help(help, "text"), text)
     expect_identical(parsed, 2L)
 })
+
+test_that("server syntax fingerprints retain source semantics without captured environments", {
+    make <- function(source, filename, tag) {
+        scope <- new.env(parent = baseenv())
+        scope$unused <- tag
+        srcrefs <- srcfilecopy(filename, source)
+        eval(parse(text = source, srcfile = srcrefs, keep.source = TRUE), scope)
+    }
+    first <- make("function(x = 1L) { x + 2L }", "original.R", "one")
+    copy <- make("function(x = 1L) { x + 2L }", "copy.R", "two")
+    hash <- function(fn) digest::digest(package_metadata_server_syntax(fn), algo = "xxhash64")
+    reason <- function() on.exit(invisible(TRUE), add = TRUE)
+    before <- hash(reason)
+    reason()
+    expect_identical(hash(reason), before)
+    expect_identical(hash(first), hash(copy))
+    nested <- "function(x = function() 1) { function(y) x() + y }"
+    expect_identical(hash(make(nested, "a.R", "one")), hash(make(nested, "b.R", "two")))
+    expect_false(identical(hash(first), hash(make("function(x = 2L) { x + 2L }", "copy.R", "two"))))
+    expect_false(identical(hash(first), hash(make("function(x = 1L) { x - 2L }", "copy.R", "two"))))
+})

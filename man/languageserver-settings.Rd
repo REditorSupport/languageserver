@@ -139,7 +139,10 @@ Approximate time budget in milliseconds for each batch.}
 Save workspace summaries and reusable closed package source parses under
 \code{file.path(tools::R_user_dir("languageserver", "cache"), "workspace-index")}.
 Package workspaces in automatic mode use this cache. The server checks the
-current file inventory and reuses valid entries on reopen. Open editor
+current file inventory and reuses valid entries on reopen. In automatic mode,
+a fully indexed closed source with certified names and no unaccounted
+cross-file effects can answer catalog queries before its syntax is loaded.
+Open editor
 buffers take precedence. Lazy indexes live in memory.}
 }
 

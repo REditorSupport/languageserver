@@ -96,3 +96,32 @@ test_that("a delayed closed parse records the identity of the source it read", {
     expect_true(reopened$complete())
     expect_named(reopened$summaries$get(uri)$definitions, "newName")
 })
+
+test_that("a catalog record certifies only its producing parse context", {
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    path <- file.path(root, "R", "model.R")
+    uri <- path_to_uri(path)
+    hash <- get_content_hash("model <- function() 1")
+    writeLines("Package: catalogkey", file.path(root, "DESCRIPTION"))
+    writeLines('export("model")', file.path(root, "NAMESPACE"))
+    summary <- list(uri = uri, cacheable = TRUE, content_hash = hash,
+        closed_catalog = list(package_candidates = character(), packages = character()))
+    key <- function() digest::digest(closed_parse_context(uri, hash, NULL), algo = "xxhash64")
+    summary$full_cache_key <- key()
+    expect_true(closed_parse_catalog_valid(summary))
+    changed <- summary
+    changed$content_hash <- get_content_hash("model <- function() 2")
+    expect_false(closed_parse_catalog_valid(changed))
+    changed <- summary
+    changed$cacheable <- FALSE
+    expect_false(closed_parse_catalog_valid(changed))
+    changed <- summary
+    changed$closed_catalog$package_candidates <- "base"
+    expect_false(closed_parse_catalog_valid(changed))
+    writeLines("importFrom(stats, lm)", file.path(root, "NAMESPACE"))
+    expect_false(closed_parse_catalog_valid(summary))
+    summary$full_cache_key <- key()
+    withr::local_options(list(languageserver.parser_hooks = list(custom = identity)))
+    expect_false(closed_parse_catalog_valid(summary))
+})
