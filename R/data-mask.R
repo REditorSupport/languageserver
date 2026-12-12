@@ -21,7 +21,9 @@ data_mask_index <- function(parsed) {
     if (length(bracket) && !maybe_table) {
         brackets <- syntax_query_rows(s, r"(select(r_node("'['", .parent=r_node(
             .child=r_node("','")))@open, open=row(open)))", roots = bracket)
-        bracket <- brackets$open
+        bracket <- if (is.null(brackets)) {
+            bracket[s$parent_row[bracket] %in% s$parent_row[tok == "','"]]
+        } else brackets$open
     }
     if (!length(verbs) && !length(bracket)) return(NULL)
 

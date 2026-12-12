@@ -3,12 +3,26 @@ glue_template_packages <- c(glue = "glue", glue_data = "glue", str_glue = "strin
 # Resolve the position of a call head once for both built-in and configured
 # templates. Qualified functions require the exported namespace operator.
 glue_call_sites <- function(s, symbols) {
-    syntax_query_rows(s, "select(either(
+    sites <- syntax_query_rows(s, "select(either(
         r_node('SYMBOL_FUNCTION_CALL', .prev=absent(r_node()), .next=absent(r_node()),
             .parent=r_node('expr', .parent=r_node()@site)@head)@symbol,
         r_node('SYMBOL_FUNCTION_CALL', .prev=r_node('NS_GET'), .next=absent(r_node()),
             .parent=r_node('expr', .parent=r_node()@site)@head)@symbol),
         site=row(site), head=row(head), symbol=row(symbol))", roots = symbols)
+    if (!is.null(sites)) return(sites)
+
+    # Retain a direct call head ending in either the callee alone or ::name.
+    symbols <- unique(symbols[s$token[symbols] == "SYMBOL_FUNCTION_CALL" &
+                s$parent_row[symbols] > 0L & s$next_sibling[symbols] == 0L])
+    heads <- s$parent_row[symbols]
+    rows <- s$parent_row[heads]
+    valid_head <- s$first_child[heads] == symbols
+    qualified <- which(!valid_head)
+    previous <- s$children[s$child_end[heads[qualified]] - 1L]
+    valid_head[qualified] <- s$token[previous] == "NS_GET"
+    keep <- which(rows > 0L & s$token[heads] == "expr" & valid_head)
+    keep <- keep[order(s$order_rank[symbols[keep]])]
+    data.frame(site = rows[keep], head = heads[keep], symbol = symbols[keep])
 }
 
 # Identify directly quoted, unnamed template arguments of the supported glue functions.
