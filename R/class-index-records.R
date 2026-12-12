@@ -32,16 +32,11 @@ class_index_record <- function(document, syntax, row, helper, call, args, cls) {
     if (any(syntax$token[tags] != "SYMBOL_SUB") || any(startsWith(syntax$text[tags], "`"))) return(NULL)
     at <- function(row) class_index_range(document, syntax, row)
     relative <- function(name, row) list(name = name, uri = document$uri, range = at(row), classType = cls$type)
-    descendants <- function(row) {
-        last <- row
-        while (syntax$child_start[[last]] <= syntax$child_end[[last]]) last <- syntax$children[[syntax$child_end[[last]]]]
-        if (last == row) integer() else syntax$order[seq.int(syntax$order_rank[[row]] + 1L, syntax$order_rank[[last]])]
-    }
     strings <- function(row) {
         if (!length(row) || !row) return(integer())
         hits <- syntax_query_rows(syntax, "select(r_node(.desc=r_node('STR_CONST')@literal), leaf=row(literal))", roots = row)$leaf
         if (!is.null(hits)) return(hits)
-        rows <- descendants(row)
+        rows <- syntax_descendants(syntax, row)
         rows[syntax$token[rows] == "STR_CONST"]
     }
     tag_symbols <- function(group, detail, kind, recursive = FALSE) {
@@ -53,7 +48,7 @@ class_index_record <- function(document, syntax, row, helper, call, args, cls) {
         }
         labels <- syntax_query_rows(syntax, pattern, roots = group)$token
         if (is.null(labels)) {
-            rows <- if (recursive) descendants(group) else syntax_children(syntax, group)
+            rows <- if (recursive) syntax_descendants(syntax, group) else syntax_children(syntax, group)
             labels <- rows[syntax$token[rows] %in% c("SYMBOL_SUB", "STR_CONST")]
         }
         out <- list()
