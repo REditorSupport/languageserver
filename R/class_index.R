@@ -149,9 +149,10 @@ class_parse_data <- function(uri, content, xml_data, syntax, definitions, record
     if (!is.null(syntax)) {
         if (is.null(records)) {
             records <- new.env(hash = TRUE, parent = emptyenv())
-            records$candidates <- syntax_query_rows(syntax, "
+            sites <- syntax_query_rows(syntax, "
                 select(r_node('SYMBOL_FUNCTION_CALL', .text=c('R6Class','setClass','setRefClass','setMethod'))@x,
-                    site=row(x))")$site
+                    site=row(x))")
+            records$candidates <- if (is.null(sites)) class_helper_rows(syntax) else sites$site
         }
         if (!length(records$candidates)) return(result)
         indexed <- class_index_from_records(records, definitions, result)

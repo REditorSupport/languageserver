@@ -179,8 +179,10 @@ type_hierarchy_source_lookup <- function(s, name, document, uri) {
                 .after=r_node(c('LEFT_ASSIGN','EQ_ASSIGN'), .after=r_node('expr',
                     .desc=r_node('SYMBOL_FUNCTION_CALL', .text='R6Class')))))@alias,
             at=row(binding), where=text(alias) == param('name'))", params = list(name = name))
-        if (NROW(aliases)) return(list(name = name, uri = uri, range = class_index_range(document, s, aliases$at[[1L]]),
-            classType = "R6"))
+        bindings <- aliases$at
+        if (is.null(aliases)) bindings <- type_hierarchy_r6_alias(s, name)
+        if (length(bindings)) return(list(name = name, uri = uri, range = class_index_range(document, s, bindings[[1L]]),
+                classType = "R6"))
     }
     for (helper in c("R6Class", "setClass", "setRefClass", "setMethod")) {
         if (helper == "setMethod" && grepl(".", name, fixed = TRUE)) {
@@ -194,7 +196,12 @@ type_hierarchy_source_lookup <- function(s, name, document, uri) {
             if (!is.integer(value) || length(value) != 1L || !value) next
             pattern <- if (helper == "setMethod") "select(r_node(.desc=r_node('STR_CONST')@lit), at=row(lit))"
             else "select(r_node(.child=r_node('STR_CONST')@lit), at=row(lit))"
-            literals <- syntax_query_rows(s, pattern, roots = value)$at
+            matches <- syntax_query_rows(s, pattern, roots = value)
+            literals <- matches$at
+            if (is.null(matches)) {
+                rows <- if (helper == "setMethod") syntax_descendants(s, value) else syntax_children(s, value)
+                literals <- rows[s$token[rows] == "STR_CONST"]
+            }
             literals <- literals[class_token_text(s$text[literals]) == name]
             if (length(literals)) {
                 type <- switch(helper, R6Class = "R6", setRefClass = "RefClass", "S4")
@@ -203,6 +210,42 @@ type_hierarchy_source_lookup <- function(s, name, document, uri) {
         }
     }
     NULL
+}
+
+# The name is the entire left operand. Preserve the document order used by
+# the native matcher, including wrappers with identical source ranges.
+type_hierarchy_bare_operands <- function(s, tokens) {
+    operands <- s$parent_row[tokens]
+    operands <- operands[operands > 0L]
+    operands <- operands[s$token[operands] == "expr" & s$parent_row[operands] > 0L &
+            s$child_start[operands] == s$child_end[operands]]
+    operands[order(s$order_rank[operands])]
+}
+
+# The syntactic R6 lookup accepts a constructor inside an arbitrary RHS, such
+# as a factory or another assignment. Mark its ancestors once per fallback.
+type_hierarchy_r6_alias <- function(s, name) {
+    has_constructor <- logical(length(s$token))
+    for (helper in which(s$token == "SYMBOL_FUNCTION_CALL" & s$text == "R6Class")) {
+        row <- s$parent_row[[helper]]
+        while (row && !has_constructor[[row]]) {
+            has_constructor[[row]] <- TRUE
+            row <- s$parent_row[[row]]
+        }
+    }
+    # A transitive following-sibling test only needs the last witness in
+    # each sibling group. Avoid rescanning a long argument list per symbol.
+    before <- function(rows, witnesses) {
+        last <- witnesses[!duplicated(s$parent_row[witnesses], fromLast = TRUE)]
+        rank <- s$order_rank[last][match(s$parent_row[rows], s$parent_row[last])]
+        rows[which(s$order_rank[rows] < rank)]
+    }
+    rows <- syntax_preorder(s)
+    rhs <- rows[has_constructor[rows] & s$token[rows] == "expr"]
+    operators <- before(rows[s$token[rows] %in% c("LEFT_ASSIGN", "EQ_ASSIGN")], rhs)
+    tokens <- which(s$token == "SYMBOL" & s$text == name)
+    operands <- before(type_hierarchy_bare_operands(s, tokens), operators)
+    utils::head(s$parent_row[operands], 1L)
 }
 
 #' Detect R6Class definitions
@@ -300,7 +343,22 @@ type_hierarchy_s3_source <- function(s, name, document, uri) {
     hits <- syntax_query_rows(s, "select(r_node('SYMBOL', .prev=absent(r_node()), .next=absent(r_node()),
         .parent=r_node('expr', .parent=r_node()@site, .next_code=r_node(c('LEFT_ASSIGN','EQ_ASSIGN'),
             .next_code=r_node('expr', .child=r_node('FUNCTION'))))), site=row(site))", roots = tokens)
-    if (!NROW(hits)) return(NULL)
+    sites <- hits$site
+    if (is.null(hits)) {
+        operands <- type_hierarchy_bare_operands(s, tokens)
+        ops <- which(s$token %in% c("LEFT_ASSIGN", "EQ_ASSIGN"))
+        for (operand in operands[s$parent_row[operands] %in% s$parent_row[ops]]) {
+            binding <- s$parent_row[[operand]]
+            parts <- syntax_children(s, binding)
+            after <- parts[s$order_rank[parts] > s$order_rank[[operand]] & s$token[parts] != "COMMENT"]
+            if (length(after) >= 2L && s$token[after[[1L]]] %in% c("LEFT_ASSIGN", "EQ_ASSIGN") &&
+                    s$token[after[[2L]]] == "expr" && "FUNCTION" %in% s$token[syntax_children(s, after[[2L]])]) {
+                sites <- binding
+                break
+            }
+        }
+    }
+    if (!length(sites)) return(NULL)
     # The generic is the first argument expression. A tag, equals sign and
     # comments can intervene without changing which expression it is.
     generic <- syntax_query_rows(s, r"(select(r_node('SYMBOL_FUNCTION_CALL', .text='UseMethod',
@@ -308,8 +366,24 @@ type_hierarchy_s3_source <- function(s, name, document, uri) {
             r_node('expr', .child=r_node('STR_CONST')@name),
             r_node(c('SYMBOL_SUB','STR_CONST','NULL_CONST'), .next_code=r_node('EQ_SUB',
                 .next_code=r_node('expr', .child=r_node('STR_CONST')@name))))))), name=text(name)))")
-    class <- type_hierarchy_s3_name(name, class_token_text(generic$name))
-    if (length(class)) list(name = class, uri = uri, range = navigation_range(document, s, hits$site[[1L]]), classType = "S3")
+    declared <- generic$name
+    if (is.null(generic)) {
+        helpers <- which(s$token == "SYMBOL_FUNCTION_CALL" & s$text == "UseMethod")
+        declared <- unlist(lapply(helpers, function(helper) {
+            callee <- s$parent_row[[helper]]
+            if (!callee || s$token[[callee]] != "expr") return(character())
+            site <- s$parent_row[[callee]]
+            if (!site) return(character())
+            args <- syntax_call_arguments(s, site, computed_name = "UseMethod")
+            if (!length(args$values) || !args$values[[1L]]) return(character())
+            tag <- args$tags[[1L]]
+            if (tag && !s$token[[tag]] %in% c("SYMBOL_SUB", "STR_CONST", "NULL_CONST")) return(character())
+            children <- syntax_children(s, args$values[[1L]])
+            s$text[children[s$token[children] == "STR_CONST"]]
+        }), use.names = FALSE)
+    }
+    class <- type_hierarchy_s3_name(name, class_token_text(declared))
+    if (length(class)) list(name = class, uri = uri, range = navigation_range(document, s, sites[[1L]]), classType = "S3")
 }
 
 #' Detect S3 class method definitions
