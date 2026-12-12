@@ -283,9 +283,13 @@ static int matches_predicate(Machine *m) {
     return stack[0].number != 0;
 }
 
+static void poll_interrupt(Machine *m) {
+    if ((++m->ticks & 16383u) == 0) R_CheckUserInterrupt();
+}
+
 static int spend(Machine *m, int amount) {
     m->remaining -= amount;
-    if ((++m->ticks & 16383u) == 0) R_CheckUserInterrupt();
+    poll_interrupt(m);
     if (m->remaining < 0) m->exhausted = 1;
     return !m->exhausted;
 }
@@ -306,7 +310,7 @@ static void grow_output(Machine *m) {
     /* Budgeted traversal bounds duplicate work; cap separately the number
      * of buffered integer cells when a caller raises the work budget. */
     int cap = m->capacity ? 2 * m->capacity : 16;
-    if ((size_t)cap * stride > 16u * 1024u * 1024u) { m->exhausted = 1; return; }
+    if ((size_t)cap * stride > QUERY_OUTPUT_CELLS) { m->exhausted = 1; return; }
     int *rows = ALLOC((size_t)cap * stride, int);
     if (m->records) memcpy(rows, m->rows, (size_t)m->records * stride * sizeof(int));
     m->rows = rows;
@@ -352,18 +356,38 @@ static void emit_row(Machine *m) {
  * tuple, including roots encountered later by alternative plans. */
 static SEXP result_columns(Machine *m, SEXP output) {
     int n = m->records, stride = m->width + 1;
+    int nout = output == R_NilValue ? m->width : matrix_rows(output, MAX_CODE);
+    size_t bytes_per_row = 0;
+    for (int j = 0; j < nout; j++) {
+        int slot = output == R_NilValue ? j + 1 : INTEGER(output)[j];
+        int property = output == R_NilValue ? 0 : INTEGER(output)[j + nout];
+        if (!present_id(slot, m->width) || property < 0 || property > 12)
+            Rf_error("Invalid primitive output column");
+        bytes_per_row += property >= 3 && property <= 5 ? sizeof(SEXP) : sizeof(int);
+    }
+    /* A single captured node may supply many requested columns. Check their
+     * full vector payload before allocating the sort or projection buffers.
+     * The division also bounds n * nout before we charge the work budget. */
+    if (!nout) Rf_error("Expected an output column");
+    if ((size_t)n > QUERY_OUTPUT_BYTES / bytes_per_row || !spend(m, n * nout)) return R_NilValue;
+    size_t bytes_left = QUERY_OUTPUT_BYTES - (size_t)n * bytes_per_row;
     int *order = NULL;
     if (!m->ordered) {
+        if (!spend(m, n)) return R_NilValue;
         order = ALLOC(n, int);
         int *tmp = ALLOC(n, int);
-        for (int i = 0; i < n; i++) order[i] = i;
+        for (int i = 0; i < n; i++) {
+            poll_interrupt(m);
+            order[i] = i;
+        }
         for (int width = 1; width < n; width *= 2) {
-            R_CheckUserInterrupt();
+            if (!spend(m, n)) return R_NilValue;
             for (int lo = 0; lo < n; lo += width * 2) {
                 int mid = lo + width < n ? lo + width : n;
                 int end = mid + width < n ? mid + width : n;
                 int a = lo, b = mid;
                 for (int i = lo; i < end; i++) {
+                    poll_interrupt(m);
                     if (a < mid && (b == end || compare(m->rows + (size_t)order[a] * stride,
                             m->rows + (size_t)order[b] * stride, stride) <= 0)) tmp[i] = order[a++];
                     else tmp[i] = order[b++];
@@ -372,41 +396,38 @@ static SEXP result_columns(Machine *m, SEXP output) {
             int *swap = order; order = tmp; tmp = swap;
         }
     }
-    if (output == R_NilValue) {
-        SEXP out = PROTECT(Rf_allocVector(VECSXP, m->width));
-        for (int j = 0; j < m->width; j++) {
-            SEXP col = Rf_allocVector(INTSXP, n);
-            SET_VECTOR_ELT(out, j, col);
-            for (int i = 0; i < n; i++) {
-                int id = m->rows[(size_t)(order ? order[i] : i) * stride + 1 + j];
-                INTEGER(col)[i] = numeric_property(m, id, 0);
-            }
-        }
-        UNPROTECT(1);
-        return out;
-    }
-    int nout = matrix_rows(output, MAX_CODE);
     SEXP out = PROTECT(Rf_allocVector(VECSXP, nout));
     for (int j = 0; j < nout; j++) {
-        int slot = INTEGER(output)[j];
-        int property = INTEGER(output)[j + nout];
-        if (!present_id(slot, m->width) || property < 0 || property > 12)
-            Rf_error("Invalid primitive output column");
+        int slot = output == R_NilValue ? j + 1 : INTEGER(output)[j];
+        int property = output == R_NilValue ? 0 : INTEGER(output)[j + nout];
         int string = property >= 3 && property <= 5;
         SEXP col = Rf_allocVector(string ? STRSXP : INTSXP, n);
         SET_VECTOR_ELT(out, j, col);
         for (int i = 0; i < n; i++) {
+            poll_interrupt(m);
             int row = order ? order[i] : i;
             int id = m->rows[(size_t)row * stride + slot];
             if (string) {
+                SEXP value;
+                size_t length;
+                Value span;
                 if (m->snapshot) {
-                    Value v = node_string(m, id, property);
-                    SET_STRING_ELT(col, i, Rf_mkCharLenCE(v.text, v.length, CE_UTF8));
+                    span = node_string(m, id, property);
+                    length = (size_t)span.length;
                 } else {
-                    SEXP value = property == 5 ? R_BlankString :
+                    value = property == 5 ? R_BlankString :
                         STRING_ELT(property == 3 ? m->text : m->kind, m->original[id - 1] - 1);
-                    SET_STRING_ELT(col, i, value);
+                    length = (size_t)LENGTH(value);
                 }
+                /* Charge spelling bytes per occurrence, even for shared R
+                 * strings. Never intern an unaffordable portable slice. */
+                if (length > bytes_left || (length >= 64 && !spend(m, (int)(length / 64)))) {
+                    UNPROTECT(1);
+                    return R_NilValue;
+                }
+                bytes_left -= length;
+                if (m->snapshot) value = Rf_mkCharLenCE(span.text, span.length, CE_UTF8);
+                SET_STRING_ELT(col, i, value);
             } else INTEGER(col)[i] = numeric_property(m, id, property);
         }
     }
@@ -1064,7 +1085,18 @@ SEXP ls_query_children(SEXP starts, SEXP ends, SEXP children, SEXP root) {
     if (first < 1 || last < first - 1 || last > XLENGTH(children)) Rf_error("Invalid child interval");
     int n = last - first + 1;
     SEXP result = PROTECT(Rf_allocVector(INTSXP, n));
-    if (n) memcpy(INTEGER(result), INTEGER(children) + first - 1, n * sizeof(int));
+    if (n) {
+        int *out = INTEGER(result);
+        const int *input = INTEGER(children) + first - 1;
+        while (n > 16384) {
+            memcpy(out, input, 16384 * sizeof(int));
+            R_CheckUserInterrupt();
+            out += 16384;
+            input += 16384;
+            n -= 16384;
+        }
+        memcpy(out, input, (size_t)n * sizeof(int));
+    }
     UNPROTECT(1);
     return result;
 }

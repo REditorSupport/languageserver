@@ -23,6 +23,10 @@ member_navigation_syntax <- function(parsed) {
     }
     access <- syntax_query_rows(s, r"(select(r_node(c("'$'","'@'","'['","LBB"),
         .parent=r_node()@access)@op, op=row(op), expr=row(access)))")
+    if (is.null(access)) {
+        op <- s$order[tok[s$order] %in% c("'$'", "'@'", "'['", "LBB") & s$parent_row[s$order] > 0L]
+        access <- list(op = op, expr = s$parent_row[op])
+    }
     for (i in seq_along(access$op)) {
         op <- access$op[[i]]
         expr <- access$expr[[i]]

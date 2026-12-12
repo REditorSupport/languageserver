@@ -75,7 +75,25 @@ reference_call_tokens <- function(data, syntax = NULL) {
         r_node('SYMBOL', .next_code=absent(r_node()), .prev_code=r_node(c('NS_GET','NS_GET_INT'),
             .prev_code=r_node('SYMBOL_PACKAGE', .prev_code=absent(r_node()))))@stage))),
         stage=row(stage), where=text(stage) != '.')", roots = pipes)
-    tokens[hits$stage] <- "SYMBOL_FUNCTION_CALL"
+    if (!is.null(hits)) {
+        tokens[hits$stage] <- "SYMBOL_FUNCTION_CALL"
+        return(tokens)
+    }
+    # Only a bare name or a qualified name is an implicit call. Classify the
+    # complete set of candidate pipes from the accepted adjacency on exhaustion.
+    for (pipe in pipes) {
+        rhs <- syntax$next_sibling[[pipe]]
+        while (rhs && tokens[[rhs]] == "COMMENT") rhs <- syntax$next_sibling[[rhs]]
+        if (!rhs || tokens[[rhs]] != "expr") next
+        children <- syntax_children(syntax, rhs)
+        children <- children[tokens[children] != "COMMENT"]
+        qualified <- length(children) == 3L && tokens[[children[[1L]]]] == "SYMBOL_PACKAGE" &&
+            tokens[[children[[2L]]]] %in% c("NS_GET", "NS_GET_INT")
+        if (length(children) == 1L || qualified) {
+            stage <- utils::tail(children, 1L)
+            if (tokens[[stage]] == "SYMBOL" && data$text[[stage]] != ".") tokens[[stage]] <- "SYMBOL_FUNCTION_CALL"
+        }
+    }
     tokens
 }
 

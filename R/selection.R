@@ -4,6 +4,33 @@ selection_range_limit <- function(points) {
     max(2L, min(96L, 512L %/% max(1L, length(points))))
 }
 
+# Return outermost-first chains for distinct cursor rows. The batched ancestry
+# query is bounded when even the deepest leaf fits. Otherwise read only the
+# nearest ancestors and use the enclosing preorder root for the final slot.
+selection_ancestor_rows <- function(syntax, starts, limit) {
+    if (!length(starts)) return(list())
+    if (isTRUE(syntax$max_depth < limit)) {
+        matches <- syntax_query_rows(syntax, "select(either(r_node()@a,
+            r_node(.ancestor=r_node()@a))@origin, origin=row(origin), at=row(a))", roots = starts)
+        if (!is.null(matches)) return(split(matches$at, factor(matches$origin, levels = starts)))
+    }
+    root <- syntax$roots[findInterval(syntax$order_rank[starts], syntax$order_rank[syntax$roots])]
+    Map(function(row, outer) {
+        rows <- integer(limit)
+        n <- 0L
+        while (row && n < limit - 1L) {
+            n <- n + 1L
+            rows[[n]] <- row
+            row <- syntax$parent_row[[row]]
+        }
+        if (row) {
+            n <- n + 1L
+            rows[[n]] <- outer
+        }
+        rev(rows[seq_len(n)])
+    }, starts, root)
+}
+
 selection_tree_ranges <- function(spans, offset = 0L) {
     parent <- NULL
     for (i in rev(seq_len(ncol(spans)))) {
@@ -144,14 +171,9 @@ selection_range_reply <- function(id, uri, workspace, document, points, defer_la
         }
         row
     }, integer(1L))
-    # Repeated cursor positions share the same ordered range chain. Retain
-    # the origin in the projection so overlapping ancestries stay distinct.
+    # Repeated cursor positions share the same ordered range chain.
     active <- unique(starts[starts != 0L])
-    matches <- syntax_query_rows(syntax, "select(either(r_node()@a,
-        r_node(.ancestor=r_node()@a))@origin, origin=row(origin), at=row(a))", roots = active)
-    groups <- split(matches$at, factor(matches$origin, levels = active))
-    chains <- lapply(groups, function(parents) {
-        if (length(parents) > limit) parents <- c(parents[[1L]], utils::tail(parents, limit - 1L))
+    chains <- lapply(selection_ancestor_rows(syntax, active, limit), function(parents) {
         chain <- NULL
         for (row in parents) chain <- list(range = navigation_range(document, syntax, row), parent = chain)
         chain

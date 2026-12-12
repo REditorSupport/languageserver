@@ -9,7 +9,7 @@ local({
         fun <- args[[1L]]
         if (is.symbol(fun)) {
             op <- as.character(fun)
-            slot <- switch(op, syntax_query_rows = 3L, syntax_query_compile = 2L,
+            slot <- switch(op, syntax_query_rows = 3L, syntax_query_plan = 2L,
                 syntax_language_select = 3L, syntax_language_roots = 3L, syntax_language_rows = 3L, 0L)
             if (slot && length(args) >= slot && is.character(args[[slot]]) && length(args[[slot]]) == 1L) {
                 return(args[[slot]])
@@ -27,5 +27,5 @@ local({
         f <- namespace[[key]]
         if (is.function(f) && identical(environment(f), namespace)) builtins <- c(builtins, literals(body(f)))
     }
-    for (text in unique(builtins)) syntax_query_compile(text)
+    for (text in unique(builtins)) syntax_query_plan(text)
 })
