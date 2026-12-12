@@ -25,3 +25,14 @@ test_that("exhausted navigation queries preserve parse-time bindings, masks and 
     expect_identical(parse_indexes(), expected)
     expect_gt(state$count, 0L)
 })
+
+test_that("an exhausted anchored query still completes the direct formals", {
+    f <- provider_fixture(c("fn <- function(first, second = function(nested) nested) first", "fn()"))
+    f$workspace$guess_namespace <- function(...) NULL
+    complete <- function() arg_completion(f$uri, f$workspace, list(row = 1L, col = 3L), "", "fn")
+    expected <- complete()
+    expect_identical(vapply(expected, `[[`, "", "label"), c("first", "second"))
+    state <- local_exhaust_queries(function(text, caller) identical(caller, navigation_formals))
+    expect_identical(complete(), expected)
+    expect_gt(state$count, 0L)
+})
