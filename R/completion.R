@@ -617,8 +617,7 @@ arg_completion <- function(uri, workspace, point, token, funct, package = NULL, 
                 funct, "signature", last = TRUE)
             if (length(found)) {
                 declaration <- found[[1L]]
-                children <- syntax_children(syntax, declaration)
-                args <- syntax$text[children[syntax$token[children] == "SYMBOL_FORMALS"]]
+                args <- navigation_formals(syntax, declaration)$name
                 token_args <- args[match_with(args, token)]
                 token_data <- list(type = "parameter", funct = funct, uri = uri,
                     line = syntax$line1[[declaration]])

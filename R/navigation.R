@@ -34,13 +34,47 @@ syntax_xml <- function(syntax) {
     xmlparsedata::xml_parse_data(data)
 }
 
-#' Direct children of a syntax row, in source order
-#' @noRd
-syntax_children <- function(index, row) {
-    if (!row) return(index$roots)
-    first <- index$child_start[[row]]
-    last <- index$child_end[[row]]
-    if (first > last) integer() else index$children[seq.int(first, last)]
+# Stored worker snapshots keep the rank of each row and omit the inverse
+# permutation. Use exact lookup because $order can partially match order_rank.
+syntax_preorder <- function(syntax) {
+    rows <- syntax[["order"]]
+    if (is.null(rows)) order(syntax$order_rank, method = "radix") else rows
+}
+
+syntax_descendants <- function(syntax, row, ordered = syntax_preorder(syntax)) {
+    last <- row
+    while (syntax$child_start[[last]] <= syntax$child_end[[last]]) last <- syntax$children[[syntax$child_end[[last]]]]
+    if (last == row) return(integer())
+    ordered[seq.int(syntax$order_rank[[row]] + 1L, syntax$order_rank[[last]])]
+}
+
+# Step over comment siblings in an accepted compact parse.
+syntax_next_code_row <- function(syntax, row) {
+    if (row && is.null(syntax$next_sibling)) {
+        parent <- syntax$parent_row[[row]]
+        siblings <- if (parent) syntax$children else syntax$roots
+        lo <- if (parent) syntax$child_start[[parent]] else 1L
+        last <- if (parent) syntax$child_end[[parent]] else length(siblings)
+        hi <- last
+        rank <- syntax$order_rank[[row]]
+        # Siblings are packed in preorder. Find the successor without copying
+        # the entire argument list once for every tag in a wide class.
+        while (lo <= hi) {
+            mid <- lo + (hi - lo) %/% 2L
+            if (syntax$order_rank[[siblings[[mid]]]] <= rank) lo <- mid + 1L else hi <- mid - 1L
+        }
+        while (lo <= last) {
+            next_row <- siblings[[lo]]
+            if (syntax$token[[next_row]] != "COMMENT") return(next_row)
+            lo <- lo + 1L
+        }
+        return(0L)
+    }
+    while (row) {
+        row <- syntax$next_sibling[[row]]
+        if (!row || syntax$token[[row]] != "COMMENT") break
+    }
+    row
 }
 
 #' Convert occurrences on each Unicode line in one batch
@@ -60,9 +94,59 @@ syntax_unit_columns <- function(content, lines, start, end, non_ascii = NULL) {
     list(start = start, end = end)
 }
 
+# The raw row captures retain the identity used by lexical and refactoring
+# indexes, including the expression wrapper around the target name.
+navigation_assignment_pattern <- local({
+    target <- "r_node('expr', .child=r_node('SYMBOL', .prev=absent(r_node()), .next=absent(r_node()))@name)@target"
+    paste0("select(r_node(.child=either(",
+        "r_node(c('LEFT_ASSIGN','EQ_ASSIGN'), .prev_code=", target, ", .next_code=r_node('expr')@value)@op,",
+        "r_node('RIGHT_ASSIGN', .prev_code=r_node('expr')@value, .next_code=", target, ")@op))@site, ",
+        "site=row(site), target=row(target), name=row(name), value=row(value), op=row(op))")
+})
+
+navigation_function_pattern <- r"(select(
+    r_node(.child=r_node(c("FUNCTION", "OP-LAMBDA", "'\\\\'")))@fn, fn=row(fn)))"
+
+navigation_records <- function(s) {
+    token <- s$token
+    operators <- which(token %in% c("LEFT_ASSIGN", "EQ_ASSIGN", "RIGHT_ASSIGN"))
+    sites <- syntax_query_rows(s, navigation_assignment_pattern, roots = unique(s$parent_row[operators]))
+    formals <- syntax_query_rows(s, "select(r_node('SYMBOL_FORMALS', .parent=r_node()@fn)@arg,
+        arg=row(arg), scope=row(fn))")
+    loops <- syntax_query_rows(s, "select(r_node('forcond', .parent=r_node()@loop,
+        .child=r_node('SYMBOL')@var), arg=row(var), scope=row(loop))")
+    if (is.null(sites) || is.null(formals) || is.null(loops)) return(NULL)
+
+    # Simple navigation can reuse a pending parse only when all assignments
+    # and evaluations are accounted for. This is a lexical visibility policy.
+    left <- operators[token[operators] != "RIGHT_ASSIGN"]
+    parens <- s$parent_row[token == "'('"]
+    simple <- !any(parens == 0L) && all(s$function_close[parens] > 0L) &&
+        all(operators %in% sites$op) && all(s$text[left] %in% c("<-", "=")) &&
+        all(token[s$terminals] %in% c("LEFT_ASSIGN", "EQ_ASSIGN", "SYMBOL", "SYMBOL_FORMALS",
+            "NUM_CONST", "STR_CONST", "NULL_CONST", "FUNCTION", "COMMENT", "'('", "')'", "'{'", "'}'",
+            "','", "EQ_FORMALS", "'+'", "'-'", "'*'", "'/'", "'^'"))
+    sites <- sites[order(s$order_rank[sites$site]), , drop = FALSE]
+    functions <- syntax_query_rows(s, navigation_function_pattern, roots = sites$value[token[sites$op] != "RIGHT_ASSIGN"])
+    if (is.null(functions)) return(NULL)
+    fn <- integer(nrow(sites))
+    selected <- token[sites$op] != "RIGHT_ASSIGN" & sites$value %in% functions$fn
+    fn[selected] <- sites$value[selected]
+
+    formals <- formals[s$function_close[formals$scope] > 0L, , drop = FALSE]
+    scope_name <- c(formals$arg, loops$arg)
+    order <- order(s$order_rank[scope_name])
+    records <- list(node = sites$site, name = sites$name, value = sites$value, "function" = fn,
+        scope = c(formals$scope, loops$scope)[order], scope_name = scope_name[order],
+        scope_hover = c(formals$scope, loops$arg)[order])
+    attr(records, "simple_bindings") <- simple
+    records
+}
+
 #' Index local declaration histories without changing legacy navigation scope
 #' @noRd
-navigation_parse_data <- function(syntax, records = .Call("navigation_index_c", syntax, PACKAGE = "languageserver")) {
+navigation_parse_data <- function(syntax, records = navigation_records(syntax)) {
+    if (is.null(records)) records <- .Call("navigation_index_c", syntax, PACKAGE = "languageserver")
     make_groups <- function(rows, names) {
         list2env(split(rows, names), hash = TRUE, parent = emptyenv())
     }
@@ -74,6 +158,19 @@ navigation_parse_data <- function(syntax, records = .Call("navigation_index_c", 
         as.numeric(utils::object.size(as.list(groups)))
     }, numeric(1L)))
     records
+}
+
+# XML-only worker snapshots keep the same source extents. Rehydrate their
+# navigation tables once so hover and signature use the same structural rules.
+navigation_snapshot <- function(parsed) {
+    if (is.null(parsed) || (!is.null(parsed$syntax_data) && !is.null(parsed$navigation_data))) return(parsed)
+    cached <- parsed$legacy_navigation
+    if (!is.null(cached)) return(cached)
+    syntax <- refactor_syntax(parsed)
+    if (is.null(syntax)) return(NULL)
+    view <- list(syntax_data = syntax, navigation_data = navigation_parse_data(syntax))
+    if (is.environment(parsed)) parsed$legacy_navigation <- view
+    view
 }
 
 navigation_exclude_masked <- function(syntax, records, masked) {
@@ -182,29 +279,37 @@ navigation_documentation <- function(document, parse_data, line) {
 #' Resolve preceding call tokens for named-argument hover
 #' @noRd
 navigation_argument_call <- function(syntax, row) {
-    parent <- syntax$parent_row[[row]]
-    children <- syntax_children(syntax, parent)
-    children <- children[seq_len(match(row, children) - 1L)]
-    expressions <- children[syntax$token[children] == "expr"]
-    for (expression in expressions) {
-        tokens <- syntax_children(syntax, expression)
-        calls <- tokens[syntax$token[tokens] == "SYMBOL_FUNCTION_CALL"]
-        if (length(calls)) {
-            packages <- tokens[syntax$token[tokens] == "SYMBOL_PACKAGE"]
-            return(list(name = syntax$text[[calls[[1L]]]],
-                    package = if (length(packages)) syntax$text[[packages[[1L]]]]))
-        }
-    }
-    NULL
+    calls <- syntax_query_rows(syntax, "select(r_node(.before=r_node('expr',
+        .child=r_node('SYMBOL_FUNCTION_CALL')@call)@head), head=row(head), name=text(call))", roots = row)
+    if (!NROW(calls)) return(NULL)
+    head <- calls$head[[1L]]
+    packages <- syntax_query_rows(syntax, "select(r_node(.child=r_node('SYMBOL_PACKAGE')@pkg),
+        package=text(pkg))", roots = head)
+    list(name = calls$name[[1L]], package = if (NROW(packages)) packages$package[[1L]])
+}
+
+# A function's direct formals exclude parameters of nested functions.
+navigation_formals <- function(syntax, declaration) {
+    result <- syntax_query_rows(syntax, "select(r_node(.child=r_node('SYMBOL_FORMALS')@arg),
+        formal=row(arg), name=text(arg))", roots = declaration)
+    if (!is.null(result)) return(result)
+    children <- syntax_children(syntax, declaration)
+    formals <- children[syntax$token[children] == "SYMBOL_FORMALS"]
+    data.frame(formal = formals, name = syntax$text[formals], stringsAsFactors = FALSE)
+}
+
+navigation_bare_symbol <- function(syntax, row) {
+    hits <- syntax_query_rows(syntax, "select(r_node(.parent=r_node(),
+        .prev=absent(r_node()), .next=absent(r_node()))@name, token=row(name))", roots = row)
+    NROW(hits) > 0L
 }
 
 #' Whether a symbol follows a dollar operator amongst its direct siblings
 #' @noRd
 navigation_after_dollar <- function(syntax, row) {
-    children <- syntax_children(syntax, syntax$parent_row[[row]])
-    children <- children[seq_len(match(row, children) - 1L)]
-    # getParseData uses a quoted operator; XML uses its named equivalent.
-    any(syntax$token[children] %in% c("'$'", "OP-DOLLAR"))
+    hits <- syntax_query_rows(syntax, r"(select(r_node(.before=r_node(c("'$'", "OP-DOLLAR")))@key, key=row(key)))",
+        roots = row)
+    NROW(hits) > 0L
 }
 
 #' Indexed local hover, retaining package and member fallbacks
@@ -223,9 +328,9 @@ navigation_hover <- function(uri, workspace, document, parse_data, line, col) {
         found <- navigation_definitions(parse_data, line, col, name, "hover", row, last = TRUE)
         if (!length(found)) return(empty)
         declaration <- found[[1L]]
-        children <- syntax_children(syntax, declaration)
-        assignment <- any(syntax$token[children] %in% c("LEFT_ASSIGN", "RIGHT_ASSIGN", "EQ_ASSIGN"))
-        functions <- if (assignment) children[syntax$function_close[children] > 0L] else integer()
+        hits <- syntax_query_rows(syntax, "select(r_node(.child=r_node(c('LEFT_ASSIGN','RIGHT_ASSIGN','EQ_ASSIGN')),
+            .child=r_node('expr')@value), value=row(value))", roots = declaration)
+        functions <- hits$value[syntax$function_close[hits$value] > 0L]
         if (length(functions)) {
             first <- syntax$line1[[functions[[1L]]]]
             text <- navigation_signature(document, parse_data, functions[[1L]], name)

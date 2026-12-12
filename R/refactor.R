@@ -161,46 +161,48 @@ refactor_lsp_range <- function(document, item_range) {
 #' Test whether a node is a sequential statement container
 #' @noRd
 refactor_sequence_container <- function(s, row) {
-    !row || (s$token[[row]] == "expr" && "'{'" %in% s$token[syntax_children(s, row)])
+    if (!row) return(TRUE)
+    NROW(syntax_query_rows(s, r"(select(r_node('expr', .child=r_node("'{'"))@block, block=row(block)))",
+        roots = row)) > 0L
 }
 
 #' Find the statement and sequential container enclosing an expression
 #' @noRd
 refactor_statement_context <- function(s, row) {
-    repeat {
-        parent <- s$parent_row[[row]]
-        if (refactor_sequence_container(s, parent)) return(list(statement = row, container = parent))
-        if (any(s$token[syntax_children(s, parent)] %in% c(
-            "IF", "ELSE", "FOR", "WHILE", "REPEAT", "FUNCTION", "OP-LAMBDA", "'\\\\'"
-        ))) return(NULL)
-        row <- parent
+    boundary <- r"(r_node(.parent=r_node(.child=r_node(c("'{'", "IF", "ELSE", "FOR", "WHILE",
+        "REPEAT", "FUNCTION", "OP-LAMBDA", "'\\\\'"))@mark)@container)@statement)"
+    query <- paste0("select(either(", boundary, ",r_node(.ancestor=", boundary,
+        ")), statement=row(statement), container=row(container), mark=text(mark))")
+    hits <- syntax_query_rows(s, query, roots = row)
+    if (is.null(hits)) return(NULL)
+    if (!nrow(hits)) {
+        root <- if (length(s$top)) s$top[[row]] else {
+            top <- syntax_query_rows(s, "select(either(r_node(.parent=absent(r_node()))@top,
+                r_node(.ancestor=r_node(.parent=absent(r_node()))@top)), top=row(top))", roots = row)
+            if (NROW(top)) top$top[[1L]] else 0L
+        }
+        if (root) return(list(statement = root, container = 0L))
+        return(NULL)
     }
+    nearest <- which.max(s$order_rank[hits$container])
+    if (hits$mark[[nearest]] == "{") list(statement = hits$statement[[nearest]], container = hits$container[[nearest]])
 }
 
-# The terminal index is already ordered by physical position. The preorder
-# bounds distinguish siblings even when R assigns nested nodes the same span.
+# Query strict descendants; identical physical ranges can still be nested.
 refactor_leaves <- function(s, row) {
+    leaves <- syntax_query_rows(s, "select(r_node(.desc=r_node(.child=absent(r_node()))@leaf),
+        leaf=row(leaf))", roots = row)
+    if (!is.null(leaves)) return(leaves$leaf[s$terminal[leaves$leaf]])
+    # Safety checks require every descendant. Preserve the accepted terminal
+    # index if an exceptionally large selection exceeds the query work limit.
     last <- row
-    while (s$child_start[[last]] <= s$child_end[[last]]) {
-        last <- s$children[[s$child_end[[last]]]]
-    }
-    first_token <- syntax_token_index(s, s$line1[[row]], s$col1[[row]])
-    last_token <- syntax_token_index(s, s$line2[[last]], s$col2[[last]])
-    if (!first_token || !last_token) return(integer())
-    # The point lookup can prefer the terminal ending just before a shared
-    # boundary. Include its successor and trim by actual subtree membership.
-    rows <- s$terminals[seq.int(first_token, min(last_token + 1L, length(s$terminals)))]
-    ranks <- s$order_rank[rows]
-    rows[ranks > s$order_rank[[row]] & ranks <= s$order_rank[[last]]]
+    while (s$child_start[[last]] <= s$child_end[[last]]) last <- s$children[[s$child_end[[last]]]]
+    ranks <- s$order_rank[s$terminals]
+    s$terminals[ranks > s$order_rank[[row]] & ranks <= s$order_rank[[last]]]
 }
 
 refactor_global_statement <- function(s, row) {
-    parent <- s$parent_row[[row]]
-    while (parent) {
-        if (s$function_close[[parent]]) return(FALSE)
-        parent <- s$parent_row[[parent]]
-    }
-    TRUE
+    identical(rename_binding_scopes(s, row), 0L)
 }
 
 #' Test whether an expression can be replaced by another expression
@@ -371,19 +373,27 @@ refactor_selection_context <- function(uri, workspace, document, item_range) {
             if (!partial_root_contains(parse_data, span$start, span$end)) return(NULL)
         }
     }
+    # Both extract actions inspect the same selected expression and surrounding
+    # statement. Keep their structural results within this request.
+    selected_leaves <- if (length(expression)) refactor_leaves(s, expression) else integer()
+    statement <- if (length(expression) && !refactor_atomic_expression(s, selected_leaves)) {
+        refactor_statement_context(s, expression)
+    }
     list(
         parse_data = parse_data,
         syntax = s,
         range = selected_range,
         expression = expression,
+        leaves = selected_leaves,
+        statement_context = statement,
+        bound_names = new.env(parent = emptyenv()),
         statements = statements
     )
 }
 
 #' Detect syntax whose evaluation context cannot safely move
 #' @noRd
-refactor_unsafe_syntax <- function(s, node, extracting_function = FALSE) {
-    leaves <- refactor_leaves(s, node)
+refactor_unsafe_syntax <- function(s, node, extracting_function = FALSE, leaves = refactor_leaves(s, node)) {
     tokens <- s$token[leaves]
     text <- s$text[leaves]
     unsafe_calls <- c(
@@ -401,50 +411,11 @@ refactor_unsafe_syntax <- function(s, node, extracting_function = FALSE) {
 #' Parse a simple standalone assignment expression
 #' @noRd
 refactor_assignment_parts <- function(s, node) {
-    if (!node || s$token[[node]] != "expr") {
-        return(NULL)
-    }
-    children <- syntax_children(s, node)
-    children <- children[s$token[children] != "COMMENT"]
-    names <- s$token[children]
-    operators <- which(names %in% c(
-        "LEFT_ASSIGN", "RIGHT_ASSIGN", "EQ_ASSIGN"
-    ))
-    if (length(operators) != 1L) {
-        return(NULL)
-    }
-    operator_index <- operators[[1L]]
-    operator <- children[[operator_index]]
-    operator_text <- s$text[[operator]]
-    if (operator_text %in% c("<<-", "->>")) {
-        return(NULL)
-    }
-    if (names[[operator_index]] %in% c("LEFT_ASSIGN", "EQ_ASSIGN")) {
-        if (operator_index <= 1L || operator_index >= length(children)) {
-            return(NULL)
-        }
-        target <- children[[operator_index - 1L]]
-        value <- children[[operator_index + 1L]]
-    } else {
-        if (operator_index <= 1L || operator_index >= length(children)) {
-            return(NULL)
-        }
-        value <- children[[operator_index - 1L]]
-        target <- children[[operator_index + 1L]]
-    }
-    target_children <- syntax_children(s, target)
-    if (length(target_children) != 1L ||
-            !identical(s$token[[target_children[[1L]]]], "SYMBOL")) {
-        return(NULL)
-    }
-    list(
-        node = node,
-        target = target,
-        target_node = target_children[[1L]],
-        name = s$text[[target_children[[1L]]]],
-        value = value,
-        operator = operator_text
-    )
+    if (!node || s$token[[node]] != "expr") return(NULL)
+    hit <- syntax_query_rows(s, navigation_assignment_pattern, roots = node)
+    if (NROW(hit) != 1L || s$text[[hit$op]] %in% c("<<-", "->>")) return(NULL)
+    list(node = node, target = hit$target, target_node = hit$name, name = s$text[[hit$name]],
+        value = hit$value, operator = s$text[[hit$op]])
 }
 
 #' Find an assignment ancestor defining a symbol occurrence
@@ -489,15 +460,20 @@ refactor_bound_names <- function(workspace, uri, global = TRUE) {
             parse_data$reference_index$name
         )
     }
-    result <- as.character(unlist(groups, use.names = FALSE))
-    unique(result[nzchar(result)])
+    as.character(unlist(groups, use.names = FALSE))
 }
 
 #' Generate a deterministic collision-free binding name
 #' @inheritParams server-objects
 #' @noRd
-refactor_unique_name <- function(base, workspace, uri, global = TRUE) {
-    existing <- refactor_bound_names(workspace, uri, global)
+refactor_unique_name <- function(base, workspace, uri, global = TRUE, cache = NULL) {
+    scope <- if (global) "global" else "local"
+    if (!is.null(cache) && exists(scope, cache, inherits = FALSE)) {
+        existing <- cache[[scope]]
+    } else {
+        existing <- refactor_bound_names(workspace, uri, global)
+        if (!is.null(cache)) cache[[scope]] <- existing
+    }
     if (is.null(existing)) return(NULL)
     if (!base %in% existing) {
         return(base)
@@ -644,8 +620,7 @@ refactor_insertion_context <- function(document, s, statement) {
 
 #' Test whether an expression is only a single atomic token
 #' @noRd
-refactor_atomic_expression <- function(s, node) {
-    leaves <- refactor_leaves(s, node)
+refactor_atomic_expression <- function(s, leaves) {
     length(leaves) == 1L && s$token[[leaves]] %in% c("SYMBOL", "NUM_CONST", "STR_CONST", "NULL_CONST")
 }
 
@@ -656,14 +631,15 @@ refactor_extract_variable_action <- function(uri, workspace, document,
     context, client_capabilities = NULL) {
     s <- context$syntax
     node <- context$expression
-    if (is.null(node) || refactor_atomic_expression(s, node) ||
-        refactor_unsafe_syntax(s, node) ||
-        any(s$token[refactor_leaves(s, node)] %in% c(
+    leaves <- context$leaves
+    if (is.null(node) || refactor_atomic_expression(s, leaves) ||
+        refactor_unsafe_syntax(s, node, leaves = leaves) ||
+        any(s$token[leaves] %in% c(
             "LEFT_ASSIGN", "RIGHT_ASSIGN", "EQ_ASSIGN", "FUNCTION", "OP-LAMBDA", "'\\\\'"
         ))) {
         return(NULL)
     }
-    statement_context <- refactor_statement_context(s, node)
+    statement_context <- context$statement_context
     if (is.null(statement_context)) {
         return(NULL)
     }
@@ -679,7 +655,7 @@ refactor_extract_variable_action <- function(uri, workspace, document,
     }
     global <- refactor_global_statement(s, statement_context$statement)
     if (global && !refactor_index_ready(workspace)) return(NULL)
-    name <- refactor_unique_name("extracted_value", workspace, uri, global)
+    name <- refactor_unique_name("extracted_value", workspace, uri, global, context$bound_names)
     if (is.null(name)) return(NULL)
     selected_text <- refactor_range_text(document, context$range)
     continuation <- paste0(
@@ -828,11 +804,11 @@ refactor_extract_function_action <- function(uri, workspace, document,
         if (is.null(node)) {
             return(NULL)
         }
-        statement_context <- refactor_statement_context(s, node)
+        statement_context <- context$statement_context
         if (is.null(statement_context)) {
             return(NULL)
         }
-        if (refactor_atomic_expression(s, node) ||
+        if (refactor_atomic_expression(s, context$leaves) ||
             !refactor_expression_movable(
                 s, node, statement_context$statement
             ) ||
@@ -852,8 +828,8 @@ refactor_extract_function_action <- function(uri, workspace, document,
         statement <- selection$nodes[[1L]]
     }
     for (node in selection$nodes) {
-        if (refactor_unsafe_syntax(s, node, extracting_function = TRUE)) return(NULL)
-        leaves <- refactor_leaves(s, node)
+        leaves <- if (identical(node, context$expression)) context$leaves else refactor_leaves(s, node)
+        if (refactor_unsafe_syntax(s, node, extracting_function = TRUE, leaves = leaves)) return(NULL)
         tokens <- s$token[leaves]
         if (any(tokens %in% c("SYMBOL", "SYMBOL_FORMALS") & s$text[leaves] == "...")) return(NULL)
         # Replacement assignments rebind their receiver in the caller.
@@ -901,7 +877,7 @@ refactor_extract_function_action <- function(uri, workspace, document,
         }
     }
 
-    name <- refactor_unique_name("extracted_function", workspace, uri, global)
+    name <- refactor_unique_name("extracted_function", workspace, uri, global, context$bound_names)
     if (is.null(name) || name %in% bindings$free) {
         return(NULL)
     }

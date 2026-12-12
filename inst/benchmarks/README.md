@@ -1,5 +1,7 @@
 # Provider performance
 
+The [syntax query review](syntax-query-results.md) compares provider latency, workspace indexing, and end-to-end References before and after the native query migration.
+
 The [real-world provider audit](real-world-providers.md) covers the top 100
 ranked CRAN packages and example code from the R6, S7 and Polars websites.
 

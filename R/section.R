@@ -240,25 +240,10 @@ merge_intervals <- function(start, end) {
 
 #' @noRd
 extract_document_block_lines <- function(xdoc) {
-    if (is.null(xdoc)) {
-        return(NULL)
-    }
-    block_start <- xml_find_all_(xdoc, "(//OP-LEFT-PAREN | //OP-LEFT-BRACKET | //OP-LEFT-BRACE | //LBB)[parent::expr and
-        @line1 < (following-sibling::OP-RIGHT-PAREN | following-sibling::OP-RIGHT-BRACKET[last()] | following-sibling::OP-RIGHT-BRACE)/@line1]")
-    if (!length(block_start)) { # prevent floating point comparision
-        return(NULL)
-    }
-
-    block_end <- xml_find_first_(block_start, "following-sibling::OP-RIGHT-PAREN | following-sibling::OP-RIGHT-BRACKET[last()] | following-sibling::OP-RIGHT-BRACE")
-
-    block_start_line <- as.integer(xml_attr(block_start, "line1"))
-    block_end_line <- as.integer(xml_attr(block_end, "line1"))
-
-    block_lines <- unique(cbind(
-        block_start_line,
-        block_end_line - 1L
-    ))
-    lapply(1:2, function(i) block_lines[, i, drop = TRUE])
+    blocks <- outline_from_xml(xdoc)$blocks
+    if (!length(blocks[[1L]])) return(NULL)
+    keep <- !duplicated(data.frame(start = blocks[[1L]], end = blocks[[2L]]))
+    lapply(blocks, `[`, keep)
 }
 
 extract_lines_out_blocks <- function(line_seq, block_lines_list) {

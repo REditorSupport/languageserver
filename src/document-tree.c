@@ -1,4 +1,5 @@
 #include "document-tree.h"
+#include "syntax-query.h"
 #include <tree_sitter/api.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -57,6 +58,7 @@ static void destroy_document(SEXP ptr) {
     free(doc->unit_blocks);
     free(doc);
     R_ClearExternalPtr(ptr);
+    R_SetExternalPtrProtected(ptr, R_NilValue);
 }
 
 SEXP ls_tree_release(SEXP ptr) {
@@ -210,6 +212,7 @@ SEXP ls_tree_edit(SEXP ptr, SEXP from, SEXP to, SEXP replacement) {
             doc->unit_blocks = NULL;
         }
     }
+    R_SetExternalPtrProtected(ptr, R_NilValue);
     doc->dirty = true;
     return Rf_ScalarLogical(TRUE);
 }
@@ -282,6 +285,21 @@ static TSTree *current_tree(DocumentTree *doc) {
     doc->dirty = false;
     return tree;
 }
+
+/* Build an immutable snapshot from the retained current tree. No CST rows
+ * cross the R boundary. The result owns its source, independently of edits. */
+SEXP ls_query_snapshot_tree(SEXP handle) {
+    DocumentTree *doc = get_document(handle);
+    if (!doc) return Rf_mkString("tree unavailable");
+    SEXP cached = R_ExternalPtrProtected(handle);
+    if (cached != R_NilValue) return cached;
+    SEXP snapshot = PROTECT(query_snapshot_from_ts(current_tree(doc), doc->text, doc->length));
+    SEXP index = PROTECT(query_get_snapshot(snapshot) ? ls_query_index(snapshot) : snapshot);
+    R_SetExternalPtrProtected(handle, index);
+    UNPROTECT(2);
+    return index;
+}
+
 
 typedef struct {
     TSNode statement;

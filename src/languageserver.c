@@ -15,6 +15,8 @@
 #include "member.h"
 #include "parse_xml.h"
 #include "document-tree.h"
+#include "syntax-query.h"
+#include "syntax-query-language.h"
 #include <R_ext/Visibility.h>
 
 #ifdef _WIN32
@@ -38,6 +40,18 @@ SEXP process_is_detached(void) {
 #endif
 
 static const R_CallMethodDef CallEntries[] = {
+    {"ls_query_language_roots", (DL_FUNC) &ls_query_language_roots, 2},
+    {"ls_query_language_scan", (DL_FUNC) &ls_query_language_scan, 3},
+    {"ls_query_language_rows", (DL_FUNC) &ls_query_language_rows, 1},
+    {"ls_query_select_rows", (DL_FUNC) &ls_query_select_rows, 5},
+    {"ls_query_child_pairs", (DL_FUNC) &ls_query_child_pairs, 5},
+    {"ls_query_children", (DL_FUNC) &ls_query_children, 4},
+    {"ls_query_cached_rows", (DL_FUNC) &ls_query_cached_rows, 2},
+    {"ls_query_match_rows", (DL_FUNC) &ls_query_match_rows, 7},
+    {"ls_query_snapshot_tree", (DL_FUNC) &ls_query_snapshot_tree, 1},
+    {"ls_query_snapshot_r", (DL_FUNC) &ls_query_snapshot_r, 2},
+    {"ls_query_index", (DL_FUNC) &ls_query_index, 1},
+    {"ls_query_match", (DL_FUNC) &ls_query_match, 6},
     {"ls_tree_new", (DL_FUNC) &ls_tree_new, 1},
     {"ls_tree_new_bounded", (DL_FUNC) &ls_tree_new_bounded, 3},
     {"ls_tree_release", (DL_FUNC) &ls_tree_release, 1},
@@ -70,6 +84,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"message_buffer_append_c", (DL_FUNC) &message_buffer_append_c, 2},
     {"message_buffer_fetch_c", (DL_FUNC) &message_buffer_fetch_c, 1},
     {"message_buffer_pending_c", (DL_FUNC) &message_buffer_pending_c, 1},
+    {"symbol_assignment_fallback_c", (DL_FUNC) &symbol_assignment_fallback_c, 1},
+    {"range_provider_fallback_c", (DL_FUNC) &range_provider_fallback_c, 1},
     {"encode_semantic_tokens_c", (DL_FUNC) &encode_semantic_tokens_c, 5},
     {"code_point_to_unit_c", (DL_FUNC) &code_point_to_unit_c, 2},
     {"code_point_from_unit_c", (DL_FUNC) &code_point_from_unit_c, 2},
@@ -85,17 +101,12 @@ static const R_CallMethodDef CallEntries[] = {
     {"completion_parse_index_c", (DL_FUNC) &completion_parse_index_c, 8},
     {"completion_select_c", (DL_FUNC) &completion_select_c, 4},
     {"member_binding_c", (DL_FUNC) &member_binding_c, 4},
-    {"member_syntax_names_c", (DL_FUNC) &member_syntax_names_c, 1},
     {"member_hint_paths_c", (DL_FUNC) &member_hint_paths_c, 4},
     {"member_function_key_c", (DL_FUNC) &member_function_key_c, 1},
-    {"source_calls_c", (DL_FUNC) &source_calls_c, 1},
     {"ls_posting_block", (DL_FUNC) &ls_posting_block, 2},
     {"ls_posting_files", (DL_FUNC) &ls_posting_files, 3},
     {"ls_posting_directory", (DL_FUNC) &ls_posting_directory, 1},
     {"ls_posting_file", (DL_FUNC) &ls_posting_file, 3},
-    {"member_assignment_calls_c", (DL_FUNC) &member_assignment_calls_c, 1},
-    {"member_accessor_registrations_c", (DL_FUNC) &member_accessor_registrations_c, 1},
-    {"index_indirect_call_tags_c", (DL_FUNC) &index_indirect_call_tags_c, 3},
     {"top_level_statements_c", (DL_FUNC) &top_level_statements_c, 2},
     {"syntax_xml_c", (DL_FUNC) &syntax_xml_c, 1},
     {"syntax_index_c", (DL_FUNC) &syntax_index_c, 2},
@@ -113,8 +124,6 @@ static const R_CallMethodDef CallEntries[] = {
     {"semantic_token_range_c", (DL_FUNC) &semantic_token_range_c, 3},
     {"semantic_read_range_c", (DL_FUNC) &semantic_read_range_c, 4},
     {"range_line_bounds_c", (DL_FUNC) &range_line_bounds_c, 3},
-    {"symbol_assignment_rows_c", (DL_FUNC) &symbol_assignment_rows_c, 2},
-    {"range_provider_index_c", (DL_FUNC) &range_provider_index_c, 2},
     {"call_hierarchy_containers_c", (DL_FUNC) &call_hierarchy_containers_c, 2},
 #if !defined(_WIN32)
     {"process_is_detached", (DL_FUNC) &process_is_detached},

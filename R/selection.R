@@ -4,6 +4,33 @@ selection_range_limit <- function(points) {
     max(2L, min(96L, 512L %/% max(1L, length(points))))
 }
 
+# Return outermost-first chains for distinct cursor rows. The batched ancestry
+# query is bounded when even the deepest leaf fits. Otherwise read only the
+# nearest ancestors and use the enclosing preorder root for the final slot.
+selection_ancestor_rows <- function(syntax, starts, limit) {
+    if (!length(starts)) return(list())
+    if (isTRUE(syntax$max_depth < limit)) {
+        matches <- syntax_query_rows(syntax, "select(either(r_node()@a,
+            r_node(.ancestor=r_node()@a))@origin, origin=row(origin), at=row(a))", roots = starts)
+        if (!is.null(matches)) return(split(matches$at, factor(matches$origin, levels = starts)))
+    }
+    root <- syntax$roots[findInterval(syntax$order_rank[starts], syntax$order_rank[syntax$roots])]
+    Map(function(row, outer) {
+        rows <- integer(limit)
+        n <- 0L
+        while (row && n < limit - 1L) {
+            n <- n + 1L
+            rows[[n]] <- row
+            row <- syntax$parent_row[[row]]
+        }
+        if (row) {
+            n <- n + 1L
+            rows[[n]] <- outer
+        }
+        rev(rows[seq_len(n)])
+    }, starts, root)
+}
+
 selection_tree_ranges <- function(spans, offset = 0L) {
     parent <- NULL
     for (i in rev(seq_len(ncol(spans)))) {
@@ -121,71 +148,38 @@ selection_range_reply <- function(id, uri, workspace, document, points, defer_la
         return(Response$new(id, result = result))
     }
 
-    syntax <- parse_data$syntax_data
-    if (!is.null(syntax)) {
-        result <- lapply(points, function(point) {
-            if (!check_r_region(document, point)) return(cursor_range(point))
-            row <- navigation_token(parse_data, point$row + 1L, point$col + 1L)
-            if (!row) return(cursor_range(point))
-            if (syntax$line2[[row]] == point$row + 1L && syntax$col2[[row]] == point$col) {
-                next_row <- navigation_token(parse_data, point$row + 1L, point$col + 2L)
-                if (next_row && syntax$line1[[next_row]] == point$row + 1L &&
-                        syntax$col1[[next_row]] == point$col + 1L) row <- next_row
-            }
-            ancestors <- integer(limit)
-            n <- 0L
-            while (row) {
-                if (n < limit) n <- n + 1L
-                ancestors[[n]] <- row
-                row <- syntax$parent_row[[row]]
-            }
-            result <- NULL
-            for (i in rev(seq_len(n))) {
-                result <- list(range = navigation_range(document, syntax, ancestors[[i]]), parent = result)
-            }
-            result
-        })
-        return(Response$new(id, result = result))
+    syntax <- refactor_syntax(parse_data)
+    if (is.null(syntax)) return(Response$new(id, result = NULL))
+    if (is.null(syntax$token)) {
+        # A range-only legacy snapshot still has complete parent links. Give
+        # its nodes an anonymous kind so the same ancestry plan can run.
+        n <- length(syntax$parent_row)
+        rows <- data.frame(id = seq_len(n), parent = syntax$parent_row, token = rep("expr", n),
+            text = rep("", n), terminal = !seq_len(n) %in% syntax$parent_row,
+            line1 = syntax$line1, col1 = syntax$col1, line2 = syntax$line2, col2 = syntax$col2)
+        syntax <- syntax_parse_data(rows)
     }
-
-    xdoc <- parse_data_xml(parse_data)
-    if (!is.null(xdoc)) {
-        result <- lapply(points, function(point) {
-            if (!check_r_region(document, point)) return(cursor_range(point))
-            row <- point$row + 1
-            col <- point$col + 1
-            token <- xdoc_find_token(xdoc, row, col)
-            if (!inherits(token, "xml_missing") && as.integer(xml_attr(token, "line2")) == row &&
-                    as.integer(xml_attr(token, "col2")) == col - 1L) {
-                following <- xdoc_find_token(xdoc, row, col + 1L)
-                if (!inherits(following, "xml_missing") && as.integer(xml_attr(following, "line1")) == row &&
-                        as.integer(xml_attr(following, "col1")) == col) token <- following
-            }
-            nodes <- xml_find_all_(token, "ancestor-or-self::*[@line1]")
-            if (!length(nodes)) return(cursor_range(point))
-            if (length(nodes) > limit) {
-                nodes <- nodes[c(1L, seq.int(length(nodes) - limit + 2L, length(nodes)))]
-            }
-            ranges <- lapply(nodes, function(token) {
-                range(
-                    start = document$to_lsp_position(
-                        row = as.integer(xml_attr(token, "line1")) - 1,
-                        col = as.integer(xml_attr(token, "col1")) - 1),
-                    end = document$to_lsp_position(
-                        row = as.integer(xml_attr(token, "line2")) - 1,
-                        col = as.integer(xml_attr(token, "col2")))
-                )
-            })
-            selection_range <- NULL
-            for (item in ranges) {
-                selection_range <- list(
-                    range = item,
-                    parent = selection_range
-                )
-            }
-            selection_range
-        })
-    }
-
+    current <- list(syntax_data = syntax)
+    starts <- vapply(points, function(point) {
+        if (!check_r_region(document, point)) return(0L)
+        row <- navigation_token(current, point$row + 1L, point$col + 1L)
+        if (!row) return(0L)
+        if (syntax$line2[[row]] == point$row + 1L && syntax$col2[[row]] == point$col) {
+            following <- navigation_token(current, point$row + 1L, point$col + 2L)
+            if (following && syntax$line1[[following]] == point$row + 1L &&
+                    syntax$col1[[following]] == point$col + 1L) row <- following
+        }
+        row
+    }, integer(1L))
+    # Repeated cursor positions share the same ordered range chain.
+    active <- unique(starts[starts != 0L])
+    chains <- lapply(selection_ancestor_rows(syntax, active, limit), function(parents) {
+        chain <- NULL
+        for (row in parents) chain <- list(range = navigation_range(document, syntax, row), parent = chain)
+        chain
+    })
+    result <- unname(chains[match(starts, active)])
+    gaps <- which(starts == 0L)
+    result[gaps] <- lapply(points[gaps], cursor_range)
     Response$new(id, result = result)
 }

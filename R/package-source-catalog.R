@@ -167,8 +167,10 @@ package_definition_candidate <- function(index, document, position) {
             !length(index$s4_declaration_uris(name)) && is.null(member_hover_location(document, point))) {
         return(character())
     }
-    if (syntax$token[[token]] != "SYMBOL_FUNCTION_CALL" ||
-            length(syntax_children(syntax, syntax$parent_row[[token]])) != 1L) return(NULL)
+    direct <- syntax_query_rows(syntax,
+        "select(r_node('SYMBOL_FUNCTION_CALL', .parent=r_node(), .prev=absent(r_node()),
+            .next=absent(r_node()))@name, at=row(name))", roots = token)
+    if (!length(direct$at)) return(NULL)
     if (index$multiple_definition_files(name)) return(NULL)
     owners <- package_named_sources(index, document, name, function_only = TRUE)
     if (length(owners) == 1L && isTRUE(index$summaries$get(owners[[1L]], NULL)$catalog_declarations)) owners
@@ -186,6 +188,23 @@ package_named_sources <- function(index, document, name, function_only) {
     }, index$definitions_for_query(name, exact = TRUE))
     unique(vapply(found, `[[`, character(1L), "uri"))
 }
+
+# Describe both eligible receivers with the same identifier capture. Immediate
+# sibling constraints keep arguments, qualified constructors and extra operands
+# out of the narrow package lookup.
+package_r6_receiver_query <- local({
+    symbol <- "r_node(.child=r_node('SYMBOL', .prev=absent(r_node()), .next=absent(r_node()))@id)"
+    receiver <- paste0("r_node(.prev=absent(r_node()), .child=r_node('SYMBOL',",
+        " .prev=absent(r_node()), .next=absent(r_node()))@id)")
+    generator <- paste0("r_node(.prev=absent(r_node()), .child=r_node(.text='$', .prev=", receiver,
+        ", .next=r_node(.text='new', .next=absent(r_node()))))")
+    instance <- paste0("r_node(.child=r_node(.text='(', .prev=", generator,
+        ", .next=r_node(.text=')', .next=absent(r_node()))))")
+    lhs <- paste0("either(", symbol, ",", instance, ")")
+    paste0("select(r_node(.text='$', .prev=", lhs,
+        ", .next=r_node(.next=absent(r_node())), .parent=r_node(.parent=absent(r_node()))@root)@operator,",
+        " name=text(id), where=ordinal(operator)==2 & line(root)==end_line(root))")
+})
 
 # Read the concrete receiver of a top-level generator or instance access.
 # Checking the containing parsed statement excludes strings, nested scopes,
@@ -214,22 +233,10 @@ package_r6_member_candidate <- function(index, document, position) {
     } else {
         syntax <- parsed$syntax_data
         row <- navigation_token(parsed, point$row + 1L, cursor$operator, prefer_start = "'$'")
-        if (!row || syntax$token[[row]] != "'$'") return(NULL)
-        root <- syntax$parent_row[[row]]
-        if (!root || syntax$parent_row[[root]] || syntax$line1[[root]] != syntax$line2[[root]]) return(NULL)
-        parts <- syntax_children(syntax, root)
-        if (length(parts) != 3L || parts[[2L]] != row) return(NULL)
-        lhs <- class_literal_row(syntax, parts[[1L]], "SYMBOL")
-        if (!lhs) {
-            # The only call with a source-local owner proved here is Class$new().
-            call <- syntax_children(syntax, parts[[1L]])
-            if (length(call) != 3L || !identical(syntax$text[call[-1L]], c("(", ")"))) return(NULL)
-            generator <- syntax_children(syntax, call[[1L]])
-            if (length(generator) != 3L || !identical(syntax$text[generator[-1L]], c("$", "new"))) return(NULL)
-            lhs <- class_literal_row(syntax, generator[[1L]], "SYMBOL")
-        }
-        if (!lhs) return(NULL)
-        name <- reference_symbol_names(syntax$text[[lhs]])
+        if (!row) return(NULL)
+        shape <- syntax_query_rows(syntax, package_r6_receiver_query, roots = row)
+        if (length(shape$name) != 1L) return(NULL)
+        name <- reference_symbol_names(shape$name)
     }
     if (!length(name) || !is.null(data$bindings[[name]]) || index$multiple_definition_files(name) ||
             is.null(index$package_root_for_uri(document$uri)) || !index$has_definition(name, document$uri)) return(NULL)

@@ -117,7 +117,7 @@ linked_editing_range_reply <- function(id, uri, workspace, document, point) {
     parse_data <- read_range_parse_data(uri, workspace, document, standalone = TRUE)
     if (is.null(parse_data) || (!is.null(parse_data$version) && parse_data$version != document$version &&
                 !class_s7_exports_current(parse_data$class_data$declarations))) return(NULL)
-    syntax <- parse_data$syntax_data
+    syntax <- refactor_syntax(parse_data)
     indexed <- linked_editing_index(parse_data, document)
     candidates <- which(indexed$starts <= point$line & indexed$ends >= point$line)
     for (symbol in indexed$symbols[candidates]) {
@@ -145,56 +145,49 @@ linked_editing_range_reply <- function(id, uri, workspace, document, point) {
             (line1 > start$row + 1L | (line1 == start$row + 1L & col1 > start$col)) &
                 (line2 < end$row + 1L | (line2 == end$row + 1L & col2 <= end$col))
         }
-        formal_rows <- integer()
-        formal_nodes <- NULL
-        if (!is.null(definition$method) && !is.null(syntax)) {
-            children <- syntax_children(syntax, definition$method)
-            formal_rows <- children[syntax$token[children] == "SYMBOL_FORMALS"]
-            if (!length(formal_rows)) next
-        } else if (!is.null(syntax) && !is.null(parse_data$navigation_data)) {
-            functions <- navigation_definitions(parse_data, start$row + 1L, start$col + 1L, symbol, "signature")
-            functions <- functions[in_definition(syntax$line1[functions], syntax$col1[functions],
-                    syntax$line2[functions], syntax$col2[functions])]
-            if (!length(functions)) next
-            children <- syntax_children(syntax, functions[[1L]])
-            formal_rows <- children[syntax$token[children] == "SYMBOL_FORMALS"]
-            if (!length(formal_rows)) next
-        } else {
-            xdoc <- parse_data_xml(parse_data)
-            if (is.null(xdoc)) return(Response$new(id, result = NULL))
-            xpath <- glue(
-                signature_xpath,
-                row = definition_row + 1L,
-                token_quote = xml_single_quote(symbol)
-            )
-            scopes <- xdoc_find_enclosing_scopes(xdoc, start$row + 1L, start$col + 1L)
-            context <- if (length(scopes)) scopes[[1L]] else xdoc
-            function_nodes <- xml_find_all_(context, xpath)
-            function_nodes <- function_nodes[in_definition(as.integer(xml_attr(function_nodes, "line1")),
-                    as.integer(xml_attr(function_nodes, "col1")), as.integer(xml_attr(function_nodes, "line2")),
-                    as.integer(xml_attr(function_nodes, "col2")))]
-            if (!length(function_nodes)) next
-            function_node <- function_nodes[[1L]]
-            formal_nodes <- xml_find_all_(function_node, "SYMBOL_FORMALS")
-            if (!length(formal_nodes)) next
-        }
-
-        linked <- list()
-        for (i in seq_len(if (length(formal_rows)) length(formal_rows) else length(formal_nodes))) {
-            if (length(formal_rows)) {
-                formal <- formal_rows[[i]]
-                name <- syntax$text[[formal]]
-                formal_range <- navigation_range(document, syntax, formal)
+        if (is.null(syntax)) next
+        fn <- definition$method
+        if (is.null(fn)) {
+            if (!is.null(parse_data$syntax_data) && !is.null(parse_data$navigation_data)) {
+                functions <- navigation_definitions(parse_data, start$row + 1L, start$col + 1L, symbol, "signature")
             } else {
-                formal <- formal_nodes[[i]]
-                name <- xml_text(formal)
-                formal_range <- range(
-                    document$to_lsp_position(as.integer(xml_attr(formal, "line1")) - 1L,
-                        as.integer(xml_attr(formal, "col1")) - 1L),
-                    document$to_lsp_position(as.integer(xml_attr(formal, "line2")) - 1L,
-                        as.integer(xml_attr(formal, "col2")))
-                )
+                functions <- syntax_query_rows(syntax, "select(r_node('SYMBOL',
+                    .parent=r_node('expr', .next_code=r_node(c('LEFT_ASSIGN','EQ_ASSIGN'),
+                        .next_code=r_node('expr', .child=r_node(c('FUNCTION', \"'\\\\\\\\'\")))@fn)))@name,
+                    fn=row(fn), where=text(name) == param('symbol'))", list(symbol = symbol))$fn
+                if (is.null(functions)) {
+                    s <- syntax
+                    names <- s$order[s$token[s$order] == "SYMBOL" & s$text[s$order] == symbol]
+                    functions <- vapply(names, function(row) {
+                        lhs <- s$parent_row[[row]]
+                        if (!lhs || s$token[[lhs]] != "expr") return(0L)
+                        op <- syntax_next_code_row(s, lhs)
+                        if (!op || !s$token[[op]] %in% c("LEFT_ASSIGN", "EQ_ASSIGN")) return(0L)
+                        fn <- syntax_next_code_row(s, op)
+                        if (!fn || s$token[[fn]] != "expr") return(0L)
+                        children <- syntax_children(s, fn)
+                        if (any(s$token[children] %in% c("FUNCTION", r"('\\')"))) fn else 0L
+                    }, integer(1L))
+                    functions <- functions[functions > 0L]
+                }
             }
+            functions <- functions[in_definition(syntax$line1[functions], syntax$col1[functions],
+                syntax$line2[functions], syntax$col2[functions])]
+            if (!length(functions)) next
+            fn <- functions[[1L]]
+        }
+        formals <- syntax_query_rows(syntax,
+            "select(r_node(.child=r_node('SYMBOL_FORMALS')@formal), at=row(formal), name=text(formal))",
+            roots = fn)
+        if (is.null(formals)) {
+            rows <- syntax_children(syntax, fn)
+            rows <- rows[syntax$token[rows] == "SYMBOL_FORMALS"]
+            formals <- data.frame(at = rows, name = syntax$text[rows])
+        }
+        linked <- list()
+        for (i in seq_len(nrow(formals))) {
+            name <- formals$name[[i]]
+            formal_range <- navigation_range(document, syntax, formals$at[[i]])
             documentation_ranges <- documented[[name]]
             if (!length(documentation_ranges)) next
 

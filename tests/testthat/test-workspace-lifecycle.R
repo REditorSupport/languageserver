@@ -549,9 +549,9 @@ test_that("closing an external buffer before parsing cancels its waiting request
     server <- LifecycleServer$new(withr::local_tempdir())
     uri <- path_to_uri(tempfile(fileext = ".r"))
     params <- list(textDocument = list(uri = uri))
-    # An ordinary function outline can now complete before the parse worker.
-    # Keep both requests pending to exercise their cancellation on close.
-    content <- 'assign("color", function() "red")'
+    # Complete source can answer both outline and color from the retained
+    # tree. A missing call delimiter keeps both requests waiting on recovery.
+    content <- 'assign("color", function() "red"'
     text_document_did_open(server, list(textDocument = list(
         uri = uri, languageId = "r", version = 1L, text = content)))
     task <- server$parse_task_manager$tasks$get(uri)

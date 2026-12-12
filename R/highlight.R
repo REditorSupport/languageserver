@@ -148,15 +148,12 @@ document_highlight_reply <- function(id, uri, workspace, document, point) {
             return(Response$new(id, result = result))
         }
         if (!type %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL", "SYMBOL_FORMALS")) return(Response$new(id))
-        siblings <- syntax_children(syntax, syntax$parent_row[[row]])
-        preceding <- siblings[syntax$order_rank[siblings] < syntax$order_rank[[row]]]
-        if (any(syntax$token[preceding] %in% c("'$'", "OP-DOLLAR"))) return(Response$new(id))
-        rows <- syntax$terminals[syntax$token[syntax$terminals] %in%
-                c("SYMBOL", "SYMBOL_FUNCTION_CALL", "SYMBOL_FORMALS")]
-        rows <- rows[syntax$text[rows] == syntax$text[[row]]]
-        dollars <- which(syntax$token %in% c("'$'", "OP-DOLLAR"))
-        dollar <- match(syntax$parent_row[rows], syntax$parent_row[dollars])
-        rows <- rows[is.na(dollar) | syntax$order_rank[rows] < syntax$order_rank[dollars[dollar]]]
+        if (navigation_after_dollar(syntax, row)) return(Response$new(id))
+        hits <- syntax_query_rows(syntax, r"(select(
+            r_node(c("SYMBOL", "SYMBOL_FUNCTION_CALL", "SYMBOL_FORMALS"),
+                .before=absent(r_node(c("'$'", "OP-DOLLAR"))))@symbol,
+            token=row(symbol), where=text(symbol) == param("name")))", params = list(name = syntax$text[[row]]))
+        rows <- hits$token
         if (!length(rows)) return(Response$new(id))
         return(Response$new(id, result = lapply(rows, function(i) {
             list(range = navigation_range(document, syntax, i), kind = DocumentHighlightKind$Text)

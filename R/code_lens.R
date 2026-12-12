@@ -32,35 +32,20 @@ function_call_indices <- function(index, symbol, definition_key) {
 }
 
 function_call_xml_locations <- function(document, parse_data, symbol) {
-    doc_uri <- document$uri
-    xdoc <- parse_data_xml(parse_data)
-    if (is.null(xdoc)) return(list())
-
-    nodes <- xml_find_all_(
-        xdoc,
-        glue(paste0(
-            "//SYMBOL_FUNCTION_CALL[text() = '{token_quote}' and ",
-            "not(preceding-sibling::NS_GET or ",
-            "preceding-sibling::NS_GET_INT)]"
-        ),
-        token_quote = xml_single_quote(symbol))
-    )
-    if (!length(nodes)) return(list())
-
-    line1 <- as.integer(xml_attr(nodes, "line1"))
-    col1 <- as.integer(xml_attr(nodes, "col1"))
-    line2 <- as.integer(xml_attr(nodes, "line2"))
-    col2 <- as.integer(xml_attr(nodes, "col2"))
-
-    lapply(seq_along(nodes), function(i) {
-        location(
-            doc_uri,
-            range(
-                start = document$to_lsp_position(line1[[i]] - 1L, col1[[i]] - 1L),
-                end = document$to_lsp_position(line2[[i]] - 1L, col2[[i]])
-            )
-        )
-    })
+    if (is.null(parse_data_xml(parse_data))) return(list())
+    syntax <- refactor_syntax(parse_data)
+    if (is.null(syntax)) return(list())
+    uses <- syntax_query_rows(syntax, "select(r_node('SYMBOL_FUNCTION_CALL',
+        .before=absent(r_node(c('NS_GET', 'NS_GET_INT'))))@fn,
+        at=row(fn), where=text(fn) == param('symbol'))", list(symbol = symbol))
+    rows <- uses$at
+    if (is.null(uses)) {
+        rows <- syntax$order[syntax$token[syntax$order] == "SYMBOL_FUNCTION_CALL" & syntax$text[syntax$order] == symbol]
+        ns <- syntax$order[syntax$token[syntax$order] %in% c("NS_GET", "NS_GET_INT")]
+        first <- match(syntax$parent_row[rows], syntax$parent_row[ns])
+        rows <- rows[is.na(first) | syntax$order_rank[ns[first]] > syntax$order_rank[rows]]
+    }
+    lapply(rows, function(row) location(document$uri, navigation_range(document, syntax, row)))
 }
 
 #' Convert an LSP URI to the marshalled URI shape used by VS Code commands
