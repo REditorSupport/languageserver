@@ -2,22 +2,18 @@
 # Need help debugging build failures? Start at https://github.com/r-lib/actions#where-to-find-help
 on:
   push:
-    branches: [main, master]
+    branches: [master]
     paths-ignore:
       - '**.md'
       - '.gitignore'
-  pull_request:
-    branches: [main, master]
-    paths-ignore:
-      - '**.md'
-      - '.gitignore'
+  workflow_dispatch:
 
 name: Coverage
 
 permissions: read-all
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -126,16 +122,16 @@ jobs:
           merge-multiple: false
       - name: Export combined coverage
         run: Rscript .github/merge-coverage.R "$RUNNER_TEMP/coverage-shards" 4
-      - uses: codecov/codecov-action@v7
-        with:
-          fail_ci_if_error: ${{ github.event_name != 'pull_request' || secrets.CODECOV_TOKEN }}
-          files: ${{ runner.temp }}/cobertura.xml
-          plugins: noop
-          disable_search: true
-          token: ${{ secrets.CODECOV_TOKEN }}
       - uses: actions/upload-artifact@v7
         with:
           name: combined-coverage
           path: |
             ${{ runner.temp }}/cobertura.xml
             ${{ runner.temp }}/coverage-summary.md
+      - uses: codecov/codecov-action@v7
+        with:
+          fail_ci_if_error: ${{ github.event_name == 'push' || secrets.CODECOV_TOKEN != '' }}
+          files: ${{ runner.temp }}/cobertura.xml
+          plugins: noop
+          disable_search: true
+          token: ${{ secrets.CODECOV_TOKEN }}
