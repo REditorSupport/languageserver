@@ -603,6 +603,18 @@ index_shallow_summary <- function(path, content, workspace_root, metadata = NULL
         uri = uri,
         path = path,
         catalog_declarations = catalog,
+        # Optional negative filters. Older summaries simply require checking
+        # their source when a request actually needs one of these facts.
+        possible_refactor_name = if (!is.null(parse_data$reference_index) && !parse_error) {
+            any(startsWith(c(as.character(names(definitions)), parse_data$reference_index$name), "extracted_"))
+        } else {
+            parse_error || any(grepl("extracted_|\\\\[0-7uxU]", content))
+        },
+        global_calls = if (!is.null(parse_data$reference_index) && !parse_error) {
+            refs <- parse_data$reference_index
+            call_names <- unique(refs$name[refs$token == "SYMBOL_FUNCTION_CALL" & !refs$qualified_call])
+            if (length(call_names) <= 2048L && sum(nchar(call_names, "bytes")) <= 32768L) call_names
+        },
         reference_names = if (is.null(parse_data)) {
             if (isTRUE(catalog)) index_reference_names(expressions, content)
         } else {

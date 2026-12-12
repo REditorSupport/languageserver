@@ -57,6 +57,11 @@
   2,048 records within its 256 MiB disk budget so that a full-package read
   can reuse more S3 and member records across import contexts.
 
+- Automatic code actions, document links, call counts and parameter hints
+  use the package catalog to find the sources they need. An ambiguous
+  display request loads additional files in cancellable batches and keeps
+  automatic indexing in catalog mode.
+
 - Reuse recently completed package metadata for up to ten minutes when opening
   R files with the same imports. Compact cache entries keep more import
   combinations in memory. Qualifying a package that was successfully attached,

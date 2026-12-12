@@ -3,7 +3,7 @@
 # literals or an undecorated local formal (including ordinary field/subset
 # reads of that formal). An annotated, rebound, or externally computed value
 # keeps the existing full source preparation.
-inlay_local_dispatch_input <- function(document, calls, id, peers) {
+inlay_local_dispatch_input <- function(document, calls, id, peers, descriptor, def) {
     parsed <- document$parse_data
     syntax <- parsed$syntax_data
     opening <- document$from_lsp_position(position(calls$opening_line[[id]], calls$opening_col[[id]]))
@@ -13,10 +13,6 @@ inlay_local_dispatch_input <- function(document, calls, id, peers) {
     if (!length(call$values) || names(call$values)[[1L]] != "" || calls$implicit_argument[[id]]) return(FALSE)
     # Match against the actual UseMethod dispatch formal (it may be named
     # or differ from the first declared parameter).
-    generic <- get0(calls$name[[id]], baseenv(), mode = "function", inherits = FALSE)
-    if (!is.function(generic) || is.primitive(generic)) return(FALSE)
-    def <- formals(generic)
-    descriptor <- s3_generic_descriptor(as.call(list(quote(`function`), def, body(generic))))
     if (is.null(descriptor) || !identical(descriptor$name, calls$name[[id]])) return(FALSE)
     matched <- s3_match_arguments(def, as.list(call$values))
     dispatch <- match(descriptor$formal, names(def))
@@ -71,9 +67,60 @@ inlay_local_dispatch_input <- function(document, calls, id, peers) {
     !any(vapply(c(list(parsed), peers), function(p) any(operators %in% names(p$definitions)), logical(1L)))
 }
 
-# Return the closed source owners needed by this viewport. NULL asks the
-# normal loader to finish the whole package. Empty means the current parse,
-# installed namespaces and already materialized owners suffice.
+# A member call can reuse the same local receiver or unique indexed R6
+# owner that signature help and navigation use.
+inlay_member_sources <- function(workspace, document, calls, i) {
+    opening <- document$from_lsp_position(position(calls$opening_line[[i]], calls$opening_col[[i]]))
+    point <- list(row = opening$row, col = opening$col + 1L)
+    location <- member_call_location(document, point)
+    if (is.null(location$cursor)) return(NULL)
+    if (package_local_member(workspace, document, location$cursor)) return(character())
+    index <- workspace$index
+    at <- document$to_lsp_position(location$point$row, location$point$col)
+    r6 <- package_r6_member_candidate(index, document, at, call = TRUE)
+    if (!is.null(r6)) return(r6)
+    # A named list of literal functions in a peer has the same member
+    # formals after loading its owner. Check the receiver and the binding
+    # history so an alias, mutation or rebinding takes the general path.
+    cursor <- location$cursor
+    if (!identical(cursor$accessor, "$")) return(NULL)
+    parsed <- document$parse_data
+    point <- navigation_token(parsed, cursor$operator_row + 1L, cursor$operator, prefer_start = "'$'")
+    if (!point) return(NULL)
+    syntax <- parsed$syntax_data
+    receiver <- syntax_query_rows(syntax, "select(r_node(\"'$'\", .prev_code=r_node('expr',
+        .child=r_node('SYMBOL', .prev=absent(r_node()), .next=absent(r_node()))@name)), name=text(name))", roots = point)
+    if (NROW(receiver) != 1L) return(NULL)
+    name <- reference_symbol_names(receiver$name)
+    data <- parsed$member_data
+    if (length(data$bindings[[name]]) || length(data$sources) ||
+            isTRUE(data$has_type_hints) || index$has_definition("$", document$uri)) return(NULL)
+    if (length(data$effects)) {
+        context <- member_context_index(workspace, document$uri, document, c(cursor$operator_row, cursor$operator - 1L), referenced = name)
+        if (length(context$registration_rules)) return(NULL)
+    }
+    owners <- package_named_sources(index, document, name, function_only = FALSE)
+    if (length(owners) != 1L) return(NULL)
+    summary <- index$summaries$get(owners[[1L]], NULL)
+    doc <- package_open_alias(workspace, owners[[1L]])
+    source <- if (is.null(doc)) summary$s3 else s3_source_view(doc)
+    history <- source$index$histories[[name]]
+    if (length(history) != 1L || !identical(history[[1L]]$kind, "binding")) return(NULL)
+    expr <- source$items[[history[[1L]]$item]]$expr
+    if (length(expr) != 3L || !identical(expr[[2L]], as.name(name))) return(NULL)
+    rhs <- expr[[3L]]
+    if (!is.call(rhs) || !(identical(rhs[[1L]], quote(base::list)) ||
+                (member_head(rhs, "list") && !index$has_definition("list", document$uri) &&
+                        identical(workspace$guess_namespace("list", isf = TRUE, uri = document$uri), "base")))) return(NULL)
+    fields <- as.list(rhs)[-1L]
+    if (is.null(names(fields)) || any(!nzchar(names(fields))) || anyDuplicated(names(fields)) ||
+            !all(vapply(fields, function(x) !missing(x) && (is.atomic(x) || member_head(x, "function")), logical(1L)))) return(NULL)
+    owners
+}
+
+# Return the closed source owners needed by this viewport. A provisional set
+# must be reclassified after its parses and metadata finish. NULL asks the
+# normal loader for complete context when the dependencies are ambiguous.
 inlay_package_sources <- function(workspace, document, area) {
     index <- workspace$index
     parsed <- document$parse_data
@@ -90,14 +137,14 @@ inlay_package_sources <- function(workspace, document, area) {
         group <- seq.int(calls$first_argument[[i]], calls$last_argument[[i]])
         sum(args$present[group]) + calls$implicit_argument[[i]] >= minimum
     }, logical(1L))]
+    member <- isTRUE(lsp_settings$get("member_completion"))
+    if (!member) ids <- ids[!calls$member[ids]]
     if (!length(ids)) return(character())
-    if (length(ids) > 128L || any(calls$member[ids]) || any(calls$named_bind[ids]) || any(calls$implicit_argument[ids])) return(NULL)
-    if (isTRUE(lsp_settings$get("s3_dispatch")) &&
-            (!is.function(workspace$s3_metadata$has) || !workspace$s3_metadata$has("base"))) return(NULL)
+    dispatch <- isTRUE(lsp_settings$get("s3_dispatch"))
+    if (dispatch && (!is.function(workspace$s3_metadata$has) || !workspace$s3_metadata$has("base"))) return(NULL)
     root <- index$package_root_for_uri(document$uri)
     if (is.null(root)) return(NULL)
     uris <- as.character(index$package_source_uris(root))
-    if (length(uris) > 512L) return(NULL)
     open <- workspace_s4_open_uris(workspace, document$uri, workspace_document_uris(workspace, document$uri))
     current <- lapply(uris, function(uri) {
         key <- unname(open[uri])
@@ -106,34 +153,41 @@ inlay_package_sources <- function(workspace, document, area) {
                 identical(doc$content, doc$parsed_content)) doc
     })
     hidden <- uris[vapply(current, is.null, logical(1L))]
-    # A peer that attaches packages can change the binding of an unqualified
-    # callee when its resolution worker finishes (including Depends).
-    if (any(is.na(calls$package[ids])) &&
-            any(vapply(current, function(doc) length(doc$requested_packages$packages) > 0L, logical(1L)))) return(NULL)
-    if (any(hidden %in% names(open))) return(NULL)
     peers <- lapply(hidden, function(uri) index$summaries$get(uri, NULL))
-    # A simple source file may still attach a package with library()/require().
-    # Its claims about ordinary names or dispatch cannot be answered by bare
-    # declaration postings alone. Opaque effects require the existing gate.
-    if (any(vapply(peers, function(p) {
+    # Open overlays may be mid-parse. A file with an effect or attachment
+    # that the catalog cannot describe needs its own parse and metadata.
+    # Neither condition makes the other, certified declarations dependencies.
+    uncertain <- hidden %in% names(open) | vapply(peers, function(p) {
         !isTRUE(p$cacheable) || isTRUE(p$parse_error) || is.null(p$s3$index) ||
             (!isTRUE(p$catalog_declarations) && !isTRUE(p$closed_catalog_admitted)) ||
             length(p$s3$index$imports) > 0L || length(p$s3$index$registrations) > 0L
-    }, logical(1L)))) return(NULL)
+    }, logical(1L))
+    if (any(uncertain)) return(structure(hidden[uncertain], recheck = TRUE))
+    # The resolution worker for a known attachment may still change which
+    # function an unqualified call means. The scheduler reclassifies after
+    # waiting on these sources' metadata.
     owners <- character()
-    candidates <- if (isTRUE(lsp_settings$get("member_completion"))) inlay_symbol_candidates(workspace, document)
+    if (any(is.na(calls$package[ids]))) {
+        owners <- vapply(Filter(function(doc) length(doc$requested_packages$packages) > 0L, current), `[[`, "", "uri")
+    }
+    candidates <- if (member) inlay_symbol_candidates(workspace, document)
+    named_bind <- member && any(calls$named_bind[ids]) && inlay_s7_bind_possible(workspace, document)
     for (i in ids) {
+        if (isTRUE(calls$member[[i]])) {
+            source <- inlay_member_sources(workspace, document, calls, i)
+            if (is.null(source)) return(NULL)
+            owners <- union(owners, source)
+            next
+        }
         name <- calls$name[[i]]
         pkg <- calls$package[[i]]
         if (is.na(pkg)) pkg <- NULL
-        # Installed functions from other namespaces may themselves be class
-        # constructors. Defer to full context until their identity is known.
-        if (!is.null(pkg) && pkg != "base") return(NULL)
         source <- if (is.null(pkg)) package_named_sources(index, document, name, function_only = FALSE)
         if (length(source) > 1L) return(NULL)
-        generic <- isTRUE(lsp_settings$get("s3_dispatch")) && (!is.null(parsed$member_data$s3$functions[[name]]) ||
-                name %in% parsed$member_data$s3$aliases || workspace$s3_metadata$may_dispatch(name))
-        if (!is.null(candidates) && !identical(candidates(name, pkg, calls$line[[i]], FALSE, ordinary = !generic), FALSE)) {
+        generic <- dispatch && (!is.null(parsed$member_data$s3$functions[[name]]) ||
+                (is.null(pkg) && name %in% parsed$member_data$s3$aliases) || workspace$s3_metadata$may_dispatch(name))
+        bound <- named_bind && isTRUE(calls$named_bind[[i]])
+        if (!is.null(candidates) && !identical(candidates(name, pkg, calls$line[[i]], bound, ordinary = !generic), FALSE)) {
             return(NULL)
         }
         if (length(source)) {
@@ -141,17 +195,20 @@ inlay_package_sources <- function(workspace, document, area) {
             if (!is.function(s$functions[[name]]) || !is.null(s$s3$index$functions[[name]]) ||
                     name %in% s$s3$index$aliases || generic) return(NULL)
             owners <- union(owners, source)
-        } else {
-            if (is.null(pkg) && !identical(workspace$guess_namespace(name, isf = TRUE, uri = document$uri), "base")) return(NULL)
-            if (!exists(name, baseenv(), mode = "function", inherits = FALSE)) return(NULL)
-            if (generic) {
-                ns <- s3_namespace_snapshot(root, workspace)
-                if (!isTRUE(ns$valid) || any(vapply(ns$records, function(x) identical(x$generic, name), logical(1L))) ||
-                        !is.null(parsed$member_data$s3$functions[[name]]) || name %in% parsed$member_data$s3$aliases ||
-                        any(vapply(peers, function(p) any(startsWith(as.character(names(p$definitions)), paste0(name, "."))), logical(1L))) ||
-                        !inlay_local_dispatch_input(document, calls, i, peers)) return(NULL)
-            }
+        } else if (generic) {
+            owner <- if (is.null(pkg)) workspace$guess_namespace(name, isf = TRUE, uri = document$uri) else pkg
+            if (is.null(owner) || identical(owner, WORKSPACE) || !workspace$s3_metadata$has(owner)) return(NULL)
+            info <- workspace$s3_metadata$get(owner)$functions[[name]]
+            ns <- s3_namespace_snapshot(root, workspace)
+            if (!isTRUE(ns$valid) || any(vapply(ns$records, function(x) identical(x$generic, name), logical(1L))) ||
+                    !is.null(parsed$member_data$s3$functions[[name]]) || name %in% parsed$member_data$s3$aliases ||
+                    any(vapply(peers, function(p) any(startsWith(as.character(names(p$definitions)), paste0(name, "."))), logical(1L))) ||
+                    !inlay_local_dispatch_input(document, calls, i, peers, info$generic, info$formals)) return(NULL)
         }
+        # For an ordinary call the provider reads the formals by callee name.
+        # The catalog excludes a hidden workspace definition or attachment.
+        # This covers installed functions, local functions and unknown names
+        # alike, including a piped call's implicit first argument.
     }
     owners
 }
