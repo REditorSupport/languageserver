@@ -247,8 +247,11 @@ test_that("ready local requests are not starved behind pending workspace queries
     for (id in seq_len(21L)) workspace_symbol(server, id, list(query = "local_fn"))
     text_document_references(server, 22L, classification_params(document))
     server$parse_task_manager$finish()
-    server$process_index_requests(max_requests = 20L)
-    server$process_index_requests(max_requests = 20L)
+    # Even an expired time slice visits its first request. Allow one turn
+    # per queued request to verify rotation independently of runner speed.
+    for (i in seq_len(server$index_requests$size())) {
+        server$process_index_requests(time_budget_ms = 0)
+    }
     expect_length(server$replies, 1L)
     expect_identical(server$replies[[1L]]$id, 22L)
     expect_null(server$replies[[1L]]$error)
