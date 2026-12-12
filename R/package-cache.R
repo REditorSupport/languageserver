@@ -92,7 +92,12 @@ package_metadata_signature <- function(value) {
     value
 }
 
-package_metadata_validation_record <- function(token, name) package_metadata_signature(token)
+# S3 context records contain the binding kind, owner, method syntax and
+# primitive name, or a dataset shape. Hash the entire inert record so the
+# persistent key tracks live registrations without deparsing each closure.
+package_metadata_validation_record <- function(token, name) {
+    digest::digest(.Call("metadata_syntax_c", token, PACKAGE = "languageserver"), algo = "xxhash64")
+}
 
 # Worker-local validation tokens may contain live function references. Inspect
 # mutable bindings on every pass, but normalize only changed facts. Nothing in

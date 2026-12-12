@@ -2,8 +2,8 @@
 
 python3 inst/benchmarks/workspace-reopen.py --package /path/to/lintr \
     --baseline /path/to/base/library --candidate /path/to/new/library --rounds 2
-Only DESCRIPTION, NAMESPACE and R/ are copied into isolated disposable fixtures.
-Open no editor buffer. Check a workspace symbol appearing in an opaque R file.
+DESCRIPTION, NAMESPACE, R/ and any --open files are copied to isolated fixtures.
+The default opens no buffers. Check a workspace symbol in an opaque R file.
 The changed run replaces the name (same byte length) in the temporary copy.
 """
 import argparse
@@ -22,12 +22,13 @@ def snapshots(cache):
             for p in cache.rglob("*.rds") if p.parent.name.endswith("-parses")}
 
 
-def replay(root, cache, state, library, changed_file, name, timeout):
+def replay(root, cache, state, library, changed_file, name, timeout, opened=(), metadata_idle=False):
     state.mkdir()
     observer = Path(__file__).with_suffix(".R").resolve()
     env = dict(os.environ, R_LIBS=os.pathsep.join(filter(None, [str(library), os.environ.get("R_LIBS")])),
                R_USER_CACHE_DIR=str(cache), XDG_CACHE_HOME=str(cache),
-               R_LANGSVR_PACKAGE_CACHE_DIR=str(cache / "metadata"), LANGSVR_REOPEN_STATE=str(state))
+               R_LANGSVR_PACKAGE_CACHE_DIR=str(cache / "metadata"), LANGSVR_REOPEN_STATE=str(state),
+               LANGSVR_REOPEN_METADATA="true" if metadata_idle else "false")
     before = snapshots(cache)
     started = time.time()
     deadline = time.monotonic() + timeout
@@ -95,6 +96,11 @@ def replay(root, cache, state, library, changed_file, name, timeout):
         try:
             send("initialize", {"rootUri": root.as_uri(), "capabilities": {"window": {"workDoneProgress": True}}})
             send("initialized", {}, notify=True)
+            for path in opened:
+                language = {".r": "r", ".rmd": "rmd", ".qmd": "quarto"}[path.suffix.lower()]
+                send("textDocument/didOpen", {"textDocument": {
+                    "uri": path.as_uri(), "version": 1, "languageId": language,
+                    "text": path.read_text(encoding="utf-8")}}, notify=True)
             t = time.monotonic()
             found = send("workspace/symbol", {"query": name})
             symbol_ms = 1000 * (time.monotonic() - t)
@@ -121,7 +127,9 @@ def replay(root, cache, state, library, changed_file, name, timeout):
     retained = sum(after.get(k) == v for k, v in before.items())
     return dict(symbol_ms=round(symbol_ms, 2),
                 catalog_ms=round(1000 * (float((state / "catalog").read_text()) - started), 2),
-                idle_ms=round(1000 * (float((state / "done").read_text()) - started), 2),
+                idle_ms=round(1000 * (float((state / "source-done").read_text()) - started), 2),
+                **({"all_background_ms": round(1000 * (float((state / "done").read_text()) - started), 2)}
+                   if metadata_idle else {}),
                 progress_end_ms=round(1000 * (next(t for t, v in progress if v["kind"] == "end") - started), 2),
                 progress_message=next(v.get("message", "") for _, v in progress if v["kind"] == "end"),
                 **json.loads((state / "counts.json").read_text()), full_snapshots=len(after),
@@ -135,11 +143,20 @@ def main():
     parser.add_argument("--candidate", type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--open", type=Path, action="append", default=[], metavar="FILE",
+                        help="Restore this R/Rmd/Quarto editor buffer, relative to the package source (repeatable)")
+    parser.add_argument("--metadata-idle", action="store_true",
+                        help="Also measure launch to empty parse, resolve and member queues")
     args = parser.parse_args()
     if args.rounds < 1 or args.timeout <= 0:
         parser.error("rounds and timeout must be positive")
     if not (args.package / "DESCRIPTION").is_file() or not (args.package / "R").is_dir():
         parser.error("package must be a source checkout with DESCRIPTION and R/")
+    paths = list(dict.fromkeys(args.open))
+    for path in paths:
+        if (path.is_absolute() or ".." in path.parts or path.suffix.lower() not in {".r", ".rmd", ".qmd"}
+                or not (args.package / path).is_file()):
+            parser.error(f"--open must name an existing package-relative R, Rmd or Quarto source: {path}")
     revisions = [("base", args.baseline.resolve()), ("candidate", args.candidate.resolve())]
     with tempfile.TemporaryDirectory(prefix="rls-workspace-reopen-") as output:
         for i in range(args.rounds):
@@ -155,6 +172,11 @@ def main():
                     if (args.package / f).is_file():
                         shutil.copy2(args.package / f, root / f)
                 shutil.copytree(args.package / "R", root / "R")
+                for path in paths:
+                    target = root / path
+                    if not target.exists():
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(args.package / path, target)
                 sources = sorted(p for p in (root / "R").iterdir() if p.suffix.lower() == ".r" and p.is_file())
                 if not sources:
                     parser.error("package has no direct R source files")
@@ -165,7 +187,8 @@ def main():
                     name = "reopen_probe_new" if phase == "changed" else "reopen_probe_old"
                     if phase == "changed":
                         changed.write_bytes(changed.read_bytes().replace(b"reopen_probe_old", name.encode()))
-                    result = replay(root, cache, run / phase, library, changed, name, args.timeout)
+                    result = replay(root, cache, run / phase, library, changed, name, args.timeout,
+                                    [root / path for path in paths], args.metadata_idle)
                     print(json.dumps(dict(round=i + 1, revision=label, phase=phase, **result)), flush=True)
 
 
