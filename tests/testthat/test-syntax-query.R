@@ -37,13 +37,13 @@ test_that("concrete row anchors, traversal and positions survive worker serializ
 test_that("retained native snapshots are reused and invalidated by edits", {
     tree <- tree_sitter_new("value <- 1")
     on.exit(tree_sitter_release(list(tree)))
-    old <- syntax_query_index(tree)
-    expect_identical(old$resident, syntax_query_index(tree)$resident)
-    plan <- syntax_query_compile("select(number()@n, value=text(n))")
+    old <- syntax_query_snapshot(tree)
+    expect_identical(old$resident, syntax_query_snapshot(tree)$resident)
+    plan <- syntax_query_plan("select(number()@n, value=text(n))")
     expect_true(.Call("ls_tree_edit", tree, c(0L, 9L), c(0L, 10L), "22", PACKAGE = "languageserver"))
-    new <- syntax_query_index(tree)
-    expect_identical(syntax_query_run(plan, new)$rows$value, "22")
-    expect_identical(syntax_query_run(plan, old)$rows$value, "1")
+    new <- syntax_query_snapshot(tree)
+    expect_identical(syntax_query_execute(plan, new)$rows$value, "22")
+    expect_identical(syntax_query_execute(plan, old)$rows$value, "1")
 })
 
 test_that("concrete query cache bounds retained revisions and reuses the active large one", {
@@ -67,9 +67,9 @@ test_that("reused native programs keep parameters, budgets and captures request-
     syntax <- syntax_parse_data(utils::getParseData(parse(text = c("x", "y", "`caf\u00e9`"), keep.source = TRUE)))
     index <- syntax_query_for_rows(syntax)
     text <- "select(r_node('SYMBOL')@s, name=text(s), id=row(s), where=text(s)==param('name'))"
-    plan <- syntax_query_compile(text)
+    plan <- syntax_query_plan(text)
     wire <- serialize(plan, NULL)
-    run <- function(name, p = plan) syntax_query_run(p, index, list(name = name))$rows
+    run <- function(name, p = plan) syntax_query_execute(p, index, list(name = name))$rows
     for (name in c("x", "y", "`caf\u00e9`", "absent")) {
         expected <- run(name)
         expect_identical(expected, syntax_query_rows(syntax, text, params = list(name = name)))
@@ -77,7 +77,7 @@ test_that("reused native programs keep parameters, budgets and captures request-
     }
     expect_identical(serialize(plan, NULL), wire)
     expect_identical(run("y", unserialize(wire)), run("y"))
-    expect_identical(syntax_query_run(plan, index, list(name = "x"), budget = 0L)$status, "budget")
+    expect_identical(syntax_query_execute(plan, index, list(name = "x"), budget = 0L)$status, "budget")
     expect_identical(run("x")$name, "x")
     for (bad in list(NA_character_, 1L, structure("x", class = "bad"), c("x", "y"))) {
         expect_error(run(bad))
