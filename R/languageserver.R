@@ -827,7 +827,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             if (!is.null(alias)) return(invisible(alias))
             if (!is.null(existing) && !reload) return(invisible(existing))
             path <- path_from_uri(uri)
-            if (!file.exists(path) || dir.exists(path)) {
+            metadata <- index_file_info(path)
+            if (is.na(metadata$size[[1L]]) || isTRUE(metadata$isdir[[1L]])) {
                 if (!is.null(workspace$index)) workspace$index$remove(uri)
                 if (!is.null(existing)) {
                     workspace_remove_document(self, workspace, uri)
@@ -859,6 +860,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }
             doc <- Document$new(
                 uri, language = "r", version = NULL, content = content)
+            # A delayed parse must retain the identity observed before reading its source.
+            doc$disk_metadata <- metadata
             workspace_track_source(existing)
             workspace$documents$set(uri, doc)
             if (!is.null(existing)) s3_release_hint_document(self, workspace, uri, existing)

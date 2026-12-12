@@ -461,18 +461,16 @@ test_that("restoring a disk summary detects an in-place edit with the original s
     }
     reopen()
 
-    # A schema-30 creation time that happens to equal today's ChangeTime is
-    # still unverified on Windows. Only the content can certify that entry.
-    if (.Platform$OS.type == "windows") {
-        old <- readRDS(cache)
-        old$version <- 30L
-        old$summaries <- lapply(old$summaries, function(s) {
-            s$ctime <- index_file_info(s$path)$ctime[[1L]]
-            s
-        })
-        saveRDS(old, cache)
-        reopen()
-    }
+    # A schema-30 entry could have received today's stamp from a delayed
+    # parse of yesterday's source. Only the content can certify that entry.
+    old <- readRDS(cache)
+    old$version <- 30L
+    old$summaries <- lapply(old$summaries, function(s) {
+        s$ctime <- as.numeric(index_file_info(s$path)$ctime[[1L]])
+        s
+    })
+    saveRDS(old, cache)
+    reopen()
 })
 
 test_that("files without a change time are verified by content at worker handoff", {
