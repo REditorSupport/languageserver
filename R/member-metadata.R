@@ -1129,7 +1129,7 @@ member_bounded_s7_snapshot <- function(catalog, packages = NULL) {
     all(dependencies %in% packages)
 }
 
-member_prepare_package <- function(package, lib_paths = .libPaths(), context = NULL, identity = NULL) {
+member_prepare_package <- function(package, lib_paths = .libPaths(), context = NULL, identity = NULL, observed = NULL) {
     .libPaths(lib_paths)
     ns <- asNamespace(package)
     if (is.null(identity)) identity <- package_metadata_live_identity(package, lib_paths, context)
@@ -1137,7 +1137,11 @@ member_prepare_package <- function(package, lib_paths = .libPaths(), context = N
     cached <- package_metadata_cache_read(cache_path, identity, function(value) {
         identical(value$identity, identity) && !is.null(member_index_thaw(value))
     })
-    if (!is.null(cached)) return(cached)
+    if (!is.null(cached)) {
+        if (!is.null(observed)) observed$disk_hits <- c(observed$disk_hits, package)
+        return(cached)
+    }
+    if (!is.null(observed)) observed$preparations <- c(observed$preparations, package)
     prepare <- function(input, preparation_error = NULL) {
         index <- member_package_index(input)
         member_prepare_r6_roots(index, input, ns)
@@ -1297,12 +1301,13 @@ member_prepare_startup_data <- function(
 }
 
 member_resolve_packages <- function(pkgs, lib_paths, prepare = TRUE, namespace_packages = character(), prepare_s3 = TRUE,
-    known_members = list(), cache_dir = package_metadata_cache_root(), member_packages = NULL) {
+    known_members = list(), cache_dir = package_metadata_cache_root(), member_packages = NULL, report_cache = FALSE) {
     .libPaths(lib_paths)
     previous <- options(languageserver.package_cache_dir = cache_dir)
     on.exit(options(previous), add = TRUE)
     packages <- resolve_attached_packages(pkgs)
     snapshots <- list()
+    observed <- if (report_cache) new.env(parent = emptyenv())
     if (isTRUE(prepare)) {
         context_packages <- package_metadata_sort(unique(c(packages, namespace_packages)))
         # All requested namespaces must register their methods before any
@@ -1315,8 +1320,11 @@ member_resolve_packages <- function(pkgs, lib_paths, prepare = TRUE, namespace_p
         if (!is.null(member_packages)) required <- intersect(required, member_packages)
         for (package in required) {
             identity <- tryCatch(package_metadata_live_identity(package, lib_paths, context), error = function(e) NULL)
-            if (isTRUE(context$cacheable) && !is.null(identity) && identical(known_members[[package]], identity)) next
-            snapshots[package] <- list(tryCatch(member_prepare_package(package, lib_paths, context, identity),
+            if (isTRUE(context$cacheable) && !is.null(identity) && identical(known_members[[package]], identity)) {
+                if (report_cache) observed$already_current <- c(observed$already_current, package)
+                next
+            }
+            snapshots[package] <- list(tryCatch(member_prepare_package(package, lib_paths, context, identity, observed = observed),
                 error = function(e) {
                     list(
                         schema = 1L, roots = list(), namespace_roots = list(),
@@ -1326,12 +1334,17 @@ member_resolve_packages <- function(pkgs, lib_paths, prepare = TRUE, namespace_p
             ))
         }
     }
-    list(
+    result <- list(
         packages = packages, members = snapshots, attachment_exclusions = member_attachment_exclusions(pkgs, packages),
         s3 = if (isTRUE(prepare_s3)) s3_prepare_packages(unique(c(packages, namespace_packages))) else NULL,
         requested = list(packages = normalize_package_request(pkgs),
             namespace_packages = normalize_package_request(unique(namespace_packages)))
     )
+    if (report_cache) {
+        result$cache_observations <- list(disk_hits = as.character(observed$disk_hits),
+            preparations = as.character(observed$preparations), already_current = as.character(observed$already_current))
+    }
+    result
 }
 
 # Hooks may exclude another package's exports on attachment. Keep the

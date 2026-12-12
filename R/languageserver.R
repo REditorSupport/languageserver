@@ -165,11 +165,13 @@ LanguageServer <- R6::R6Class("LanguageServer",
             private$queue_workspace_document(workspace, uri, request)
             !workspace$index$document_pending(uri)
         },
-        load_package_context = function(workspace) {
+        load_package_context = function(workspace, request) {
             index <- workspace$index
             if (identical(index$package_documents, "catalog")) {
                 index$package_documents <- "loading"
                 peers <- index$active_package_source_uris()
+                logger$info("Promoting package catalog:", list(method = request$method,
+                    document = request$params$textDocument$uri %s3_or% request$params$data$uri, files = length(peers)))
                 if (length(peers)) {
                     # Validating every file here would run on the request
                     # handler's stack. Admit peers in the normal loader slice.
@@ -247,7 +249,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 # No source declaration supplied the missing name. Loading
                 # the remaining attachments may enrich a later request; their
                 # metadata is not a prerequisite for an ordinary editor reply.
-                private$load_package_context(workspace)
+                private$load_package_context(workspace, request)
                 return(TRUE)
             }
             context <- package_request_uses_context(request, document, self$ClientCapabilities, workspace)
@@ -318,7 +320,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     return(private$package_source_ready(request, workspace, target))
                 }
             }
-            private$load_package_context(workspace)
+            private$load_package_context(workspace, request)
             if (!index$complete()) return(FALSE)
             # A closed source can attach a package that supplies another
             # document's bare name or member. Finish those newly demanded
