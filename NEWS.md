@@ -39,6 +39,10 @@
   for ordinary calls without loading every package source. Restoring cached
   member information also spends less time validating S3 methods.
 
+- On a warm reopen, the index worker can checkpoint just the changed files
+  and open-buffer removals. Fresh member workers reuse validated package
+  installation information across requests.
+
 - Reuse recently completed package metadata for up to ten minutes when opening
   R files with the same imports. Compact cache entries keep more import
   combinations in memory. Qualifying a package that was successfully attached,
