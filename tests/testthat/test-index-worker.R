@@ -457,8 +457,10 @@ test_that("warm checkpoints reuse only disk summaries accepted by the foreground
     paths <- file.path(root, paste0(letters[1:6], ".R"))
     uris <- unname(vapply(paths, path_to_uri, ""))
     saved <- "on_disk <- function(x) x"
+    stamp <- as.POSIXct("2024-01-01", tz = "UTC")
     summaries <- lapply(paths, function(path) {
         writeLines(saved, path)
+        Sys.setFileTime(path, stamp)
         index_shallow_summary(path, saved, root)
     })
     cache <- file.path(root, "index.rds")
@@ -477,8 +479,12 @@ test_that("warm checkpoints reuse only disk summaries accepted by the foreground
     # changed file also invalidate their tentative offers.
     index$update_content(uris[[2L]], "unsaved_b <- 1", cacheable = FALSE)
     unlink(paths[[3L]])
-    changed <- "changed_on_disk <- function(x, y) x + y"
+    changed <- "updated <- function(x) x"
     writeLines(changed, paths[[4L]])
+    Sys.setFileTime(paths[[4L]], stamp)
+    info <- file.info(paths[[4L]])
+    expect_identical(as.numeric(info$mtime), summaries[[4L]]$mtime)
+    expect_identical(info$size, summaries[[4L]]$size)
     task$callback(scan)
     index$process_batch()
     index$process_batch()

@@ -131,17 +131,14 @@ index_worker_batch <- function(key, root, updates, requests, bootstrap = FALSE,
         request <- requests[[i]]
         processed <- i
         path <- request$path
-        info <- file.info(path)
+        info <- index_file_info(path)
         if (nrow(info) && !isTRUE(info$isdir[[1L]]) &&
                 !is.na(info$size[[1L]]) && info$size[[1L]] <= max_file_bytes) {
             content <- tryCatch(read_text_lines(path), error = function(e) NULL)
             if (!is.null(content)) {
                 summary <- index_shallow_summary(path, content, root, info)
-                after <- file.info(path)
-                if (nrow(after) &&
-                        identical(as.numeric(after$size[[1L]]), summary$size) &&
-                        identical(as.numeric(after$mtime[[1L]]), summary$mtime) &&
-                        identical(as.numeric(after$ctime[[1L]]), summary$ctime)) {
+                after <- index_file_info(path)
+                if (index_summary_current(summary, after$size[[1L]], after$mtime[[1L]], after$ctime[[1L]])) {
                     summaries[[i]] <- summary
                 } else {
                     retry[[i]] <- TRUE
