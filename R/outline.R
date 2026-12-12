@@ -6,6 +6,16 @@ outline_parse_data <- function(syntax) {
     delimiters <- syntax_query_rows(syntax, "select(r_node(
         c(\"'('\", \"'['\", \"'{'\", 'LBB', \"')'\", \"']'\", \"'}'\"),
         .parent=r_node('expr')@expr)@d, expr=row(expr), spelling=text(d), line=line(d))")
+    if (is.null(comments)) {
+        rows <- syntax$order[syntax$token[syntax$order] == "COMMENT"]
+        comments <- list(text = syntax$text[rows], line = syntax$line1[rows], col = syntax$col1[rows])
+    }
+    if (is.null(delimiters)) {
+        rows <- syntax$order[syntax$token[syntax$order] %in% c("'('", "'['", "'{'", "LBB", "')'", "']'", "'}'")]
+        rows <- rows[syntax$parent_row[rows] > 0L]
+        rows <- rows[syntax$token[syntax$parent_row[rows]] == "expr"]
+        delimiters <- data.frame(expr = syntax$parent_row[rows], spelling = syntax$text[rows], line = syntax$line1[rows])
+    }
     # A [[ expression has two closing tokens. Fold from its first opening
     # through its last closing delimiter, in enclosing-expression order.
     opens <- delimiters$spelling %in% c("(", "[", "{", "[[")

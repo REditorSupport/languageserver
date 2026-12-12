@@ -269,32 +269,32 @@ text_document_completion  <- function(self, id, params) {
                 enqueue_latest_reply(self, uri, "textDocument/completion", list(id = id, version = document$version, params = params))
                 return(invisible(NULL))
             }
+            packages <- completion_quoted_packages(document, point, workspace)
+            if (!is.null(packages)) return(self$deliver(Response$new(id, result = packages)))
             paths <- source_path_completion(document, point, workspace)
             if (!is.null(paths)) return(self$deliver(Response$new(id, result = paths)))
             return(self$deliver(Response$new(id, result = list(isIncomplete = FALSE, items = list()))))
         }
     }
     current <- identical(document$version, document$parse_data$version)
+    capabilities <- completion_client_capabilities(self)
     namespace <- completion_namespace_access(document, point)
     # Qualified candidates belong to this package regardless of changes to the
     # document's lexical bindings. Reuse a warm namespace during a pending parse.
     if (!current && !is.null(namespace) && !is.null(workspace$namespaces) && workspace$namespaces$has(namespace$receiver)) {
-        reply <- completion_reply(id, uri, workspace, document, point,
-            self$ClientCapabilities$textDocument$completion, namespace = namespace)
+        reply <- completion_reply(id, uri, workspace, document, point, capabilities, namespace = namespace)
         return(self$deliver(reply))
     }
     if ((isTRUE(lsp_settings$get("member_completion")) || isTRUE(lsp_settings$get("s3_dispatch"))) &&
             !current &&
             !member_ordinary_request(workspace, document)) {
-        capabilities <- self$ClientCapabilities$textDocument$completion
         members <- tryCatch(pending_member_completion(self, id, uri, workspace, document, point, capabilities),
             error = function(e) {
                 logger$info("pending member completion:", e)
                 NULL
             })
         if (!is.null(members)) return(self$deliver(members))
-        basic <- basic_name_completion_reply(id, workspace, document, point,
-            self$ClientCapabilities$textDocument$completion)
+        basic <- basic_name_completion_reply(id, workspace, document, point, capabilities)
         if (!is.null(basic)) return(self$deliver(basic))
     }
     if (current &&
@@ -324,8 +324,8 @@ text_document_completion  <- function(self, id, params) {
     pending <- is.null(namespace) && (current || isTRUE(workspace$index$package_documents %in% c("catalog", "loading"))) &&
         is.function(self$resolve_task_manager$has) && self$resolve_task_manager$has(uri) &&
         check_scope(uri, document, point) && identical(completion_token(document, point)$accessor, "")
-    reply <- completion_reply(id, uri, workspace, document, point,
-        self$ClientCapabilities$textDocument$completion, namespace = namespace, pending_namespaces = current && pending)
+    reply <- completion_reply(id, uri, workspace, document, point, capabilities,
+        namespace = namespace, pending_namespaces = current && pending)
     if (pending && !isTRUE(reply$result$isIncomplete)) reply$result$isIncomplete <- TRUE
     self$deliver(reply)
 }

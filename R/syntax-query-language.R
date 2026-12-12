@@ -7,7 +7,7 @@ syntax_language_index <- function(expr) {
 }
 
 syntax_language_rows <- function(index, query) {
-    syntax_query_run(syntax_query_compile(query), index, budget = .Machine$double.xmax)$rows
+    syntax_query_execute(syntax_query_plan(query), index, budget = .Machine$double.xmax)$rows
 }
 
 # Lower a single capture with optional strict ancestor exclusion to a
@@ -18,7 +18,7 @@ syntax_language_select <- local({
     function(expr, text) {
         scan <- scans[[text]]
         if (is.null(scan)) {
-            p <- syntax_query_compile(text)
+            p <- syntax_query_plan(text)
             root <- p$root
             edge <- root$edges
             prop <- unname(p$render[, 2L])
@@ -38,7 +38,7 @@ syntax_language_select <- local({
             return(.Call("ls_query_language_scan", expr, scan$steps, scan$spelling, PACKAGE = "languageserver"))
         }
         index <- syntax_language_index(expr)
-        hits <- syntax_query_run(scan$plan, index, budget = .Machine$double.xmax)$rows[[1L]]
+        hits <- syntax_query_execute(scan$plan, index, budget = .Machine$double.xmax)$rows[[1L]]
         if (scan$plan$render[1L, 2L] == 3L) hits else index$objects[hits]
     }
 })
@@ -71,7 +71,7 @@ syntax_language_roots <- local({
     function(expr, text) {
         scan <- scans[[text]]
         if (is.null(scan)) {
-            p <- syntax_query_compile(text)
+            p <- syntax_query_plan(text)
             root <- p$root
             child <- root$edges[[".child"]]
             valid <- identical(root$op, "r_node") && identical(root$tokens, "expression") &&
@@ -83,7 +83,7 @@ syntax_language_roots <- local({
             if (length(scans) >= 128L) rm(list = ls(scans, all.names = TRUE), envir = scans)
             scans[[text]] <- scan
         }
-        if (!is.null(scan$plan)) return(syntax_query_run(scan$plan, syntax_language_index(expr))$rows)
+        if (!is.null(scan$plan)) return(syntax_query_execute(scan$plan, syntax_language_index(expr))$rows)
         result <- .Call("ls_query_language_roots", expr, scan$steps, PACKAGE = "languageserver")
         structure(stats::setNames(result, scan$columns), class = "data.frame",
             row.names = .set_row_names(length(result[[1L]])))

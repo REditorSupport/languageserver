@@ -84,6 +84,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"message_buffer_append_c", (DL_FUNC) &message_buffer_append_c, 2},
     {"message_buffer_fetch_c", (DL_FUNC) &message_buffer_fetch_c, 1},
     {"message_buffer_pending_c", (DL_FUNC) &message_buffer_pending_c, 1},
+    {"symbol_assignment_fallback_c", (DL_FUNC) &symbol_assignment_fallback_c, 1},
+    {"range_provider_fallback_c", (DL_FUNC) &range_provider_fallback_c, 1},
     {"encode_semantic_tokens_c", (DL_FUNC) &encode_semantic_tokens_c, 5},
     {"code_point_to_unit_c", (DL_FUNC) &code_point_to_unit_c, 2},
     {"code_point_from_unit_c", (DL_FUNC) &code_point_from_unit_c, 2},
