@@ -22,13 +22,14 @@ def snapshots(cache):
             for p in cache.rglob("*.rds") if p.parent.name.endswith("-parses")}
 
 
-def replay(root, cache, state, library, changed_file, name, timeout, opened=(), metadata_idle=False):
+def replay(root, cache, state, library, changed_file, name, timeout, opened=(), metadata_idle=False, inlay_range=None):
     state.mkdir()
     observer = Path(__file__).with_suffix(".R").resolve()
     env = dict(os.environ, R_LIBS=os.pathsep.join(filter(None, [str(library), os.environ.get("R_LIBS")])),
                R_USER_CACHE_DIR=str(cache), XDG_CACHE_HOME=str(cache),
                R_LANGSVR_PACKAGE_CACHE_DIR=str(cache / "metadata"), LANGSVR_REOPEN_STATE=str(state),
-               LANGSVR_REOPEN_METADATA="true" if metadata_idle else "false")
+               LANGSVR_REOPEN_METADATA="true" if metadata_idle else "false",
+               LANGSVR_REOPEN_EDITOR="true" if opened else "false")
     before = snapshots(cache)
     started = time.time()
     deadline = time.monotonic() + timeout
@@ -73,25 +74,32 @@ def replay(root, cache, state, library, changed_file, name, timeout, opened=(), 
                     response["closed"] = True
                     condition.notify_all()
 
-        def send(method, params=None, notify=False):
+        def dispatch(method, params=None, notify=False):
             nonlocal seq
             seq += 1
             msg = {"jsonrpc": "2.0", "method": method, "params": params}
             if not notify:
                 msg["id"] = seq
             write(msg)
-            if notify:
-                return
+            return seq
+
+        def receive(request_id, method):
             with condition:
-                condition.wait_for(lambda: seq in response or "closed" in response,
+                condition.wait_for(lambda: request_id in response or "closed" in response,
                                    timeout=max(0, deadline - time.monotonic()))
-                if seq not in response:
+                if request_id not in response:
                     raise RuntimeError(f"no {method} response: {(state / 'stderr.log').read_text()[-1500:]}")
-                result = response.pop(seq)
+                result = response.pop(request_id)
                 if "error" in result:
                     raise RuntimeError(result["error"])
                 return result["result"]
 
+        def send(method, params=None, notify=False):
+            request_id = dispatch(method, params, notify)
+            if not notify:
+                return receive(request_id, method)
+
+        inlay_metrics = {}
         threading.Thread(target=read, daemon=True).start()
         try:
             send("initialize", {"rootUri": root.as_uri(), "capabilities": {"window": {"workDoneProgress": True}}})
@@ -101,11 +109,21 @@ def replay(root, cache, state, library, changed_file, name, timeout, opened=(), 
                 send("textDocument/didOpen", {"textDocument": {
                     "uri": path.as_uri(), "version": 1, "languageId": language,
                     "text": path.read_text(encoding="utf-8")}}, notify=True)
+            if inlay_range:
+                method = "textDocument/inlayHint"
+                start, end = inlay_range
+                sent_inlay = time.monotonic()
+                inlay_id = dispatch(method, {"textDocument": {"uri": opened[0].as_uri()}, "range": {
+                    "start": {"line": start, "character": 0}, "end": {"line": end, "character": 0}}})
             t = time.monotonic()
             found = send("workspace/symbol", {"query": name})
             symbol_ms = 1000 * (time.monotonic() - t)
             if not any(item["name"] == name and item["location"]["uri"] == changed_file.as_uri() for item in found):
                 raise ValueError(f"Missing workspace symbol {name}")
+            if inlay_range:
+                hints = receive(inlay_id, method)
+                inlay_metrics = {"inlay_and_symbol_ms": round(1000 * (time.monotonic() - sent_inlay), 2),
+                                 "inlay_hints": [[h["position"], h["label"]] for h in hints]}
             if name.endswith("_new") and any(item["name"] == "reopen_probe_old" for item in
                                              send("workspace/symbol", {"query": "reopen_probe_old"})):
                 raise ValueError("Changed definition retained its old name")
@@ -125,7 +143,7 @@ def replay(root, cache, state, library, changed_file, name, timeout, opened=(), 
 
     after = snapshots(cache)
     retained = sum(after.get(k) == v for k, v in before.items())
-    return dict(symbol_ms=round(symbol_ms, 2),
+    return dict(**inlay_metrics, symbol_ms=round(symbol_ms, 2),
                 catalog_ms=round(1000 * (float((state / "catalog").read_text()) - started), 2),
                 idle_ms=round(1000 * (float((state / "source-done").read_text()) - started), 2),
                 **({"all_background_ms": round(1000 * (float((state / "done").read_text()) - started), 2)}
@@ -147,7 +165,11 @@ def main():
                         help="Restore this R/Rmd/Quarto editor buffer, relative to the package source (repeatable)")
     parser.add_argument("--metadata-idle", action="store_true",
                         help="Also measure launch to empty parse, resolve and member queues")
+    parser.add_argument("--inlay-range", type=int, nargs=2, metavar=("START", "END"),
+                        help="Also request hints on the first open buffer, over zero-based lines [START, END)")
     args = parser.parse_args()
+    if args.inlay_range and (not args.open or not 0 <= args.inlay_range[0] < args.inlay_range[1]):
+        parser.error("--inlay-range requires --open and an increasing nonnegative line range")
     if args.rounds < 1 or args.timeout <= 0:
         parser.error("rounds and timeout must be positive")
     if not (args.package / "DESCRIPTION").is_file() or not (args.package / "R").is_dir():
@@ -159,6 +181,7 @@ def main():
             parser.error(f"--open must name an existing package-relative R, Rmd or Quarto source: {path}")
     revisions = [("base", args.baseline.resolve()), ("candidate", args.candidate.resolve())]
     with tempfile.TemporaryDirectory(prefix="rls-workspace-reopen-") as output:
+        by_phase = {}
         for i in range(args.rounds):
             for label, library in (revisions if i % 2 == 0 else reversed(revisions)):
                 if not (library / "languageserver" / "DESCRIPTION").is_file():
@@ -188,7 +211,11 @@ def main():
                     if phase == "changed":
                         changed.write_bytes(changed.read_bytes().replace(b"reopen_probe_old", name.encode()))
                     result = replay(root, cache, run / phase, library, changed, name, args.timeout,
-                                    [root / path for path in paths], args.metadata_idle)
+                                    [root / path for path in paths], args.metadata_idle, args.inlay_range)
+                    if args.inlay_range:
+                        actual = result["inlay_hints"]
+                        if actual != by_phase.setdefault(phase, actual):
+                            raise ValueError(f"Inlay positions or labels changed during {phase} replay")
                     print(json.dumps(dict(round=i + 1, revision=label, phase=phase, **result)), flush=True)
 
 
