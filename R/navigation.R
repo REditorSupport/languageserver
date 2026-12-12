@@ -34,8 +34,42 @@ syntax_xml <- function(syntax) {
     xmlparsedata::xml_parse_data(data)
 }
 
+# Stored worker snapshots keep the rank of each row and omit the inverse
+# permutation. Use exact lookup because $order can partially match order_rank.
+syntax_preorder <- function(syntax) {
+    rows <- syntax[["order"]]
+    if (is.null(rows)) order(syntax$order_rank, method = "radix") else rows
+}
+
+syntax_descendants <- function(syntax, row, ordered = syntax_preorder(syntax)) {
+    last <- row
+    while (syntax$child_start[[last]] <= syntax$child_end[[last]]) last <- syntax$children[[syntax$child_end[[last]]]]
+    if (last == row) return(integer())
+    ordered[seq.int(syntax$order_rank[[row]] + 1L, syntax$order_rank[[last]])]
+}
+
 # Step over comment siblings in an accepted compact parse.
 syntax_next_code_row <- function(syntax, row) {
+    if (row && is.null(syntax$next_sibling)) {
+        parent <- syntax$parent_row[[row]]
+        siblings <- if (parent) syntax$children else syntax$roots
+        lo <- if (parent) syntax$child_start[[parent]] else 1L
+        last <- if (parent) syntax$child_end[[parent]] else length(siblings)
+        hi <- last
+        rank <- syntax$order_rank[[row]]
+        # Siblings are packed in preorder. Find the successor without copying
+        # the entire argument list once for every tag in a wide class.
+        while (lo <= hi) {
+            mid <- lo + (hi - lo) %/% 2L
+            if (syntax$order_rank[[siblings[[mid]]]] <= rank) lo <- mid + 1L else hi <- mid - 1L
+        }
+        while (lo <= last) {
+            next_row <- siblings[[lo]]
+            if (syntax$token[[next_row]] != "COMMENT") return(next_row)
+            lo <- lo + 1L
+        }
+        return(0L)
+    }
     while (row) {
         row <- syntax$next_sibling[[row]]
         if (!row || syntax$token[[row]] != "COMMENT") break
