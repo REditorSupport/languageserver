@@ -379,17 +379,42 @@ completion_package_argument <- function(document, point) {
     length(active) > 0L && parameters[active + 1L] %in% package_loader_arguments(call$token)
 }
 
-# A completed parse can also associate a name with an operator on another line.
 #' @inheritParams server-objects
 #' @noRd
-completion_package_has_namespace <- function(document, start, rest) {
+completion_package_has_namespace <- function(document, start, end) {
+    row <- start$row
+    line <- document$line0(row)
+    rest <- substring(line, end + 1L)
     if (grepl("^[[:blank:]]*::", rest)) return(TRUE)
+
     parsed <- document$parse_data
     syntax <- parsed$syntax_data
-    if (!identical(parsed$version, document$version) || is.null(syntax)) return(FALSE)
-    row <- navigation_token(parsed, start$row + 1L, start$col + 1L, prefer_start = "SYMBOL_PACKAGE")
-    row && syntax$token[[row]] == "SYMBOL_PACKAGE" &&
-        syntax$line1[[row]] == start$row + 1L && syntax$col1[[row]] == start$col + 1L
+    if (identical(parsed$version, document$version) && !is.null(syntax)) {
+        token <- navigation_token(parsed, row + 1L, start$col + 1L, prefer_start = "SYMBOL_PACKAGE")
+        if (token && syntax$token[[token]] == "SYMBOL_PACKAGE" &&
+                syntax$line1[[token]] == row + 1L && syntax$col1[[token]] == start$col + 1L) return(TRUE)
+        if (!isTRUE(parsed$parse_error)) return(FALSE)
+    }
+
+    # Across a newline, R can continue a namespace expression inside a
+    # parenthesis or subscript. Look ahead within the same R code region.
+    blank_or_comment <- "^[[:blank:]]*(#.*)?$"
+    if (!grepl(blank_or_comment, rest)) return(FALSE)
+    bounds <- document_r_bounds(document, row)
+    if (is.null(bounds) || row >= bounds[[2L]]) return(FALSE)
+    last_row <- min(row + 128L, bounds[[2L]])
+    following <- document$content[seq.int(row + 2L, last_row + 1L)]
+    next_line <- match(FALSE, grepl(blank_or_comment, following), nomatch = 0L)
+    if (!next_line || !grepl("^[[:blank:]]*::", following[[next_line]])) return(FALSE)
+    if (!document_open_bracket(document, start, bounds)[[2L]] %in% c("(", "[")) return(FALSE)
+
+    # Only the comment scanner needs to revisit the start of the R region.
+    preceding <- c(line, following[seq_len(next_line - 1L)])
+    if (!any(grepl("#", preceding, fixed = TRUE))) return(TRUE)
+    lines <- document_uncomment_lines(document, row, row + next_line - 1L, bounds)
+    if (end > nchar(lines[[1L]])) return(FALSE)
+    lines[[1L]] <- substring(lines[[1L]], end + 1L)
+    all(grepl("^[[:blank:]]*$", lines))
 }
 
 #' @inheritParams server-objects
@@ -403,10 +428,9 @@ completion_package_names <- function(document, point, token, workspace, capabili
     } else {
         point$col + nchar(document$find_token(point$row, point$col)$right_token)
     }
-    rest <- substring(document$line0(point$row), end + 1L)
     edit <- range(document$to_lsp_position(start$row, start$col), document$to_lsp_position(point$row, end))
     package_completion(token$token, workspace$package_context$installed, edit,
-        namespace = !completion_package_has_namespace(document, start, rest) && !completion_package_argument(document, start),
+        namespace = !completion_package_has_namespace(document, start, end) && !completion_package_argument(document, start),
         trigger_suggest = isTRUE(capabilities$triggerNamespaceCompletion), backticked = isTRUE(token$quoted))
 }
 
@@ -420,8 +444,12 @@ completion_quoted_packages <- function(document, point, workspace) {
     if (is.null(key) || (key$closed && point$col >= key$end) || !grepl("^[[:alnum:].]*$", key$token)) return(NULL)
     if (key$start > 0L && substr(line, key$start, key$start) %in% c("r", "R")) return(NULL)
     if (!completion_package_argument(document, list(row = point$row, col = key$start))) return(NULL)
-    edit <- range(document$to_lsp_position(point$row, key$start + 1L),
-        document$to_lsp_position(point$row, key$end - as.integer(key$closed)))
+    end <- key$end - as.integer(key$closed)
+    if (!key$closed) {
+        suffix <- regexpr("^[[:alnum:].]*", substring(line, end + 1L))
+        end <- end + attr(suffix, "match.length")
+    }
+    edit <- range(document$to_lsp_position(point$row, key$start + 1L), document$to_lsp_position(point$row, end))
     items <- package_completion(key$token, workspace$package_context$installed, edit, string = TRUE)
     limit <- lsp_settings$get("max_completions")
     incomplete <- length(items) > limit

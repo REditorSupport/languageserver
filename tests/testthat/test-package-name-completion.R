@@ -112,3 +112,47 @@ test_that("Package completions respect load arguments and namespace operators al
         expect_identical(edited, expected[[i]], info = source[[row]])
     }
 })
+
+test_that("Package completion preserves a multiline operator during a pending parse", {
+    fixture <- provider_fixture(c("(", "  staextra", ")"))
+    document <- fixture$document
+    document$did_open()
+    fixture$workspace$namespaces <- collections::dict()
+    fixture$workspace$package_context <- list(installed = "stats")
+    point <- list(row = 1L, col = 5L)
+    capabilities <- list(triggerNamespaceCompletion = TRUE)
+
+    leading_lines <- list("::" = "", ":::" = c("  # comment", ""))
+    for (operator in names(leading_lines)) {
+        lines <- c("(", "  staextra", leading_lines[[operator]], paste0("  ", operator, "median"), ")")
+        document$set_content(document$version + 1L, lines)
+        expect_false(identical(document$version, document$parse_data$version))
+        result <- basic_name_completion_reply(1L, fixture$workspace, document, point, capabilities)$result
+        expect_true(result$isIncomplete)
+        items <- package_name_items(result$items, "stats")
+        expect_length(items, 1L)
+        item <- items[[1L]]
+        expect_identical(item$label, "stats")
+        expect_null(item$command)
+        expect_identical(item$textEdit, text_edit(range(position(1L, 2L), position(1L, 10L)), "stats"))
+    }
+})
+
+test_that("Package completion replaces the suffix inside an unterminated quoted name", {
+    source <- c('library("sta|extra)', "requireNamespace('sta|.extra, quietly = TRUE)")
+    expected <- c('library("stats)', "requireNamespace('stats, quietly = TRUE)")
+    workspace <- list(package_context = list(installed = "stats"))
+
+    for (i in seq_along(source)) {
+        line <- sub("|", "", source[[i]], fixed = TRUE)
+        col <- regexpr("|", source[[i]], fixed = TRUE)[[1L]] - 1L
+        document <- Document$new("file:///packages.R", "r", 1L, line)
+        result <- completion_quoted_packages(document, list(row = 0L, col = col), workspace)
+        items <- package_name_items(result$items, "stats")
+        expect_length(items, 1L)
+        edit <- items[[1L]]$textEdit
+        edited <- paste0(substr(line, 1L, edit$range$start$character), edit$newText,
+            substring(line, edit$range$end$character + 1L))
+        expect_identical(edited, expected[[i]], info = source[[i]])
+    }
+})
