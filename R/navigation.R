@@ -256,8 +256,12 @@ navigation_argument_call <- function(syntax, row) {
 
 # A function's direct formals exclude parameters of nested functions.
 navigation_formals <- function(syntax, declaration) {
-    syntax_query_rows(syntax, "select(r_node(.child=r_node('SYMBOL_FORMALS')@arg),
+    result <- syntax_query_rows(syntax, "select(r_node(.child=r_node('SYMBOL_FORMALS')@arg),
         formal=row(arg), name=text(arg))", roots = declaration)
+    if (!is.null(result)) return(result)
+    children <- syntax_children(syntax, declaration)
+    formals <- children[syntax$token[children] == "SYMBOL_FORMALS"]
+    data.frame(formal = formals, name = syntax$text[formals], stringsAsFactors = FALSE)
 }
 
 navigation_bare_symbol <- function(syntax, row) {

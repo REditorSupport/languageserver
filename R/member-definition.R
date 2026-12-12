@@ -8,6 +8,12 @@ member_origin_tree <- function(data, syntax = NULL) {
     callees <- syntax_query_rows(syntax, "
         select(r_node('SYMBOL_FUNCTION_CALL', .parent=r_node(.parent=r_node()@site)@head)@callee,
             name=text(callee), token=row(callee), head=row(head), site=row(site))")
+    parent <- syntax$parent_row
+    if (is.null(callees)) {
+        rows <- syntax$order[token[syntax$order] == "SYMBOL_FUNCTION_CALL" & parent[syntax$order] > 0L]
+        rows <- rows[parent[parent[rows]] > 0L]
+        callees <- list(name = syntax$text[rows], token = rows, head = parent[rows], site = parent[parent[rows]])
+    }
     names <- reference_symbol_names(callees$name)
     classes <- names %in% c("R6Class", "setClass", "setRefClass", "new_class", "deprecated_class")
     class_calls <- callees$site[classes]
@@ -18,15 +24,26 @@ member_origin_tree <- function(data, syntax = NULL) {
 
     accesses <- syntax_query_rows(syntax, r"(select(r_node(c("'$'","LBB"), .parent=r_node()@access),
         site=row(access)))")$site
+    if (length(containers) && is.null(calls)) calls <- intersect(containers, parent[token == "EQ_SUB"])
+    if (is.null(accesses)) accesses <- unique(parent[token %in% c("'$'", "LBB") & parent > 0L])
     writes <- control_calls <- integer()
     if (length(accesses)) {
         writes <- syntax_query_rows(syntax, "
             select(r_node(.parent=r_node(.child=r_node(c('LEFT_ASSIGN','RIGHT_ASSIGN','EQ_ASSIGN'))))@access,
                 site=row(access))", roots = accesses)$site
+        if (is.null(writes)) {
+            assignments <- parent[token %in% c("LEFT_ASSIGN", "RIGHT_ASSIGN", "EQ_ASSIGN")]
+            writes <- accesses[parent[accesses] %in% assignments]
+        }
         set_calls <- callees$site[names == "set" & callees$head %in% accesses]
         subscript_calls <- syntax_query_rows(syntax, r"(select(
             r_node(.child=r_node('STR_CONST', .text=c('"set"',"'set'")),
                 .parent=r_node(.child=r_node('LBB'), .parent=r_node()@call)), site=row(call)))")$site
+        if (is.null(subscript_calls)) {
+            literal <- which(token == "STR_CONST" & syntax$text %in% c('"set"', "'set'") & parent > 0L)
+            access <- intersect(parent[parent[literal]], parent[token == "LBB"])
+            subscript_calls <- parent[access[access > 0L]]
+        }
         control_calls <- unique(c(set_calls, subscript_calls))
     }
     property_name <- if (length(property_calls)) {
@@ -50,14 +67,19 @@ member_origin_tree <- function(data, syntax = NULL) {
         select(r_node(.ancestor=r_node()@outer), site=row(outer))", roots = targets)$site
     needed <- logical(length(token))
     needed[c(targets, ancestors)] <- TRUE
+    if (is.null(ancestors)) {
+        # Visit each marked row once in reverse preorder, marking its parent.
+        for (row in rev(syntax$order)) if (needed[[row]] && parent[[row]]) needed[[parent[[row]]]] <- TRUE
+    }
     named <- write <- logical(length(token))
     named[calls] <- TRUE
     write[writes] <- TRUE
     controls <- if (length(control_calls)) seq_along(token) %in% control_calls
+    placeholders <- syntax_query_rows(syntax,
+        "select(r_node('PLACEHOLDER', .parent=r_node()@value), site=row(value))")$site
+    if (is.null(placeholders)) placeholders <- unique(parent[token == "PLACEHOLDER" & parent > 0L])
     list(syntax = syntax, needed = needed, named = named, write = write, class_token = class_token, controls = controls,
-        property_name = property_name,
-        placeholders = syntax_query_rows(syntax,
-            "select(r_node('PLACEHOLDER', .parent=r_node()@value), site=row(value))")$site,
+        property_name = property_name, placeholders = placeholders,
         roots = syntax$roots[token[syntax$roots] %in% c("expr", "expr_or_assign_or_help")])
 }
 
