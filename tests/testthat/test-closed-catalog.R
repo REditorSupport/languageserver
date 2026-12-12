@@ -114,6 +114,7 @@ test_that("a warm package promotes the demanded opaque signature owner through t
     legacy$version <- 30L
     saveRDS(legacy, cache)
     migrated <- WorkspaceIndex$new(root, cache_path = cache)
+    migrated$attach_worker(policy_manager())
     expect_true(uris[["owner"]] %in% migrated$load_cache())
     expect_true(migrated$summaries$get(uris[["owner"]])$closed_catalog_admitted)
     expect_true("publicHelper" %in% migrated$package_completion_labels(uris[["owner"]])$functions)
