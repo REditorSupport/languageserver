@@ -51,9 +51,9 @@ index_cache_entries <- function(path, root) {
             !isTRUE(attr(s$class_declarations, "attachment_rules", exact = TRUE))
     }, logical(1L))
     entries <- saved$summaries[keep]
-    if (identical(saved$version, 29L) || (identical(saved$version, 30L) && .Platform$OS.type == "windows")) {
-        # These entries have no trustworthy change time. Verify the source
-        # before adopting the current stamp, even if the old value matches.
+    if (!identical(saved$version, index_cache_version)) {
+        # Older snapshots may carry a creation time or a stat taken after a
+        # delayed parse. Verify the source before adopting today's stamp.
         entries <- lapply(entries, function(s) {
             s$ctime <- NULL
             s

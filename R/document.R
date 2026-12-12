@@ -57,6 +57,7 @@ Document <- R6::R6Class(
         pending_diagnostics = FALSE,
         diagnostics_generation = NULL,
         index_content_hash = NULL,
+        disk_metadata = NULL,
         reference_tags = NULL,
         diagnostics_delay = 0,
 
@@ -73,6 +74,7 @@ Document <- R6::R6Class(
         },
 
         did_open = function() {
+            self$disk_metadata <- NULL
             if (!self$is_open) document_source_changed(self)
             self$is_open <- TRUE
             if (is.null(self$position_cache)) self$position_cache <- .Call("ls_position_cache", PACKAGE = "languageserver")
@@ -93,6 +95,7 @@ Document <- R6::R6Class(
         },
 
         set_content = function(version, content, change = NULL, tree_edit = NULL) {
+            self$disk_metadata <- NULL
             self$read_edit <- NULL
             self$reference_tags <- NULL
             # All other physical R lines still match the accepted snapshot. A
