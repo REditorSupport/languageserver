@@ -390,7 +390,7 @@ test_that("discovery transfers retain every cached summary without oversized cac
         key <- keys[[i]]
         worker_root <- if (i == 1L) "project" else root
         result <- index_worker_discover(key, worker_root, settings = list(index_mode = "full"),
-            cache_file = cache_file, batch_size = 512L, summary_batch_size = limit)
+            cache_file = cache_file, batch_size = 512L, summary_batch_size = limit, checkpoint_pending = i == 1L)
         files <- list()
         restored <- list()
         repeat {
@@ -398,8 +398,11 @@ test_that("discovery transfers retain every cached summary without oversized cac
             files <- c(files, result$files)
             restored <- c(restored, result$summaries)
             if (result$done) break
-            result <- index_worker_discover(key, root, batch_size = 512L, summary_batch_size = limit)
+            result <- index_worker_discover(key, root, batch_size = 512L, summary_batch_size = limit,
+                checkpoint_pending = i == 1L)
         }
+        scans <- get(".languageserver_workspace_discoveries", index_worker_state)
+        expect_identical(scans$has(key), i == 1L)
         expect_identical(vapply(files, `[[`, character(1L), "uri"),
             unname(vapply(paths, path_to_uri, character(1L))))
         expect_length(restored, length(summaries))
@@ -446,6 +449,118 @@ test_that("unaccepted discovery tails preserve changed buffers and revalidate di
     expect_false(index$summaries$has(uris[[2L]]))
     expect_false(index$summaries$has(uris[[3L]]))
     expect_true(uris[[3L]] %in% index$pending)
+})
+
+test_that("warm checkpoints reuse only disk summaries accepted by the foreground", {
+    discovery_worker_settings(index_persistent_cache = TRUE)
+    root <- withr::local_tempdir()
+    paths <- file.path(root, paste0(letters[1:6], ".R"))
+    uris <- unname(vapply(paths, path_to_uri, ""))
+    saved <- "on_disk <- function(x) x"
+    summaries <- lapply(paths, function(path) {
+        writeLines(saved, path)
+        index_shallow_summary(path, saved, root)
+    })
+    cache <- file.path(root, "index.rds")
+    saveRDS(list(version = index_cache_version, root = index_normalize_path(root), summaries = summaries), cache)
+    manager <- index_test_manager()
+    index <- WorkspaceIndex$new(root, cache_path = cache)
+    index$attach_worker(manager)
+    index$discover()
+    index$await_parse(uris[[2L]], cacheable = FALSE)
+    index$process_batch()
+    task <- manager$tasks$values()[[1L]]$.__enclos_env__$private
+    withr::defer(index_worker_release(task$args$key))
+    scan <- do.call(index_worker_discover, task$args)
+
+    # One buffer owns its document before acceptance. A deletion and a
+    # changed file also invalidate their tentative offers.
+    index$update_content(uris[[2L]], "unsaved_b <- 1", cacheable = FALSE)
+    unlink(paths[[3L]])
+    changed <- "changed_on_disk <- function(x, y) x + y"
+    writeLines(changed, paths[[4L]])
+    task$callback(scan)
+    index$process_batch()
+    index$process_batch()
+    expect_false(index$discovering)
+
+    # The worker already sent E and F, then an editor opened E and the
+    # workspace removed F. An unrelated writer also replaced the cache.
+    index$await_parse(uris[[5L]], cacheable = FALSE)
+    index$update_content(uris[[5L]], "unsaved_e <- 1", cacheable = FALSE)
+    index$remove(uris[[6L]])
+    saveRDS(list(unrelated = TRUE), cache)
+    index$.__enclos_env__$private$dirty_since <- -Inf
+    index$process_batch()
+    batch <- index_test_result(manager)
+    expect_identical(batch$private$args$discovery$accepted, uris[[1L]])
+    expect_false(uris[[1L]] %in% names(batch$private$args$updates))
+    expect_true(all(vapply(batch$private$args$updates, is.null, FALSE)))
+    expect_false(batch$result$sync_needed)
+    batch$private$callback(batch$result)
+    publish <- index_publish_cache
+    fail_once <- TRUE
+    testthat::local_mocked_bindings(index_publish_cache = function(...) {
+        if (fail_once) {
+            fail_once <<- FALSE
+            return(FALSE)
+        }
+        publish(...)
+    }, .package = "languageserver")
+    index$process_batch()
+    failed <- index_test_result(manager)
+    failed$private$callback(failed$result)
+    expect_true(index$cache_dirty)
+    expect_identical(readRDS(cache), list(unrelated = TRUE))
+    index$process_batch()
+    checkpoint <- index_test_result(manager)
+    checkpoint$private$callback(checkpoint$result)
+    restored <- index_cache_entries(cache, index$root)
+    expect_setequal(ls(restored), uris[c(1L, 4L)])
+    expect_identical(restored[[uris[[1L]]]]$definitions, summaries[[1L]]$definitions)
+    expect_identical(restored[[uris[[4L]]]]$content_hash, get_content_hash(changed))
+    expect_false(index$cache_dirty)
+})
+
+test_that("a replaced checkpoint worker recovers all accepted summaries", {
+    discovery_worker_settings(index_persistent_cache = TRUE)
+    root <- withr::local_tempdir()
+    paths <- file.path(root, c("first.R", "second.R"))
+    saved <- "original <- 1"
+    summaries <- lapply(paths, function(path) {
+        writeLines(saved, path)
+        index_shallow_summary(path, saved, root)
+    })
+    cache <- file.path(root, "index.rds")
+    saveRDS(list(version = index_cache_version, root = index_normalize_path(root), summaries = summaries), cache)
+    manager <- index_test_manager()
+    index <- WorkspaceIndex$new(root, cache_path = cache)
+    index$attach_worker(manager)
+    index$discover()
+    index$await_parse(summaries[[2L]]$uri, cacheable = FALSE)
+    index$process_batch()
+    task <- manager$tasks$values()[[1L]]$.__enclos_env__$private
+    key <- task$args$key
+    withr::defer(index_worker_release(key))
+    task$callback(do.call(index_worker_discover, task$args))
+    index$process_batch()
+    index$process_batch()
+    expect_false(index$discovering)
+    index$remove(summaries[[2L]]$uri)
+    index$.__enclos_env__$private$dirty_since <- -Inf
+    index$process_batch()
+    index_worker_release(key)
+    missing <- index_test_result(manager)
+    expect_true(missing$result$sync_needed)
+    expect_null(missing$result$temp_file)
+    missing$private$callback(missing$result)
+    expect_length(readRDS(cache)$summaries, 2L)
+    index$process_batch()
+    retry <- index_test_result(manager)
+    expect_null(retry$private$args$discovery)
+    expect_identical(names(retry$private$args$updates), summaries[[1L]]$uri)
+    retry$private$callback(retry$result)
+    expect_identical(ls(index_cache_entries(cache, index$root)), summaries[[1L]]$uri)
 })
 
 test_that("late discovery callbacks cannot revive a detached index", {
