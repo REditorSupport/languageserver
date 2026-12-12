@@ -1,6 +1,9 @@
 #ifndef LANGUAGESERVER_SYNTAX_QUERY_H
 #define LANGUAGESERVER_SYNTAX_QUERY_H
 #include <Rinternals.h>
+
+#define QUERY_OUTPUT_CELLS (16u * 1024u * 1024u)
+#define QUERY_OUTPUT_BYTES (QUERY_OUTPUT_CELLS * sizeof(int))
 #include <tree_sitter/api.h>
 
 /* Dense 1-based preorder IDs. Start/end and text_start/text_end are half-open
