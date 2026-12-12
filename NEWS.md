@@ -43,6 +43,11 @@
   and open-buffer removals. Fresh member workers reuse validated package
   installation information across requests.
 
+- Automatic code actions, document links, call counts and parameter hints
+  use the package catalog to find the sources they need. An ambiguous
+  display request loads additional files in cancellable batches and keeps
+  automatic indexing in catalog mode.
+
 - Reuse recently completed package metadata for up to ten minutes when opening
   R files with the same imports. Compact cache entries keep more import
   combinations in memory. Qualifying a package that was successfully attached,
