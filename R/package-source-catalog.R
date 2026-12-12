@@ -204,7 +204,7 @@ package_named_sources <- function(index, document, name, function_only) {
 # Describe both eligible receivers with the same identifier capture. Immediate
 # sibling constraints keep arguments, qualified constructors and extra operands
 # out of the narrow package lookup.
-package_r6_receiver_query <- local({
+package_r6_receiver_queries <- local({
     symbol <- "r_node(.child=r_node('SYMBOL', .prev=absent(r_node()), .next=absent(r_node()))@id)"
     receiver <- paste0("r_node(.prev=absent(r_node()), .child=r_node('SYMBOL',",
         " .prev=absent(r_node()), .next=absent(r_node()))@id)")
@@ -213,9 +213,13 @@ package_r6_receiver_query <- local({
     instance <- paste0("r_node(.child=r_node(.text='(', .prev=", generator,
         ", .next=r_node(.text=')', .next=absent(r_node()))))")
     lhs <- paste0("either(", symbol, ",", instance, ")")
-    paste0("select(r_node(.text='$', .prev=", lhs,
-        ", .next=r_node(.next=absent(r_node())), .parent=r_node(.parent=absent(r_node()))@root)@operator,",
-        " name=text(id), where=ordinal(operator)==2 & line(root)==end_line(root))")
+    statement <- "r_node(.parent=absent(r_node()))@root"
+    # A complete method call places the same access in the callee position
+    # of the top-level statement. Its arguments may continue on later lines.
+    callee <- paste0("r_node(.prev=absent(r_node()), .next=r_node(.text='('), .parent=", statement, ")")
+    prefix <- paste0("select(r_node(.text='$', .prev=", lhs, ", .next=r_node(.next=absent(r_node())), .parent=")
+    c(access = paste0(prefix, statement, ")@operator, name=text(id), where=ordinal(operator)==2 & line(root)==end_line(root))"),
+        call = paste0(prefix, callee, ")@operator, name=text(id), where=ordinal(operator)==2)"))
 })
 
 # Read the concrete receiver of a top-level generator or instance access.
@@ -223,7 +227,7 @@ package_r6_receiver_query <- local({
 # computed receivers, assignments and earlier bindings that shadow the class.
 #' @inheritParams server-objects
 #' @noRd
-package_r6_member_candidate <- function(index, document, position) {
+package_r6_member_candidate <- function(index, document, position, call = FALSE) {
     parsed <- document$parse_data
     if (is.null(parsed) || !identical(parsed$version, document$version) || document$is_rmarkdown ||
             is.null(position)) return(NULL)
@@ -246,7 +250,8 @@ package_r6_member_candidate <- function(index, document, position) {
         syntax <- parsed$syntax_data
         row <- navigation_token(parsed, point$row + 1L, cursor$operator, prefer_start = "'$'")
         if (!row) return(NULL)
-        shape <- syntax_query_rows(syntax, package_r6_receiver_query, roots = row)
+        query <- package_r6_receiver_queries[[if (call) "call" else "access"]]
+        shape <- syntax_query_rows(syntax, query, roots = row)
         if (length(shape$name) != 1L) return(NULL)
         name <- reference_symbol_names(shape$name)
     }
