@@ -2,11 +2,11 @@
 # child relation can copy the packed adjacency slices into the result
 # columns. Richer queries use the shared matcher without this lowering.
 syntax_query_pairs_reader <- function(text) {
-    plan <- syntax_query_compile(text)
+    plan <- syntax_query_plan(text)
     parent <- plan$root
     child <- parent$edges[[".child"]]
     general <- function(syntax, roots) {
-        result <- syntax_query_run(plan, syntax_query_for_rows(syntax), roots = roots, budget = 1e9)
+        result <- syntax_query_execute(plan, syntax_query_for_rows(syntax), roots = roots, budget = 1e9)
         if (identical(result$status, "complete")) result$rows
     }
     plain <- function(pattern) {
@@ -22,6 +22,7 @@ syntax_query_pairs_reader <- function(text) {
             if (is.null(roots)) return(general(syntax, roots))
             pair <- .Call("ls_query_child_pairs", syntax$child_start, syntax$child_end, syntax$children,
                 syntax$order_rank, as.integer(roots), PACKAGE = "languageserver")
+            if (is.null(pair)) return(NULL)
             structure(stats::setNames(pair[ord], plan$columns), class = "data.frame",
                 row.names = .set_row_names(length(pair[[1L]])))
         })
