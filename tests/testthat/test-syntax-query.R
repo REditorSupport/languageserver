@@ -37,13 +37,13 @@ test_that("concrete row anchors, traversal and positions survive worker serializ
 test_that("retained native snapshots are reused and invalidated by edits", {
     tree <- tree_sitter_new("value <- 1")
     on.exit(tree_sitter_release(list(tree)))
-    old <- syntax_query_index(tree)
-    expect_identical(old$resident, syntax_query_index(tree)$resident)
-    plan <- syntax_query_compile("select(number()@n, value=text(n))")
+    old <- syntax_query_snapshot(tree)
+    expect_identical(old$resident, syntax_query_snapshot(tree)$resident)
+    plan <- syntax_query_plan("select(number()@n, value=text(n))")
     expect_true(.Call("ls_tree_edit", tree, c(0L, 9L), c(0L, 10L), "22", PACKAGE = "languageserver"))
-    new <- syntax_query_index(tree)
-    expect_identical(syntax_query_run(plan, new)$rows$value, "22")
-    expect_identical(syntax_query_run(plan, old)$rows$value, "1")
+    new <- syntax_query_snapshot(tree)
+    expect_identical(syntax_query_execute(plan, new)$rows$value, "22")
+    expect_identical(syntax_query_execute(plan, old)$rows$value, "1")
 })
 
 test_that("concrete query cache bounds retained revisions and reuses the active large one", {

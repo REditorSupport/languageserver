@@ -3,7 +3,7 @@
 # UTF-8 bytes. Return the same original one-based, inclusive literal columns.
 color_query_literals <- function(index, lines) {
     if (!identical(index$status, "complete")) return(NULL)
-    result <- syntax_query_run(syntax_query_compile("select(string()@s,
+    result <- syntax_query_execute(syntax_query_plan("select(string()@s,
         from=start(s), to=end(s))"), index)
     if (!identical(result$status, "complete")) return(NULL)
     spans <- result$rows
@@ -50,7 +50,7 @@ color_query_document <- function(document, parsed) {
             TRUE
         }, error = function(e) FALSE)
         if (!valid) return(NULL)
-        index <- syntax_query_index(tree)
+        index <- syntax_query_snapshot(tree)
     } else {
         if (!identical(parsed$version, document$version) ||
                 !identical(document$parsed_content, lines) || isTRUE(parsed$parse_error) ||
@@ -61,7 +61,7 @@ color_query_document <- function(document, parsed) {
         data$parent <- c(0L, s$id)[s$parent_row + 1L]
         # Whitespace tabs in a worker's normalized input are each one
         # physical column and byte. Quoted text is read from original lines.
-        index <- syntax_query_index(normalize_parse_content(lines), data)
+        index <- syntax_query_snapshot(normalize_parse_content(lines), data)
     }
     color_query_literals(index, lines)
 }

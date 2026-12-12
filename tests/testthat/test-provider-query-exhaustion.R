@@ -6,7 +6,7 @@ local_exhaust_queries <- function(select, env = parent.frame()) {
     state$count <- 0L
     testthat::local_mocked_bindings(syntax_query_rows = function(syntax, text, params = list(), roots = NULL) {
         if (select(text, sys.function(-1L))) {
-            result <- syntax_query_run(syntax_query_compile(text), syntax_query_for_rows(syntax),
+            result <- syntax_query_execute(syntax_query_plan(text), syntax_query_for_rows(syntax),
                 params, roots = roots, budget = 0L)
             if (identical(result$status, "budget")) {
                 state$count <- state$count + 1L

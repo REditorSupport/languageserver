@@ -4,6 +4,10 @@
   for the package's exports in VS Code. Package arguments such as
   `library(package = ...)` complete to the plain name (#523).
 
+- Add an experimental syntax query API for package authors. A portable rule
+  can locate calls, identifiers and source ranges using either parser. See
+  `?syntax_query_compile` for a column-selector example.
+
 - Completion now tells the editor which text to replace. In R Markdown, accepting
   a name with a dot such as `is.na` no longer repeats the part before the dot
   (REditorSupport/vscode-R#821).

@@ -1,16 +1,29 @@
 # Querying syntax
 
-The package exports three functions for working with portable source snapshots. Compile a rule with `syntax_query_compile(text)`, build a reusable index with
-`syntax_query_index(source, parser = "r")` or `parser = "tree-sitter"`, and
-call `syntax_query_run(plan, index, params)`. The internal API returns a status
-and a data frame of projected columns. A complete empty answer, an unavailable
-parse and an exhausted work budget have distinct statuses.
+## Experimental portable API
+
+Extension authors can query source code for calls to their package and use the
+captured source ranges in editor features. The portable language and projection
+are experimental. Compiled plans and snapshot handles are opaque. Store the
+source and query text to rebuild them in another session.
+
+For example, a Polars extension can locate literal column selectors in
+`pl$col(...)` calls without loading Polars.
 
 ```r
-select(assignment(target = identifier()@name,
-                  value = function_def(body = node()@body))@decl,
-       name = text(name), first = start(decl), last = end(body))
+rule <- syntax_query_compile("select(call(
+    callee=member('$', receiver=identifier('pl'), name=identifier('col')),
+    argument=argument(value=string()@column)),
+    spelling=text(column), first=start(column), last=end(column))")
+source <- 'pl$col("cost")'
+syntax_query_run(rule, syntax_query_index(source, "r"))$rows
+syntax_query_run(rule, syntax_query_index(source, "tree-sitter"))$rows
 ```
+
+Both calls return `"cost"` with its quotes and byte range [7, 13). A complete
+query with no matches returns zero rows. The statuses `unavailable` and
+`budget` report an unavailable snapshot or exhausted budget with a reason
+and zero rows. The published interface accepts source text and portable rules.
 
 The portable vocabulary includes programs, blocks, assignments with target and
 value roles in either direction, unary and binary operators, groups, namespace
@@ -21,22 +34,8 @@ with that role. Extra children are allowed. A positional string or literal
 `c(...)` filters raw spelling. All byte intervals are zero-based, half open,
 and refer to LF-normalized UTF-8 source. LSP conversion belongs to the document.
 
-The concrete `r_node()` vocabulary addresses the full accepted parse data,
-including comments, delimiters and equal-span expression wrappers. Its first
-argument selects token kinds. Its optional `.text` selects spelling. Concrete
-queries run over `syntax_query_for_rows(syntax)`. Captures can return
-`row`, `line`, `col`, `end_line`, and `end_col` with the owning table's
-coordinates. Existing row IDs may anchor a query before traversal.
-
-```r
-select(r_node("SYMBOL_FUNCTION_CALL", .parent=r_node("expr")@head)@name,
-       call_head=row(head), name=text(name), line=line(name))
-```
-
 Patterns support child, descendant, parent and ancestor axes (`.child`, `.desc`,
-`.parent`, `.ancestor`). Concrete trees also support adjacent and transitive
-sibling axes (`.prev`, `.next`, `.before`, `.after`), and adjacency ignoring
-comments (`.prev_code`, `.next_code`). `either(P,Q)` accepts alternatives
+`.parent`, `.ancestor`). `either(P,Q)` accepts alternatives
 binding the same names. An `absent(P)` edge requires zero witnesses, and cannot
 bind a capture. Repeated capture names unify by node identity. Unordered
 independent child constraints may use the same node. Use ordinal comparisons
@@ -47,6 +46,24 @@ equality and numeric comparisons, and boolean conjunction/disjunction. Output
 properties are computed in C after deduplicating underlying capture tuples.
 Ordering uses earliest matching root then captured nodes, all in preorder.
 Distinct occurrences of the same spelling stay distinct.
+
+## Internal concrete queries
+
+The concrete `r_node()` vocabulary addresses the full accepted parse data,
+including comments, delimiters and equal-span expression wrappers. Its first
+argument selects token kinds. Its optional `.text` selects spelling. Concrete
+queries run over `syntax_query_for_rows(syntax)`. Captures can return
+`row`, `line`, `col`, `end_line`, and `end_col` with the owning table's
+coordinates. Existing row IDs may anchor a query before traversal. Concrete
+trees also support sibling axes (`.prev`, `.next`, `.before`, `.after`) and
+adjacency ignoring comments (`.prev_code`, `.next_code`).
+
+```r
+select(r_node("SYMBOL_FUNCTION_CALL", .parent=r_node("expr")@head)@name,
+       call_head=row(head), name=text(name), line=line(name))
+```
+
+## Execution
 
 Both parser adapters use a shared native instruction interpreter. The hot path
 selects indexed candidates, walks native adjacency or contiguous subtree
@@ -62,9 +79,9 @@ adapters. Given the same UTF-8 source and sufficient budget, a portable query
 over that common subset returns the same normalized nodes, roles, spellings,
 half-open byte ranges and row order. Each adapter uses its selected parser's
 acceptance rules. For example, Tree-sitter can project the parameters in
-`function(a, a) a`, while the R parser rejects the duplicate formal and its
-index reports `unavailable`. A complete index describes the selected parser's
-syntax. Use the R parser when R acceptance is required. Unsupported projection
+`function(a, a) a`, while a query on the R parser snapshot reports
+`unavailable` because R rejects the duplicate formal. A complete result
+describes the selected parser's syntax. Use the R parser when R acceptance is required. Unsupported projection
 shapes, source-map directives and unparenthesized mixed assignment precedence
 that differs between parsers also produce `unavailable`.
 

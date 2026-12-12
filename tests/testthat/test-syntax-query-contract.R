@@ -3,17 +3,17 @@ test_that("query results are independent of the caller's parse options", {
     q <- syntax_query_compile("select(assignment(target=identifier()@x), name=text(x))")
     expect_identical(syntax_query_run(q, syntax_query_index("x <- 1"))$rows$name, "x")
     expect_identical(getOption("keep.parse.data"), FALSE)
-    expect_identical(syntax_query_index("f(")$status, "unavailable")
+    expect_identical(syntax_query_run(q, syntax_query_index("f("))$status, "unavailable")
     expect_identical(getOption("keep.parse.data"), FALSE)
-    expect_identical(syntax_query_index("x", data = list())$status, "unavailable")
+    expect_identical(syntax_query_snapshot("x", data = list())$status, "unavailable")
 })
 
 test_that("coordinate and axis vocabularies are checked independently of matches", {
     expect_error(syntax_query_compile("select(string()@s, at=row(s))"), "vocabulary")
     expect_error(syntax_query_compile("select(r_node()@r, from=start(r))"), "vocabulary")
     expect_error(syntax_query_compile("select(identifier(.prev=absent(node()))@x, x)"), "vocabulary")
-    concrete <- syntax_query_compile("select(node()@x, from=line(x))")
-    expect_error(syntax_query_run(concrete, syntax_query_index("")), "vocabulary")
+    concrete <- syntax_query_plan("select(node()@x, from=line(x))")
+    expect_error(syntax_query_execute(concrete, syntax_query_snapshot("")), "vocabulary")
 })
 
 test_that("ordered ID projections preserve columns, aliases and distinct occurrences", {
@@ -32,27 +32,27 @@ test_that("projected cells and spelling bytes share the query budget", {
     columns <- paste0("a", seq_len(16L), "=text(x)", collapse = ",")
     for (profile in c("portable", "concrete")) {
         if (profile == "portable") {
-            index <- syntax_query_index(source)
+            index <- syntax_query_snapshot(source)
             pattern <- "identifier()@x"
         } else {
             index <- syntax_query_for_rows(utils::getParseData(parse(text = source, keep.source = TRUE)))
             pattern <- "r_node('SYMBOL')@x"
         }
-        query <- syntax_query_compile(paste0("select(", pattern, ",", columns, ")"))
-        small <- syntax_query_run(query, index, budget = 12L)
+        query <- syntax_query_plan(paste0("select(", pattern, ",", columns, ")"))
+        small <- syntax_query_execute(query, index, budget = 12L)
         expect_identical(small$status, "budget")
         expect_identical(dim(small$rows), c(0L, 16L))
         expect_true(all(vapply(small$rows, is.character, logical(1L))))
-        full <- syntax_query_run(query, index)
+        full <- syntax_query_execute(query, index)
         expect_identical(full$status, "complete")
         expect_true(all(vapply(full$rows, identical, logical(1L), source)))
 
         # Concrete spellings borrow R strings; portable spellings are interned
         # from the snapshot. Charge long spellings for either representation.
         long <- strrep("a", 2048L)
-        index <- if (profile == "portable") syntax_query_index(long) else
+        index <- if (profile == "portable") syntax_query_snapshot(long) else
             syntax_query_for_rows(utils::getParseData(parse(text = long, keep.source = TRUE)))
-        expect_identical(syntax_query_run(query, index, budget = 100L)$status, "budget")
+        expect_identical(syntax_query_execute(query, index, budget = 100L)$status, "budget")
     }
 })
 
@@ -75,13 +75,13 @@ test_that("the projected payload has a ceiling even with a high work budget", {
     expect_identical(syntax_query_run(q, index, budget = 1e9)$status, "budget")
 })
 
-test_that("parser-specific acceptance is reflected in the portable index status", {
+test_that("parser-specific acceptance is reflected in the portable run status", {
     source <- "function(a, a) a"
-    expect_identical(syntax_query_index(source, parser = "r")$status, "unavailable")
-    tree <- syntax_query_index(source, parser = "tree-sitter")
-    expect_identical(tree$status, "complete")
     q <- syntax_query_compile("select(parameter(name=identifier()@arg), spelling=text(arg))")
-    expect_identical(syntax_query_run(q, tree)$rows$spelling, c("a", "a"))
+    expect_identical(syntax_query_run(q, syntax_query_index(source, parser = "r"))$status, "unavailable")
+    result <- syntax_query_run(q, syntax_query_index(source, parser = "tree-sitter"))
+    expect_identical(result$status, "complete")
+    expect_identical(result$rows$spelling, c("a", "a"))
 })
 
 test_that("portable projections agree across parsers and posting-based root selection", {
@@ -93,11 +93,11 @@ test_that("portable projections agree across parsers and posting-based root sele
     source <- as.vector(outer(targets, expressions, paste, sep = " <- "))
     r <- syntax_query_index(source, parser = "r")
     tree <- syntax_query_index(source, parser = "tree-sitter")
-    expect_identical(r$status, "complete")
-    expect_identical(tree$status, "complete")
     nodes <- syntax_query_compile("select(node()@n, id=n, type=kind(n), role=field(n),
         spelling=text(n), first=start(n), last=end(n), slot=ordinal(n))")
-    expect_identical(syntax_query_run(nodes, tree), syntax_query_run(nodes, r))
+    result <- syntax_query_run(nodes, r)
+    expect_identical(result$status, "complete")
+    expect_identical(syntax_query_run(nodes, tree), result)
 
     props <- "id=n, spelling=text(n), first=start(n), last=end(n)"
     filter <- "where=start(n) < param('stop') & end(n) > param('begin')"
