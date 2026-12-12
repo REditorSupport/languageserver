@@ -114,8 +114,20 @@ package_request_uses_context <- function(request, document, capabilities, worksp
     }
     if (identical(method, "textDocument/codeAction")) {
         only <- request$params$context$only
-        if (length(only) && !code_action_kind_requested(CodeActionKind$RefactorExtract, only) &&
-                !code_action_kind_requested(CodeActionKind$RefactorInline, only)) return(FALSE)
+        area <- request$params$range
+        extract <- code_action_kind_requested(CodeActionKind$RefactorExtract, only) &&
+            !identical(area$start, area$end)
+        inline <- code_action_kind_requested(CodeActionKind$RefactorInline, only)
+        if (!extract && !inline) return(FALSE)
+        parsed <- document$parse_data
+        if (is.null(parsed) || !identical(document$version, parsed$version) ||
+                !identical(document$content, document$parsed_content)) return(NA)
+        if (!extract && !is.null(area$start)) {
+            point <- document$from_lsp_position(area$start)
+            i <- refactor_occurrence_at_range(parsed$reference_index, list(start = point))
+            return(!is.null(i) && identical(parsed$reference_index$definition_kind[[i]], "variable") &&
+                    startsWith(parsed$reference_index$definition_key[[i]], paste0("local:", document$uri, ":")))
+        }
     }
     if (identical(method, "textDocument/inlayHint") && !is.null(document) && !is.null(request$params$range)) {
         parsed <- document$parse_data
