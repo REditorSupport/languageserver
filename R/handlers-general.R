@@ -51,6 +51,7 @@ on_initialize <- function(self, id, params) {
     logger$info("workspaces initialized: ", self$workspaces$size())
 
     self$initializationOptions <- params$initializationOptions
+    self$ClientInfo <- params$clientInfo
     self$ClientCapabilities <- params$capabilities
     server_capabilities <- update_server_capabilities(
         ServerCapabilities, self$ClientCapabilities)

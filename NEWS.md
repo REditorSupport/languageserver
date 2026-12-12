@@ -1,5 +1,9 @@
 # languageserver (development version)
 
+- Package name completions insert `::` in R expressions and open suggestions
+  for the package's exports in VS Code. Package arguments such as
+  `library(package = ...)` complete to the plain name (#523).
+
 - Completion now tells the editor which text to replace. In R Markdown, accepting
   a name with a dot such as `is.na` no longer repeats the part before the dot
   (REditorSupport/vscode-R#821).
