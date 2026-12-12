@@ -31,6 +31,10 @@
 - Fix startup and workspace indexing when the R library or workspace path
   contains non-ASCII characters (#943).
 
+- On Windows, reopening a workspace picks up in-place source edits that
+  preserve file size and modification time. Unchanged files can reuse their
+  workspace index entries (#960).
+
 - Return folding ranges and ordinary document symbols from current plain R
   source during edits and startup. In large files, edits to an isolated
   arithmetic expression can reuse previously requested folds and outlines.
