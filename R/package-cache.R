@@ -14,7 +14,7 @@ package_metadata_file_fingerprint <- local({
     function(files) {
         if (is.null(cache)) cache <<- ByteLruCache$new(4 * 1024^2, 4096L)
         files <- package_metadata_sort(unique(files))
-        info <- fs::file_info(files, fail = FALSE)
+        info <- fs::file_info(files, fail = FALSE, follow = TRUE)
         stamp <- list(files, as.numeric(info$size), info$type, as.numeric(info$modification_time),
             as.numeric(info$change_time), info$device_id, info$inode)
         key <- digest::digest(files, algo = "xxhash64")
@@ -125,6 +125,9 @@ package_metadata_validation_records <- local({
 })
 
 package_metadata_namespace_record <- function(token, name) {
+    if (identical(token$kind, "namespace_function")) {
+        return(list(name = name, kind = token$kind, value = package_metadata_validation_record(token$value, name)))
+    }
     list(name = name, kind = token$kind,
         value = digest::digest(package_metadata_signature(token$value), algo = "xxhash64"))
 }
@@ -139,6 +142,13 @@ package_metadata_namespace_state <- function(ns, package = unname(getNamespaceNa
     tokens <- stats::setNames(lapply(binding_names, function(name) {
         record <- member_binding(ns, name, materialize = materialize)
         value <- record[[2L]]
+        # An ordinary closure enclosed by a namespace has no captured values,
+        # R6 receiver or class metadata. Keep the live closure only in the
+        # worker memo and fingerprint its formals and body on changes.
+        if (identical(record[[1L]], "value") && typeof(value) == "closure" &&
+                !is.object(value) && !isS4(value) && isNamespace(environment(value))) {
+            return(list(kind = "namespace_function", value = value))
+        }
         snapshot <- if (identical(record[[1L]], "value") && !is.object(value) &&
                 is.atomic(value) && length(value) <= 256L) {
             value
@@ -180,7 +190,7 @@ package_metadata_namespace_state <- function(ns, package = unname(getNamespaceNa
     } else {
         list(bindings = unname(records), lazydata = lazy_records, subsets = member_subset_registry(ns, package))
     }
-    digest::digest(state, algo = "xxhash64")
+    digest::digest(list(state, lapply(c("digits", "scipen", "deparse.cutoff"), getOption)), algo = "xxhash64")
 }
 
 package_metadata_live_identity <- function(package, lib_paths = .libPaths(), context = NULL) {
@@ -411,9 +421,47 @@ package_metadata_cache_write <- function(path, identity, value) {
     invisible(NULL)
 }
 
-package_metadata_context <- function(packages, lib_paths = .libPaths()) {
-    lib_paths <- package_metadata_startup_lib_paths(lib_paths)
+# The library part of a context is shared by isolated metadata workers. A
+# filesystem certificate can restore that part while each worker still inspects
+# the live method tables and package namespaces after running its load hooks.
+package_metadata_context_observation <- function(packages, lib_paths) {
+    directories <- vapply(packages, function(package) {
+        package_metadata_normalize_path(find.package(package, lib.loc = lib_paths))
+    }, character(1L))
+    candidates <- unlist(lapply(lib_paths, function(lib) file.path(lib, packages)), use.names = FALSE)
+    # An earlier invalid installation can become valid when its Meta/package.rds
+    # changes even if its DESCRIPTION already existed.
+    paths <- unique(c(package_metadata_watch_paths(packages, directories, lib_paths), candidates,
+        file.path(candidates, "DESCRIPTION"), file.path(candidates, "Meta", "package.rds")))
+    list(paths = paths, stamp = package_metadata_file_info_stamp(paths))
+}
+
+package_metadata_context_installations <- function(packages, lib_paths) {
+    key <- list(package = "context", requested = packages, libraries = lib_paths,
+        r = as.character(getRversion()), limit = package_metadata_transitive_limit)
+    path <- package_metadata_cache_path("installations", key)
+    cached <- package_metadata_cache_read(path, key, function(record) {
+        is.list(record) && is.list(record$identities) && length(record$identities) &&
+            all(packages %in% vapply(record$identities, `[[`, character(1L), "package")) &&
+            is.character(record$paths) && length(record$paths) && is.character(record$missing) &&
+            package_metadata_missing_absent(record$missing, lib_paths) &&
+            identical(record$stamp, package_metadata_file_info_stamp(record$paths))
+    })
+    if (!is.null(cached)) return(cached$identities)
     traversal <- package_metadata_transitive_packages(packages, lib_paths)
+    before <- NULL
+    if (!is.null(path) && isTRUE(traversal$complete) && length(traversal$packages) &&
+            all(packages %in% traversal$packages)) {
+        before <- tryCatch(package_metadata_context_observation(traversal$packages, lib_paths),
+            error = function(e) NULL)
+        if (!is.null(before)) {
+            # Recheck the discovered graph inside the filesystem observation.
+            # An install during discovery must never certify an obsolete edge.
+            current <- package_metadata_transitive_packages(packages, lib_paths)
+            if (!identical(current, traversal)) before <- NULL
+            traversal <- current
+        }
+    }
     identity_packages <- if (isTRUE(traversal$complete)) {
         unique(c(packages, traversal$packages))
     } else {
@@ -423,6 +471,19 @@ package_metadata_context <- function(packages, lib_paths = .libPaths()) {
         tryCatch(package_metadata_startup_identity(package, lib_paths = lib_paths),
             error = function(e) list(package = package, error = conditionMessage(e)))
     })
+    if (!is.null(before) && all(vapply(identities, function(identity) is.null(identity$error), logical(1L))) &&
+            identical(before, tryCatch(package_metadata_context_observation(traversal$packages, lib_paths),
+                error = function(e) NULL)) &&
+            package_metadata_missing_absent(traversal$missing, lib_paths)) {
+        package_metadata_cache_write(path, key, list(identities = identities, paths = before$paths,
+            stamp = before$stamp, missing = traversal$missing))
+    }
+    identities
+}
+
+package_metadata_context <- function(packages, lib_paths = .libPaths()) {
+    lib_paths <- package_metadata_startup_lib_paths(lib_paths)
+    identities <- package_metadata_context_installations(packages, lib_paths)
     bindings <- s3_metadata_context(packages)
     list(packages = identities, bindings = bindings,
         cacheable = !is.null(bindings) && !any(vapply(identities, function(identity) !is.null(identity$error), logical(1L))))
@@ -1165,7 +1226,7 @@ package_metadata_watch_paths <- function(packages, pkg_dirs, lib_paths) {
 }
 
 package_metadata_file_info_stamp <- function(watch_paths) {
-    info <- fs::file_info(watch_paths, fail = FALSE)
+    info <- fs::file_info(watch_paths, fail = FALSE, follow = TRUE)
     list(
         as.numeric(info$size),
         info$type,

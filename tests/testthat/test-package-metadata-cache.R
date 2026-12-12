@@ -218,6 +218,89 @@ test_that("Namespace validation reuses unchanged canonical facts and inspects mu
     expect_false(file.exists(marker))
 })
 
+test_that("Installation manifests reuse stable files and discover new dependencies and shadow packages", {
+    root <- withr::local_tempdir()
+    first_lib <- file.path(root, "first")
+    second_lib <- file.path(root, "second")
+    dir.create(first_lib)
+    dir.create(second_lib)
+    libs <- package_metadata_startup_lib_paths(c(first_lib, second_lib, .libPaths()))
+    withr::local_options(languageserver.package_cache_dir = file.path(root, "cache"))
+    package <- "lsmanifestfixture"
+    dep <- "lsmanifestdependency"
+    install <- function(lib, name, version = "1.0", imports = character()) {
+        path <- file.path(lib, name)
+        dir.create(file.path(path, "Meta"), recursive = TRUE)
+        desc <- c(Package = name, Version = version)
+        if (length(imports)) desc[["Imports"]] <- paste(imports, collapse = ", ")
+        writeLines(paste(names(desc), desc, sep = ": "), file.path(path, "DESCRIPTION"))
+        writeLines(character(), file.path(path, "NAMESPACE"))
+        saveRDS(list(DESCRIPTION = desc), file.path(path, "Meta", "package.rds"))
+    }
+    install(second_lib, package, imports = dep)
+    calls <- 0L
+    inspect <- package_metadata_startup_identity
+    testthat::local_mocked_bindings(package_metadata_startup_identity = function(...) {
+        calls <<- calls + 1L
+        inspect(...)
+    }, .package = "languageserver")
+    read <- function() package_metadata_context_installations(package, libs)
+    first <- read()
+    expect_identical(calls, 1L)
+    expect_identical(read(), first)
+    expect_identical(calls, 1L)
+    install(second_lib, dep)
+    second <- read()
+    expect_identical(vapply(second, `[[`, character(1L), "package"), c(package, dep))
+    expect_identical(calls, 3L)
+    install(first_lib, package, "2.0")
+    shadow <- read()
+    expect_identical(length(shadow), 1L)
+    expect_identical(shadow[[1L]]$path, package_metadata_normalize_path(file.path(first_lib, package)))
+    expect_identical(shadow[[1L]]$version, "2.0")
+    expect_identical(read(), shadow)
+    expect_identical(calls, 4L)
+    # A database can be installed via a link. Its target may change without
+    # touching the link, the package directory or the database's mtime.
+    if (.Platform$OS.type != "windows") {
+        database <- file.path(root, "database")
+        db_dir <- file.path(first_lib, package, "R")
+        dir.create(db_dir)
+        writeBin(charToRaw("first"), database)
+        expect_true(file.symlink(database, file.path(db_dir, "data.rdb")))
+        linked <- read()
+        expect_false(identical(linked[[1L]]$files, shadow[[1L]]$files))
+        mtime <- file.info(database)$mtime
+        replacement <- file.path(root, "replacement")
+        writeBin(charToRaw("other"), replacement)
+        Sys.setFileTime(replacement, mtime)
+        expect_true(file.rename(replacement, database))
+        expect_false(identical(read()[[1L]]$files, linked[[1L]]$files))
+    }
+})
+
+test_that("Ordinary namespace closure fingerprints retain live syntax and formatting changes", {
+    scope <- new.env(parent = baseenv())
+    fn <- function(x = 1L) x + 2L
+    environment(fn) <- asNamespace("base")
+    scope$fn <- fn
+    key <- function() package_metadata_namespace_state(scope, "namespace-function-fixture")
+    first <- key()
+    expect_identical(key(), first)
+    scope$fn <- compiler::cmpfun(fn)
+    expect_identical(key(), first)
+    formals(fn)$x <- 5L
+    scope$fn <- fn
+    expect_false(identical(key(), first))
+    revised <- key()
+    body(fn) <- quote(x - 2L)
+    scope$fn <- fn
+    expect_false(identical(key(), revised))
+    revised <- key()
+    withr::local_options(scipen = getOption("scipen") + 1)
+    expect_false(identical(key(), revised))
+})
+
 test_that("Function syntax validation reuses closures and refreshes replacements and formatting", {
     calls <- 0L
     syntax <- member_function_syntax
