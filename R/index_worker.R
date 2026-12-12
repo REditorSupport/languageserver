@@ -4,7 +4,7 @@ index_worker_state <- new.env(parent = emptyenv())
 #' @noRd
 index_worker_discover <- function(key, root, settings = NULL, cache_file = NULL,
     batch_size = 20L, directory = NULL, summary_batch_size = min(batch_size, 20L),
-    known_uris = character(), file_limit = NULL) {
+    known_uris = character(), file_limit = NULL, checkpoint_pending = FALSE) {
     state_name <- ".languageserver_workspace_discoveries"
     states <- get0(state_name, envir = index_worker_state, inherits = FALSE)
     if (!is.environment(states) || !identical(states$.__class__, "ordered_dict")) {
@@ -22,8 +22,12 @@ index_worker_discover <- function(key, root, settings = NULL, cache_file = NULL,
             known_uris = known_uris, file_limit = file_limit, restore_cache = FALSE)
         state <- list(files = index$files$values(), summaries = index_cache_entries(cache_file, index$root),
             position = 1L, truncated = index$truncated)
+        if (!is.null(state$summaries)) {
+            state$seed <- tempfile("index-discovery-")
+            state$offered <- new.env(hash = TRUE, parent = emptyenv())
+        }
     }
-    if (is.null(state)) return(list(restart = TRUE))
+    if (is.null(state$position)) return(list(restart = TRUE))
     last <- min(state$position + batch_size - 1L, length(state$files))
     files <- if (last >= state$position) state$files[seq.int(state$position, last)] else list()
     summaries <- vector("list", length(files))
@@ -33,6 +37,8 @@ index_worker_discover <- function(key, root, settings = NULL, cache_file = NULL,
         summary <- index_cache_match(state$summaries[[file$uri]], file)
         if (is.null(summary)) next
         summary$package_root <- file$package_root
+        summary$closed_catalog_admitted <- NULL
+        state$offered[[file$uri]] <- summary
         summaries[[i]] <- summary
         restored <- restored + 1L
         # Do not verify the rest of the catalog only to discard it at this
@@ -45,12 +51,21 @@ index_worker_discover <- function(key, root, settings = NULL, cache_file = NULL,
         }
     }
     state$position <- last + 1L
+    state$misses <- isTRUE(state$misses) || restored < length(files)
     done <- state$position > length(state$files)
+    # On an unchanged reopen no checkpoint needs the decoded catalog.
+    if (done && !checkpoint_pending && !state$misses) state$seed <- NULL
     # These are live cursors, not reusable cache entries. Evicting an
     # unfinished scan makes sessions with many roots restart indefinitely.
-    if (!done) states$set(key, state)
+    if (!done) {
+        states$set(key, state)
+    } else if (!is.null(state$seed)) {
+        # Retain the offers from this exact scan. Only the foreground can
+        # confirm which were accepted and survived intervening editor events.
+        states$set(key, state[c("seed", "offered")])
+    }
     list(files = files, summaries = summaries, done = done,
-        truncated = state$truncated, restart = FALSE)
+        truncated = state$truncated, restart = FALSE, seed = state$seed)
 }
 
 #' Release worker state when a workspace index is detached
@@ -69,7 +84,7 @@ index_worker_release <- function(key) {
 #' @noRd
 index_worker_batch <- function(key, root, updates, requests, bootstrap = FALSE,
     cache_file = NULL, revision = NULL, time_budget_ms = 25,
-    max_file_bytes = 2 * 1024^2, settings = index_cache_settings()) {
+    max_file_bytes = 2 * 1024^2, settings = index_cache_settings(), discovery = NULL) {
     lsp_settings$set("roxygen_type_hints", settings$roxygen_type_hints)
     lsp_settings$set("roxygen_advisory_type_hints", settings$advisory_hints)
     state_name <- ".languageserver_workspace_indexes"
@@ -82,6 +97,20 @@ index_worker_batch <- function(key, root, updates, requests, bootstrap = FALSE,
     sync_needed <- is.null(state) && !isTRUE(bootstrap)
     if (is.null(state) || isTRUE(bootstrap)) {
         state <- new.env(hash = TRUE, parent = emptyenv())
+    }
+    if (isTRUE(bootstrap) && !is.null(discovery)) {
+        scans <- get0(".languageserver_workspace_discoveries", envir = index_worker_state, inherits = FALSE)
+        scan <- if (!is.null(scans)) scans$get(key, NULL)
+        # A restarted worker or superseded scan cannot certify this catalog.
+        # Ask for the usual full bootstrap before allowing a checkpoint.
+        sync_needed <- !identical(discovery$seed, scan$seed) || !is.null(scan$position)
+        if (!sync_needed) {
+            scans$remove(key)
+            state <- scan$offered
+            offered <- ls(state, all.names = TRUE)
+            sync_needed <- !all(discovery$accepted %in% offered)
+            rm(list = setdiff(offered, discovery$accepted), envir = state)
+        }
     }
     states$set(key, state)
     # Catalog synchronization can span batches too. Retain attached workspace

@@ -706,6 +706,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
         dirty_since = NULL,
         cache_path = NULL,
         worker_bootstrap = TRUE,
+        worker_seed = NULL,
         worker_sync_uris = character(),
         worker_requests = list(),
         worker_key = NULL,
@@ -824,8 +825,8 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             }
             invisible(NULL)
         },
-        mark_dirty = function(uri, summary = NULL) {
-            if (!is.null(self$cache_file())) private$dirty_updates$set(uri, summary)
+        mark_dirty = function(uri) {
+            if (!is.null(self$cache_file())) private$dirty_updates$set(uri, TRUE)
             if (is.null(private$dirty_since)) private$dirty_since <- proc.time()[[3L]]
             self$cache_dirty <- TRUE
         },
@@ -877,7 +878,11 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             if (isTRUE(result$restart)) {
                 private$discovery_start <- TRUE
                 private$discovery_result <- NULL
+                private$worker_seed <- NULL
                 return(invisible(NULL))
+            }
+            if (!identical(private$worker_seed$seed, result$seed)) {
+                private$worker_seed <- if (!is.null(result$seed)) list(seed = result$seed, accepted = collections::dict())
             }
             started <- proc.time()[[3L]]
             changed <- character()
@@ -906,7 +911,13 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                         index_summary_current(summary, info$size[[at]], info$mtime[[at]], info$ctime[[at]]) &&
                         index_source_candidates_current(summary)) {
                     self$restored_count <- self$restored_count + 1L
-                    self$set_summary(summary, restored = TRUE)
+                    accepted <- self$set_summary(summary, restored = TRUE)
+                    if (!is.null(private$worker_seed)) {
+                        # This bit is local to the current foreground session.
+                        # A migrated or enriched summary must travel in full.
+                        accepted$closed_catalog_admitted <- NULL
+                        if (identical(accepted, summary)) private$worker_seed$accepted$set(uri, TRUE)
+                    }
                 } else if (!buffer && !private$parse_blocked(uri)) {
                     self$pending <- union(self$pending, uri)
                 }
@@ -921,6 +932,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             if (private$discovery_position > length(result$files)) {
                 private$discovery_result <- NULL
                 if (isTRUE(result$done)) {
+                    if (!is.null(result$seed)) private$worker_bootstrap <- TRUE
                     self$truncated <- isTRUE(result$truncated) ||
                         (private$discovery_incremental && self$truncated)
                     candidates <- if (private$discovery_incremental) {
@@ -1244,6 +1256,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             private$discovery_result <- NULL
             private$discovery_generations <- NULL
             private$worker_bootstrap <- TRUE
+            private$worker_seed <- NULL
             private$worker_sync_uris <- character()
             private$worker_requests <- list()
             private$pending_documents$clear()
@@ -1555,6 +1568,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                 private$worker_requests <- list()
                 self$discovering <- TRUE
                 private$worker_bootstrap <- TRUE
+                private$worker_seed <- NULL
                 private$discovery_start <- TRUE
                 private$discovery_stale <- NULL
                 private$discovery_result <- NULL
@@ -1737,6 +1751,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                 summary$closed_catalog_admitted <- TRUE
             }
             uri <- summary$uri
+            if (!is.null(private$worker_seed)) private$worker_seed$accepted$pop(uri, NULL)
             previous <- self$summaries$get(uri, NULL)
             if (is.null(summary$catalog_declarations) && identical(previous$content_hash, summary$content_hash)) {
                 summary$catalog_declarations <- previous$catalog_declarations
@@ -1853,7 +1868,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             }
             private$failed_parses$pop(uri, NULL)
             if (private$awaiting_parses$has(uri)) private$awaiting_parses$remove(uri)
-            if (dirty) private$mark_dirty(uri, summary)
+            if (dirty) private$mark_dirty(uri)
             self$revision <- self$revision + 1
             invisible(summary)
         },
@@ -1984,6 +1999,8 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                             summary_batch_size = min(batch_size, 20L),
                             directory = if (private$discovery_incremental) private$discovery_roots[[1L]] else NULL,
                             known_uris = if (!is.null(settings)) private$discovery_known else character(),
+                            checkpoint_pending = self$cache_dirty || length(self$pending) > 0L ||
+                                any(vapply(private$awaiting_parses$values(), isFALSE, logical(1L))),
                             file_limit = private$discovery_limit),
                         callback = function(result) {
                             if (!identical(lifecycle, private$worker_lifecycle)) return(NULL)
@@ -2012,16 +2029,24 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                         !length(private$worker_sync_uris) &&
                         is.null(cache_file)) return(character())
                 bootstrap <- private$worker_bootstrap
+                discovery <- NULL
                 if (bootstrap) {
                     private$worker_sync_uris <- self$summaries$keys()
+                    if (!self$discovering && !is.null(private$worker_seed)) {
+                        discovery <- list(seed = private$worker_seed$seed,
+                            accepted = as.character(private$worker_seed$accepted$keys()))
+                        private$worker_sync_uris <- setdiff(private$worker_sync_uris, discovery$accepted)
+                        private$worker_seed <- NULL
+                    }
                 }
                 sync_uris <- utils::head(private$worker_sync_uris, batch_size)
                 if (length(sync_uris)) private$worker_sync_uris <- private$worker_sync_uris[-seq_along(sync_uris)]
                 remaining <- max(batch_size - length(sync_uris), 0L)
                 update_uris <- unique(c(sync_uris, utils::head(private$dirty_updates$keys(), remaining)))
                 updates <- stats::setNames(lapply(update_uris, function(uri) {
-                    if (private$dirty_updates$has(uri)) private$dirty_updates$pop(uri)
-                    else self$summaries$get(uri, NULL)
+                    private$dirty_updates$pop(uri, NULL)
+                    summary <- self$summaries$get(uri, NULL)
+                    if (!isFALSE(summary$cacheable)) summary
                 }), update_uris)
                 if (private$dirty_updates$size() || length(private$worker_sync_uris)) cache_file <- NULL
                 self$pending <- setdiff(self$pending, candidates)
@@ -2031,7 +2056,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                 self$task_manager$add_task(private$worker_key, create_task(
                     package_call(index_worker_batch),
                     list(key = private$worker_key, root = self$root,
-                        updates = updates, requests = requests, bootstrap = bootstrap,
+                        updates = updates, requests = requests, bootstrap = bootstrap, discovery = discovery,
                         cache_file = cache_file, revision = self$revision, settings = index_cache_settings(),
                         time_budget_ms = budget, max_file_bytes = self$max_file_bytes()),
                     callback = function(result) {
