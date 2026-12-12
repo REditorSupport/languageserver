@@ -251,14 +251,15 @@ class_binding_value <- function(syntax, navigation, token) {
 
 class_source_declarations <- function(syntax, content, uri, incomplete_lines = integer(),
     namespace_imports = member_namespace_imports(uri), attachment_exclusions = NULL, navigation = NULL, class_index = NULL) {
-    candidates <- syntax_query_rows(syntax, "
-        select(r_node('SYMBOL_FUNCTION_CALL')@callee, symbol=row(callee), name=text(callee))")
-    calls <- candidates$symbol
-    call_names <- reference_symbol_names(candidates$name)
+    calls <- syntax_query_rows(syntax, "
+        select(r_node('SYMBOL_FUNCTION_CALL')@callee, symbol=row(callee))")$symbol
+    if (is.null(calls)) calls <- syntax$order[syntax$token[syntax$order] == "SYMBOL_FUNCTION_CALL"]
+    call_names <- reference_symbol_names(syntax$text[calls])
     if (!is.null(class_index)) class_index$candidates <- calls[syntax$text[calls] %in% class_index_helpers]
     has_bridge <- "S4_contains" %in% call_names
     helpers <- which(call_names %in% names(class_call_helpers))
     binds <- syntax_query_rows(syntax, "select(r_node('LEFT_ASSIGN', .text=':=')@op, op=row(op))")$op
+    if (is.null(binds)) binds <- which(syntax$token == "LEFT_ASSIGN" & syntax$text == ":=")
     if (length(binds)) {
         rows <- syntax$parent_row[binds]
         binds <- binds[vapply(rows, function(row) class_top_level_statement(syntax, row), logical(1L))]
@@ -269,6 +270,19 @@ class_source_declarations <- function(syntax, content, uri, incomplete_lines = i
             .parent=r_node(.child=r_node('expr', .child=r_node('SYMBOL', .prev=absent(r_node()),
                 .next=absent(r_node()))@name)@operand))@op,
             token=row(name), operand=row(operand), op=row(op), operator=kind(op))")
+    if (is.null(targets)) {
+        # Both assignment directions can mask a constructor. Only a bare
+        # symbol in its own expression can be a candidate operand.
+        symbol <- which(syntax$token == "SYMBOL" & syntax$parent_row > 0L)
+        operand <- syntax$parent_row[symbol]
+        bare <- syntax$token[operand] == "expr" & syntax$child_start[operand] == syntax$child_end[operand]
+        symbol <- symbol[bare]
+        operand <- operand[bare]
+        operators <- which(syntax$token %in% c("LEFT_ASSIGN", "EQ_ASSIGN", "RIGHT_ASSIGN") & syntax$parent_row > 0L)
+        op <- operators[match(syntax$parent_row[operand], syntax$parent_row[operators])]
+        keep <- !is.na(op)
+        targets <- list(token = symbol[keep], operand = operand[keep], op = op[keep], operator = syntax$token[op[keep]])
+    }
     before <- syntax$order_rank[targets$operand] < syntax$order_rank[targets$op]
     local <- targets$operator != "RIGHT_ASSIGN"
     shadowed <- targets$token[before == local]

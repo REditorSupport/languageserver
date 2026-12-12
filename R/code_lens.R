@@ -38,7 +38,14 @@ function_call_xml_locations <- function(document, parse_data, symbol) {
     uses <- syntax_query_rows(syntax, "select(r_node('SYMBOL_FUNCTION_CALL',
         .before=absent(r_node(c('NS_GET', 'NS_GET_INT'))))@fn,
         at=row(fn), where=text(fn) == param('symbol'))", list(symbol = symbol))
-    lapply(uses$at, function(row) location(document$uri, navigation_range(document, syntax, row)))
+    rows <- uses$at
+    if (is.null(uses)) {
+        rows <- syntax$order[syntax$token[syntax$order] == "SYMBOL_FUNCTION_CALL" & syntax$text[syntax$order] == symbol]
+        ns <- syntax$order[syntax$token[syntax$order] %in% c("NS_GET", "NS_GET_INT")]
+        first <- match(syntax$parent_row[rows], syntax$parent_row[ns])
+        rows <- rows[is.na(first) | syntax$order_rank[ns[first]] > syntax$order_rank[rows]]
+    }
+    lapply(rows, function(row) location(document$uri, navigation_range(document, syntax, row)))
 }
 
 #' Convert an LSP URI to the marshalled URI shape used by VS Code commands

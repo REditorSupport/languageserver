@@ -148,6 +148,9 @@ local_symbol_binding_scopes <- function(data, cand_rows, cand_names, id_parent) 
 formal_parameter_symbol_ids <- function(data, syntax, plain_symbols) {
     formal_rows <- syntax_query_rows(syntax, "select(r_node('SYMBOL_FORMALS')@f,
         at=row(f), where=text(f) != '...' & text(f) != '`...`')")$at
+    if (is.null(formal_rows)) {
+        formal_rows <- which(data$token == "SYMBOL_FORMALS" & !data$text %in% c("...", "`...`"))
+    }
     formal_rows <- formal_rows[data$parent[formal_rows] > 0L]
     if (!length(formal_rows)) return(integer())
     formal_names <- reference_symbol_names(data$text[formal_rows])
@@ -329,8 +332,10 @@ symbol_assignment_patterns <- local({
 symbol_assignment_rows <- function(data, syntax = NULL) {
     if (is.null(data) || !length(data$id)) return(list(name = integer(), function_row = integer(), operator = integer()))
     if (is.null(syntax)) syntax <- syntax_parse_data(data)
-    writes <- rbind(syntax_query_rows(syntax, symbol_assignment_patterns[[1L]]),
-        syntax_query_rows(syntax, symbol_assignment_patterns[[2L]]))
+    left <- syntax_query_rows(syntax, symbol_assignment_patterns[[1L]])
+    right <- syntax_query_rows(syntax, symbol_assignment_patterns[[2L]])
+    if (is.null(left) || is.null(right)) return(.Call("symbol_assignment_fallback_c", syntax, PACKAGE = "languageserver"))
+    writes <- rbind(left, right)
     writes <- writes[order(writes$op), , drop = FALSE]
     rhs <- writes$value
     # A parenthesized function still defines a callable binding. Process a
@@ -341,12 +346,14 @@ symbol_assignment_rows <- function(data, syntax = NULL) {
             .prev_code=r_node(\"'('\", .prev_code=absent(r_node())),
             .next_code=r_node(\"')'\", .next_code=absent(r_node())))@value)@group,
             group=row(group), value=row(value))", roots = rhs[pending])
+        if (is.null(wrappers)) return(.Call("symbol_assignment_fallback_c", syntax, PACKAGE = "languageserver"))
         at <- match(rhs[pending], wrappers$group)
         pending <- pending[!is.na(at)]
         rhs[pending] <- wrappers$value[stats::na.omit(at)]
     }
     functions <- syntax_query_rows(syntax,
         "select(r_node(.child=r_node(.text=c('function', '\\\\')))@fn, fn=row(fn))", roots = rhs)$fn
+    if (is.null(functions)) return(.Call("symbol_assignment_fallback_c", syntax, PACKAGE = "languageserver"))
     rhs[!rhs %in% functions] <- 0L
     list(name = writes$name, function_row = rhs, operator = writes$op)
 }
@@ -479,8 +486,13 @@ semantic_parse_data <- function(data, content, syntax = NULL,
     if (is.null(syntax)) syntax <- syntax_parse_data(data)
     access <- syntax_query_rows(syntax, "select(r_node(c(\"'$'\", \"'@'\", '$', '@', 'NS_GET', 'NS_GET_INT'),
         .parent=r_node()@owner)@op, owner=row(owner), op=row(op))")
+    if (is.null(access)) {
+        ops <- which(data$token %in% c("'$'", "'@'", "$", "@", "NS_GET", "NS_GET_INT") & syntax$parent_row > 0L)
+        access <- list(owner = syntax$parent_row[ops], op = ops)
+    }
     member_or_ns_parents <- data$id[access$owner]
     plain <- syntax_query_rows(syntax, "select(r_node('SYMBOL')@s, at=row(s))")$at
+    if (is.null(plain)) plain <- which(data$token == "SYMBOL")
     plain <- plain[!data$parent[plain] %in% member_or_ns_parents]
     is_return <- tok == "SYMBOL_FUNCTION_CALL" & txt == "return" & !(row_parents %in% member_or_ns_parents)
     types[is_return] <- SemanticTokenTypes$keyword

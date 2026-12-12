@@ -466,7 +466,7 @@ glue_cursor_request <- function(self, id, params, method, workspace, document, p
     if (completion && !is.null(document$glue_edit_line)) {
         verified <- glue_identifier_context(workspace, document, point)
         if (!is.null(verified) && (!opener || verified$point$col == 0L) && !source_context_waiting(workspace, document)) {
-            reply <- glue_completion_reply(id, uri, workspace, verified, self$ClientCapabilities$textDocument$completion, opener)
+            reply <- glue_completion_reply(id, uri, workspace, verified, completion_client_capabilities(self), opener)
             reply$result$isIncomplete <- length(reply$result$items) > 0L || !opener
             self$deliver(reply)
             return(TRUE)
@@ -487,7 +487,7 @@ glue_cursor_request <- function(self, id, params, method, workspace, document, p
         return(TRUE)
     }
     reply <- switch(method,
-        "textDocument/completion" = glue_completion_reply(id, uri, workspace, context, self$ClientCapabilities$textDocument$completion, opener),
+        "textDocument/completion" = glue_completion_reply(id, uri, workspace, context, completion_client_capabilities(self), opener),
         "textDocument/hover" = glue_hover_reply(id, uri, workspace, context),
         "textDocument/signatureHelp" = glue_signature_reply(id, uri, workspace, context, self$ClientCapabilities),
         "textDocument/definition" = glue_definition_reply(id, uri, workspace, context,
