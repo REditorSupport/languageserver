@@ -58,6 +58,20 @@ test_that("Completion in a name offers to keep or replace the rest of it", {
     }
 })
 
+test_that("Completion uses the ordinary token range with an older native lexer", {
+    testthat::local_mocked_bindings(
+        document_open_bracket = function(...) list(c(-1L, -1L), " "),
+        .package = "languageserver"
+    )
+    document <- Document$new("file:///edits.R", "r", 1L, "x %>% is.number")
+    point <- list(row = 0L, col = 12L)
+    items <- completion_token_edits(list(list(label = "is.numeric")), document, point,
+        completion_token(document, point), list(completionItem = list(insertReplaceSupport = TRUE)))
+    insert <- range(position(0L, 6L), position(0L, 12L))
+    replace <- range(position(0L, 6L), position(0L, 15L))
+    expect_equal(items[[1L]]$textEdit, list(newText = "is.numeric", insert = insert, replace = replace))
+})
+
 # The line with the item accepted at `|`, keeping or replacing the text after the cursor
 completion_edit_result <- function(line, item, replace = FALSE) {
     edit <- item$textEdit
