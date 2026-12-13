@@ -39,7 +39,7 @@
 #' \item{\code{package_semantics}}{\code{TRUE}.
 #' Read compatible JSON package semantics. Use \code{FALSE} to disable, a project-relative
 #' configuration file or an inline configuration object to select bases and overlays.}
-#' \item{\code{extensions}}{\code{character()}.
+#' \item{\code{extensions}}{\code{character(0)}.
 #' Installed R packages explicitly enabled as experimental executable analysis providers.}
 #' \item{\code{member_completion}}{\code{TRUE}.
 #' Infer members such as `obj$field` and S4 slots such as `obj@slot`. Also supplies member
