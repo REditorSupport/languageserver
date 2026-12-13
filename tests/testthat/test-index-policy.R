@@ -1067,7 +1067,8 @@ test_that("S3 hints keep full context for a compacted factory and custom method"
     server$handle_request(request)
     policy_drain(server, reply_count = before + 1L)
     reply <- utils::tail(server$replies, 1L)[[1L]]
-    expect_identical(w$index$package_documents, "full")
+    expect_identical(w$index$package_documents, "catalog")
+    expect_true(w$documents$has(path_to_uri(paths[[2L]])))
     expect_identical(reply$id, 42L)
     expect_null(reply$error)
     expect_identical(vapply(reply$result, `[[`, "", "label"), "custom_arg =")

@@ -22,7 +22,7 @@ local({
     }
     namespace <- parent.env(environment())
     builtins <- c(navigation_assignment_pattern, navigation_function_pattern, symbol_assignment_patterns,
-        package_r6_receiver_query, roxygen_topic_binding_query)
+        package_r6_receiver_queries, roxygen_topic_binding_query)
     for (key in ls(namespace, all.names = TRUE)) {
         f <- namespace[[key]]
         if (is.function(f) && identical(environment(f), namespace)) builtins <- c(builtins, literals(body(f)))
