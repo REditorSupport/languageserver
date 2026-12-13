@@ -151,7 +151,7 @@ signature_reply <- function(id, uri, workspace, document, point, client_capabili
                 result$token, "signature", last = TRUE)
             if (length(found)) {
                 declaration <- found[[1L]]
-                sig <- navigation_signature(document, parse_data, declaration, result$token)
+                sig <- navigation_signature(document, parse_data, declaration, quote_completion_name(result$token))
                 doc <- navigation_documentation(document, parse_data, syntax$line1[[declaration]])
                 SignatureInformation <- list(local_signature_information(sig, doc))
                 activeSignature <- 0

@@ -34,6 +34,41 @@ test_that("Simple signature works", {
         ".*`path_expand\\(\\)` performs tilde expansion on a path.*")
 })
 
+test_that("Call detection reads quoted names before an argument list is complete", {
+    detect <- function(lines) {
+        document <- Document$new("file:///quoted.R", content = lines)
+        point <- list(row = length(lines) - 1L, col = nchar(tail(lines, 1L)))
+        document$detect_call(point, signature = TRUE)
+    }
+    call <- detect(c("`base` ::: # a comment", "  `%in%` (1, "))
+    expect_identical(call$package, "base")
+    expect_identical(call$accessor, ":::")
+    expect_identical(call$token, "%in%")
+    expect_identical(detect("1:`sum`(")$token, "sum")
+    expect_identical(detect(c("obj$ # a comment", "  `%in%`("))$token, "")
+    expect_identical(detect(c("`first line", "a\\`b`("))$token, "first line\na`b")
+})
+
+test_that("Signature help resolves backticked calls in their namespace", {
+    skip_on_cran()
+    root <- withr::local_tempdir()
+    client <- language_client(working_dir = root)
+    path <- file.path(root, "operator.R")
+    writeLines(c("`%in%` <- function(local) NULL", "base::`%in%`(1, 1:10)", "`%in%`(1)"), path)
+    did_open(client, path)
+
+    first <- respond_signature(client, path, c(1L, nchar("base::`%in%`(")))
+    expect_length(first$signatures, 1L)
+    expect_identical(trimws(first$signatures[[1L]]$label), "`%in%`(x, table)")
+    expect_equal(first$activeParameter, 0L)
+    second <- respond_signature(client, path, c(1L, nchar("base::`%in%`(1, ")))
+    expect_identical(second$signatures, first$signatures)
+    expect_equal(second$activeParameter, 1L)
+
+    result <- respond_signature(client, path, c(2L, nchar("`%in%`(")))
+    expect_identical(trimws(result$signatures[[1L]]$label), "`%in%`(local)")
+})
+
 test_that("Signature of user function works", {
     skip_on_cran()
     client <- language_client(working_dir = withr::local_tempdir())

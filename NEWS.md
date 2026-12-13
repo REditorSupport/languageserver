@@ -1,8 +1,7 @@
 # languageserver (development version)
 
-- The README and website now organize editor features by provider. The guides
-  show how completion, hover, navigation, and other providers use the same
-  member declarations and expressions inside glue strings.
+- Signature help recognizes backticked function names, including calls such as
+  ``base::`%in%`(1, 1:10)``.
 
 - Package name completions insert `::` in R expressions and open suggestions
   for the package's exports in VS Code. Package arguments such as
@@ -245,6 +244,10 @@
 - Metadata worker time limits can be raised on slow or heavily loaded machines
   by setting the `R_LANGSVR_TIMEOUT_SCALE` environment variable to a multiplier
   greater than one. The defaults are unchanged.
+
+- The README and website now organize editor features by provider. The guides
+  show how completion, hover, navigation, and other providers use the same
+  member declarations and expressions inside glue strings.
 
 # languageserver 0.3.22
 
