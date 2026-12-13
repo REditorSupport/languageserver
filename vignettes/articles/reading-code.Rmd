@@ -29,7 +29,7 @@ A named helper defined inside `scale_scores` appears under the enclosing functio
 
 Place the cursor on `total` in the assignment. An editor with occurrence highlighting enabled marks that occurrence and the read in `values / total`. Use **Find References** when you need a list of locations across files. [Project navigation](navigation.html)
 
-Selecting a source-defined method can highlight uses of that particular declaration, even when another object has a method of the same name. Highlights also work on expressions inside supported glue templates. [Edit R inside a glue string](development.html#edit-r-inside-a-glue-string)
+Selecting a source-defined method can highlight uses of that particular declaration, even when another object has a method of the same name. Highlights also work on expressions inside supported glue templates. [Edit R inside a glue string](glue-expressions.html)
 
 ## Read semantic highlighting
 

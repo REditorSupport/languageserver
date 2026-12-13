@@ -15,14 +15,14 @@ redirects:
 - ["guide/navigation.html", "articles/navigation.html#extract-an-expression"]
 navbar:
   structure:
-    left: [start, features, articles, reference, news]
+    left: [start, providers, articles, reference, news]
     right: [search, github, lightswitch]
   components:
     start:
       text: Get started
       href: articles/quick-start.html
-    features:
-      text: Features
+    providers:
+      text: Providers
       href: reference/languageserver-capabilities.html
 articles:
 - title: Get started
@@ -30,15 +30,26 @@ articles:
   contents:
   - quick-start
   - articles/editors
+- title: Editor providers
+  contents:
+  - articles/provider-assistance
+  - articles/provider-navigation
+  - articles/provider-document
+  - articles/provider-editing
+- title: Features shared by providers
+  navbar: Shared features
+  contents:
+  - articles/member-indexing
+  - articles/glue-expressions
+  - articles/roxygen-type-hints
+  - articles/data-analysis
+  - articles/classes-and-methods
 - title: Feature guides
   navbar: Guides
   contents:
   - articles/writing-r
   - articles/reading-code
   - articles/navigation
-  - articles/classes-and-methods
-  - articles/roxygen-type-hints
-  - articles/data-analysis
   - articles/diagnostics-formatting
   - articles/editing-actions
   - articles/literate

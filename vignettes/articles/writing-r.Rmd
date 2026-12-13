@@ -7,13 +7,15 @@ description: "Find function arguments, inspect completion and hover help, and ex
 
 ## Discover a package function
 
-In an R file, type `stats::med` and request completion. Choose `median` and hover over it. The server looks up the installed package’s function and help. To inspect the parameters while writing a call, put the cursor after the opening parenthesis and request **Signature Help**.
+In an R file, type `sta`, request completion, and choose the package suggestion **stats::**. VS Code immediately offers the package’s exports. In another editor, request completion after `::` if the list is closed. Type `med` to narrow the list to names such as `median`. Choose `median` and finish the call below.
+
+Hover over `median` for the installed function’s help. To see its parameters, put the cursor after the opening parenthesis and request **Signature Help**.
 
 ```r
 stats::median(c(1, 5, 8), na.rm = TRUE)
 ```
 
-Package suggestions depend on the packages installed in the R library the server uses. With a long completion list, typing a few more letters narrows the results.
+On a new line, enter `library(package = sta)`, put the cursor immediately after `sta`, and choose **stats**. The result is `library(package = stats)`. A quoted argument keeps its quotes, as in `requireNamespace("stats")`. If you complete the package name before an existing `::` or `:::`, the editor keeps that operator. Package suggestions come from the R library the server uses. [Package names and exports](provider-assistance.html#completion-packages)
 
 ## Inspect a completion
 
@@ -94,4 +96,4 @@ The server also recognizes `library()` and `require()` in the evaluated expressi
 - **Documented types.** A leading type marker on a source parameter or return value can supply the fields of a class or the signature of an S3 method while you edit. [Use roxygen types in the editor](roxygen-type-hints.html)
 - **Incomplete code.** While you finish a call, the server can keep using complete expressions elsewhere in the buffer. In an R Markdown or Quarto document it recovers each R cell independently.
 - **Methods added after construction.** After `tools <- list()` and `tools$score <- function(values) sum(values)`, try `tools$sc` and inspect the signature inside `tools$score(`. The server follows the new declaration, including a member written with a literal `[[` name. It also recognizes more extracted or quoted method calls and S7 1.0 declarations.
-- **Glue strings.** Inside the braces of a supported glue template, request completion, Hover, or Signature Help on the embedded R expression. [Edit R inside a glue string](development.html#edit-r-inside-a-glue-string)
+- **Glue strings.** Inside the braces of a supported glue template, request completion, Hover, or Signature Help on the embedded R expression. [Edit R inside a glue string](glue-expressions.html)

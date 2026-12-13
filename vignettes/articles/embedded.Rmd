@@ -82,6 +82,6 @@ snapshot <- list(
 dispatch <- languageserver::run_embedded(package_context = function() snapshot)
 ```
 
-Here the execution session searches dplyr before stats, but the analysis worker cannot inspect dplyr. Its package name can still complete in `library()`. For the unqualified call `filter()`, the server can fall through to `stats::filter`. Completion for members of `dplyr::` needs inspectable dplyr metadata. Include every attached package in search order, including unavailable ones. Returning `NULL` uses the analysis runtime's own package library.
+Here the execution session searches dplyr before stats, but the analysis worker cannot inspect dplyr. In an R expression, completing `dpl` can still offer `dplyr::`. Inside `library(dpl)` the suggestion is `dplyr`. Inspecting either suggestion reports that package metadata is unavailable. For the unqualified call `filter()`, the server can fall through to `stats::filter`. Completion for members of `dplyr::` needs inspectable dplyr metadata. Include every attached package in search order, including unavailable ones. Returning `NULL` uses the analysis runtime's own package library.
 
 Change `revision` when the worker should discard package caches even though the names and attachment order are the same. If the host replaces or removes a package whose namespace or DLL was already loaded in the analysis runtime, start a fresh worker and dispatcher, then replay initialization and the current open documents.
