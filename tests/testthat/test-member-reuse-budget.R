@@ -22,6 +22,29 @@ test_that("Package preparation reuses unchanged models and refreshes changed dep
     expect_identical(result$members$dependencyfixture$identity$revision, 2L)
 })
 
+test_that("member worker debug reports distinguish memory, disk and preparation", {
+    package <- "collections"
+    directory <- withr::local_tempdir()
+    # An isolated worker normally starts with only startup packages attached.
+    local_mocked_bindings(resolve_attached_packages = function(...) startup_packages)
+    work <- function(known = list(), debug = TRUE) {
+        member_resolve_packages(character(), .libPaths(), namespace_packages = package,
+            prepare_s3 = FALSE, known_members = known, cache_dir = directory,
+            member_packages = package, report_cache = debug)
+    }
+    first <- work()
+    expect_identical(first$cache_observations$preparations, package)
+    expect_identical(first$cache_observations$disk_hits, character())
+    second <- work()
+    expect_identical(second$cache_observations$disk_hits, package)
+    expect_identical(second$cache_observations$preparations, character())
+    expect_identical(second$members, first$members)
+    third <- work(lapply(second$members, `[[`, "identity"))
+    expect_identical(third$cache_observations$already_current, package)
+    expect_length(third$members, 0L)
+    expect_null(work(debug = FALSE)$cache_observations)
+})
+
 test_that("Member catalogs retain identities for reuse by package workers", {
     index <- member_generic_index("")
     index$package <- "cachefixture"

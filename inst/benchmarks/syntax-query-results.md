@@ -90,3 +90,106 @@ R_LIBS=NEW_LIB Rscript --vanilla inst/benchmarks/workspace-query-latency.R 24 5
 For transport timings use the stdio runners in this directory,
 `typing.py --selection-edits` and `workspace-loading.py --reference-postings`.
 Run the two servers sequentially, alternating the order across launches.
+
+## Prepared plans and package reopen
+
+This comparison starts at `51c78530`, the previously reviewed integration
+tip. The native matcher now caches validated static instructions per process
+and fuses concrete index lookup, parameter binding and typed result construction.
+On the same 961-line fixture, a warm anchored traversal took 2.71 µs versus
+7.57 µs previously. A parameterized anchored lookup took 2.43 µs versus
+11.0 µs. The direct child-pair projection and sparse operator lookup reduced
+viewport index preparation from 1.057 to 0.839 ms on the fixed semantic source
+and from 1.552 to 1.333 ms on the completion source. Whole-document parsing
+and already-cached viewport replies showed little consistent change.
+
+The reopen replay used actual stdio servers in two balanced before/after
+rounds on macOS arm64 with R 4.6.1, two workers, and disposable copies of
+package source. Each cold run started with an empty cache. The next two
+launches reused the first run's cache. The third launch made a same-length
+rename in one opaque source file and checked that the old result disappeared
+and the new declaration resolved to that file. The table gives median seconds
+from launch. Progress end is the LSP work-done notification sent to an editor.
+
+| Package and state | First workspace symbol before | After | Progress end before | After |
+| --- | ---: | ---: | ---: | ---: |
+| languageserver, cold | 8.12 | 8.30 | 12.48 | 12.56 |
+| languageserver, unchanged | 8.34 | 5.95 | 9.74 | 7.33 |
+| languageserver, one edit | 8.85 | 5.78 | 10.47 | 7.24 |
+| lintr, cold | 2.60 | 2.64 | 6.69 | 6.85 |
+| lintr, unchanged | 2.44 | 1.80 | 3.81 | 3.17 |
+| lintr, one edit | 2.45 | 2.05 | 3.76 | 3.38 |
+
+The unchanged languageserver fixture restored 137 shallow records and reused
+65 full snapshots. The lintr fixture restored 148 and reused 30. The changed
+runs restored 136 and 147 shallow records respectively. In each case only the
+edited file's full snapshot was rewritten. Cold startup includes creating
+those snapshots. Warm startup still includes file discovery, validation,
+transport, building live indexes and preparing package context.
+
+Run from the repository root with separate installed libraries:
+
+```sh
+R_LANGSVR_POOL_SIZE=2 python3 inst/benchmarks/workspace-reopen.py --package /path/to/package-source --baseline /path/to/before-lib --candidate /path/to/after-lib --rounds 2
+```
+
+## Deferring verified closed package files on reopen
+
+The baseline was `a6fbb47b` from #960, which already restores shallow
+summaries and persists full parses. Each package ran twice in each revision,
+alternating which revision ran first. Each round started three fresh stdio
+servers over the same disposable package copy. The first created the cache,
+the second reopened the unchanged package, and the third reopened after a
+same-length symbol rename in one opaque R source. All 24 launches checked
+the symbol's name and URI. The changed-file runs also checked that the old
+symbol disappeared.
+
+The table reports median seconds from two observations per cell on Apple
+arm64, R 4.6.1, with two worker slots. The symbol column times the first
+`workspace/symbol` request sent immediately after initialization. Progress
+end and idle both start at server launch. Progress end is the client's arrival
+time for the workspace-index `$/progress` end notification. Idle is the
+server's first observation of complete indexing, no active index worker and
+no pending catalog write. Their relative order can vary with the progress
+notification interval. Each pair lists baseline then candidate.
+
+| Source fixture | Cache state | Workspace symbol (s) | Index progress end (s) | Index and cache idle (s) | Full semantic documents loaded |
+| --- | --- | ---: | ---: | ---: | ---: |
+| languageserver, 137 R files | Cold | 7.388 → 7.590 | 11.176 → 10.714 | 11.478 → 10.770 | 65 → 65 |
+| languageserver | Unchanged | 5.060 → 2.152 | 6.393 → 3.136 | 6.242 → 3.028 | 65 → 17 |
+| languageserver | One file changed | 5.267 → 2.332 | 6.449 → 3.301 | 6.809 → 3.541 | 65 → 18 |
+| lintr, 148 R files | Cold | 2.482 → 2.585 | 6.317 → 5.752 | 6.251 → 5.655 | 30 → 30 |
+| lintr | Unchanged | 1.855 → 1.017 | 3.021 → 2.030 | 3.014 → 1.912 | 30 → 1 |
+| lintr | One file changed | 2.032 → 1.275 | 3.265 → 2.313 | 3.467 → 2.980 | 30 → 2 |
+
+On unchanged reopen the candidate restored all 137 languageserver and 148
+lintr summaries. The validated catalogs deferred 48 and 29 additional closed
+sources, respectively. The remaining 17 and one followed normal semantic
+loading. The benchmark checked that all 65 and 30 persisted full-parse files
+kept their timestamps and sizes. Each changed-file run restored all but
+one summary, rebuilt exactly one snapshot and left the others intact.
+Cold symbol requests took 0.20 s and 0.10 s longer in these two fixtures.
+
+To reproduce, install the baseline and candidate into separate R libraries.
+Use the same source snapshot in both runs. The measurements above used
+languageserver `a6fbb47b` and lintr `c3d2935d` as the input packages.
+The runner copies the sources and uses a private disk cache for each round.
+
+```sh
+R_LANGSVR_POOL_SIZE=2 python3 inst/benchmarks/workspace-reopen.py \
+    --baseline BASE_LIB --candidate CANDIDATE_LIB --rounds 2 --package PACKAGE_SOURCE
+```
+
+## Reopening a project with editor tabs
+
+Use repeated `--open FILE` arguments to restore package-relative buffers in
+`workspace-reopen.py`. Add `--inlay-range START END` to request hints on the
+first buffer before the index is ready, using a zero-based, half-open line
+range. The harness checks workspace-symbol locations and compares hint
+positions and labels across revisions.
+
+The optional `--metadata-idle` measurement ends once the requested editors
+have opened, the inlay reply has arrived, and the source, resolve and member
+queues have settled. The source-only measurement records the last transition
+to an idle source index within the same run. A package metadata worker may
+need to validate live R bindings even when its model is already on disk.

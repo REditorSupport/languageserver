@@ -242,20 +242,22 @@ test_that("ready local requests are not starved behind pending workspace queries
     root <- index_normalize_path(withr::local_tempdir())
     path <- file.path(root, "main.R")
     writeLines("scope <- function() { value <- 1; value }", path)
-    server <- ClassificationServer$new(root)
-    document <- classification_open(server, path)
-    for (id in seq_len(21L)) workspace_symbol(server, id, list(query = "local_fn"))
-    text_document_references(server, 22L, classification_params(document))
-    server$parse_task_manager$finish()
-    # Exercise the batch limit independently of the runner's speed.
-    server$process_index_requests(max_requests = 20L, time_budget_ms = Inf)
-    server$process_index_requests(max_requests = 20L, time_budget_ms = Inf)
-    expect_length(server$replies, 1L)
-    expect_identical(server$replies[[1L]]$id, 22L)
-    expect_null(server$replies[[1L]]$error)
-    expect_length(server$replies[[1L]]$result, 1L)
-    expect_identical(server$index_requests$size(), 21L)
-    expect_true(server$get_workspace(document$uri)$index$discovering)
+    # Check both the batch limit and a single guaranteed turn per time slice.
+    for (budget in c(Inf, 0)) {
+        server <- ClassificationServer$new(root)
+        document <- classification_open(server, path)
+        for (id in seq_len(21L)) workspace_symbol(server, id, list(query = "local_fn"))
+        text_document_references(server, 22L, classification_params(document))
+        server$parse_task_manager$finish()
+        turns <- if (is.infinite(budget)) 2L else server$index_requests$size()
+        for (i in seq_len(turns)) server$process_index_requests(max_requests = 20L, time_budget_ms = budget)
+        expect_length(server$replies, 1L)
+        expect_identical(server$replies[[1L]]$id, 22L)
+        expect_null(server$replies[[1L]]$error)
+        expect_length(server$replies[[1L]]$result, 1L)
+        expect_identical(server$index_requests$size(), 21L)
+        expect_true(server$get_workspace(document$uri)$index$discovering)
+    }
 })
 
 test_that("public formals and quoted semantic names discover unopened callers", {

@@ -165,11 +165,13 @@ LanguageServer <- R6::R6Class("LanguageServer",
             private$queue_workspace_document(workspace, uri, request)
             !workspace$index$document_pending(uri)
         },
-        load_package_context = function(workspace) {
+        load_package_context = function(workspace, request) {
             index <- workspace$index
             if (identical(index$package_documents, "catalog")) {
                 index$package_documents <- "loading"
                 peers <- index$active_package_source_uris()
+                logger$info("Promoting package catalog:", list(method = request$method,
+                        document = request$params$textDocument$uri %s3_or% request$params$data$uri, files = length(peers)))
                 if (length(peers)) {
                     # Validating every file here would run on the request
                     # handler's stack. Admit peers in the normal loader slice.
@@ -247,7 +249,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 # No source declaration supplied the missing name. Loading
                 # the remaining attachments may enrich a later request; their
                 # metadata is not a prerequisite for an ordinary editor reply.
-                private$load_package_context(workspace)
+                private$load_package_context(workspace, request)
                 return(TRUE)
             }
             context <- package_request_uses_context(request, document, self$ClientCapabilities, workspace)
@@ -301,6 +303,36 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     return(TRUE)
                 }
             }
+            if (identical(request$method, "textDocument/inlayHint") && identical(index$package_documents, "catalog")) {
+                if (!index$catalog_complete()) return(FALSE)
+                metadata_pending <- function(uris) {
+                    for (manager in list(self$resolve_task_manager, self$member_task_manager)) {
+                        if (is.function(manager$has_work) && manager$has_work() && is.function(manager$has) &&
+                                any(vapply(uris, manager$has, logical(1L)))) return(TRUE)
+                    }
+                    FALSE
+                }
+                # Remember outstanding work, then reclassify the viewport before
+                # delivery. Settings, NAMESPACE or owners can change during a wait.
+                waiting <- reference_scan$inlay_waiting
+                if (length(waiting) && (any(vapply(waiting, index$document_pending, logical(1L))) ||
+                            metadata_pending(waiting))) return(FALSE)
+                needed <- inlay_package_sources(workspace, document, request$params$range)
+                if (!is.null(needed)) {
+                    ready <- TRUE
+                    for (peer in needed) {
+                        available <- private$package_source_ready(request, workspace, peer)
+                        if (is.null(available)) return(NULL)
+                        ready <- ready && available
+                    }
+                    sources <- unique(c(document$uri, needed))
+                    if (!ready || metadata_pending(sources)) {
+                        if (!is.null(reference_scan)) reference_scan$inlay_waiting <- sources
+                        return(FALSE)
+                    }
+                    return(TRUE)
+                }
+            }
             if (identical(index$package_documents, "catalog") ||
                     request$method %in% c("textDocument/completion", "textDocument/definition")) {
                 if (identical(request$method, "textDocument/definition") && !is.null(document) &&
@@ -318,7 +350,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     return(private$package_source_ready(request, workspace, target))
                 }
             }
-            private$load_package_context(workspace)
+            private$load_package_context(workspace, request)
             if (!index$complete()) return(FALSE)
             # A closed source can attach a package that supplies another
             # document's bare name or member. Finish those newly demanded
@@ -375,7 +407,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     return(TRUE)
                 }
             }
-            reference_scan <- if (request$method %in% c("textDocument/references", "textDocument/rename", "codeLens/resolve")) {
+            reference_scan <- if (request$method %in% c("textDocument/references", "textDocument/rename",
+                    "codeLens/resolve", "textDocument/inlayHint")) {
                 new.env(parent = emptyenv())
             }
             # Visible lenses can arrive in a burst. Their package-candidate
@@ -729,6 +762,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             self$report_metadata_progress()
             for (workspace in self$workspaces$values()) {
                 if (!isTRUE(workspace$poll_namespace_file(throttle = TRUE))) next
+                self$refresh_closed_catalog(workspace, workspace$root)
                 for (doc in workspace$documents$values()) {
                     refresh_namespace_document(self, doc, isTRUE(doc$is_open) && diagnostics_needs_workspace_globals())
                 }
@@ -827,7 +861,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             if (!is.null(alias)) return(invisible(alias))
             if (!is.null(existing) && !reload) return(invisible(existing))
             path <- path_from_uri(uri)
-            if (!file.exists(path) || dir.exists(path)) {
+            metadata <- index_file_info(path)
+            if (is.na(metadata$size[[1L]]) || isTRUE(metadata$isdir[[1L]])) {
                 if (!is.null(workspace$index)) workspace$index$remove(uri)
                 if (!is.null(existing)) {
                     workspace_remove_document(self, workspace, uri)
@@ -859,6 +894,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }
             doc <- Document$new(
                 uri, language = "r", version = NULL, content = content)
+            # A delayed parse must retain the identity observed before reading its source.
+            doc$disk_metadata <- metadata
             workspace_track_source(existing)
             workspace$documents$set(uri, doc)
             if (!is.null(existing)) s3_release_hint_document(self, workspace, uri, existing)
@@ -1066,6 +1103,21 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }
             if (is_package(workspace$root)) workspace$import_from_namespace_file()
         },
+        # A NAMESPACE or configuration change can invalidate a certified
+        # closed source without any event for that file. Revalidate only
+        # previously deferred documents and use the ordinary promotion queue.
+        refresh_closed_catalog = function(workspace, package_root = NULL) {
+            index <- workspace$index
+            if (!identical(index$package_documents, "catalog") || !isTRUE(index$enabled)) return(invisible(NULL))
+            for (uri in index$package_source_uris(package_root)) {
+                if (workspace$documents$has(uri)) next
+                summary <- index$summaries$get(uri, NULL)
+                if (!is.null(summary$closed_catalog) && !index$revalidate_closed_catalog(uri)) {
+                    private$queue_workspace_document(workspace, uri)
+                }
+            }
+            invisible(NULL)
+        },
         load_workspaces = function() {
             for (workspace in self$workspaces$values()) {
                 self$load_workspace(workspace)
@@ -1237,6 +1289,10 @@ LanguageServer <- R6::R6Class("LanguageServer",
                         private$workspace_document_keys$values())
                 status <- state$index$indexing_status(vapply(queued, `[[`, character(1L), "uri"))
                 state$last_report <- now
+                restored <- state$index$restored_count
+                cache_note <- if (length(restored) && restored > 0L) {
+                    sprintf(" (%d %s from cache)", restored, if (restored == 1L) "summary" else "summaries")
+                } else ""
                 if (status$done) {
                     message <- if (status$failed) {
                         sprintf("Indexing finished (%d R files failed)", status$failed)
@@ -1245,7 +1301,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     } else {
                         sprintf("Indexed %d R files", status$total)
                     }
-                    self$end_workspace_progress(workspace, message)
+                    self$end_workspace_progress(workspace, paste0(message, cache_note))
                     next
                 }
                 value <- list(kind = "report", cancellable = FALSE)
@@ -1258,6 +1314,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     value$percentage <- state$percentage
                     value$message <- sprintf("Indexed %d of %d R files", status$completed, status$total)
                 }
+                value$message <- paste0(value$message, cache_note)
                 if (!identical(value, state$last_value)) {
                     private$send_progress(state, value)
                     state$last_value <- value

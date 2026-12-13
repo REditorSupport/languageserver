@@ -358,3 +358,204 @@ test_that("legacy package loading yields and preserves editor buffers", {
     expect_equal(workspace$documents$size(), 2L)
     expect_equal(server$parse_task_manager$tasks$size(), 1L)
 })
+
+test_that("reopen accepts unchanged snapshots without resaving or reindexing them", {
+    workspace_loading_settings(index_mode = "full", index_persistent_cache = TRUE)
+    root <- withr::local_tempdir()
+    path <- file.path(root, c("unchanged.R", "changed.R"))
+    for (f in path) writeLines("first <- 1", f)
+    cache <- file.path(root, "cache.rds")
+    original <- WorkspaceIndex$new(root, cache_path = cache)
+    for (f in path) original$update_path(f)
+    original$checkpoint_cache()
+    cold <- readRDS(cache)
+    expect_identical(cold$version, index_cache_version)
+    expect_false(original$cache_dirty)
+
+    manager <- workspace_loading_manager()
+    index <- WorkspaceIndex$new(root, cache_path = cache)
+    index$attach_worker(manager)
+    index$discover()
+    workspace_loading_drain(index, manager)
+    expect_identical(index$restored_count, 2L)
+    expect_length(index$pending, 0L)
+    expect_false(index$cache_dirty)
+    old_tasks <- manager$tasks$size()
+    index$process_batch()
+    expect_identical(manager$tasks$size(), old_tasks)
+    expect_false(index$worker_running)
+
+    # Restoring an older cache must hash-check same-mtime, same-length edits.
+    old <- cold
+    old$version <- 29L
+    old$settings <- NULL
+    old$summaries <- lapply(old$summaries, function(s) {
+        s$ctime <- NULL
+        s
+    })
+    saveRDS(old, cache)
+    stamp <- file.info(path[[2L]])$mtime
+    writeLines("other <- 2", path[[2L]])
+    Sys.setFileTime(path[[2L]], stamp)
+    migrated <- WorkspaceIndex$new(root, cache_path = cache)
+    migrated$discover()
+    expect_identical(migrated$restored_count, 1L)
+    expect_identical(unname(migrated$pending), path_to_uri(path[[2L]]))
+    expect_true(migrated$cache_dirty)
+    migrated$update_path(path[[2L]])
+    migrated$checkpoint_cache()
+    saved <- readRDS(cache)
+    expect_identical(saved$version, index_cache_version)
+    expect_true(all(vapply(saved$summaries, function(s) is.numeric(s$ctime), logical(1L))))
+    expect_true(migrated$has_definition("other"))
+
+    # A partially streamed reopen cannot truncate the preceding disk catalog.
+    pending <- WorkspaceIndex$new(root, cache_path = cache)
+    pending$attach_worker(workspace_loading_manager())
+    pending$discover()
+    pending$update_content(path_to_uri(path[[1L]]), "unsaved <- 100", cacheable = FALSE)
+    pending$checkpoint_cache()
+    expect_identical(readRDS(cache), saved)
+})
+
+test_that("persistent summaries are scoped to the hint configuration", {
+    workspace_loading_settings(index_mode = "full", index_persistent_cache = TRUE, roxygen_type_hints = TRUE)
+    root <- withr::local_tempdir()
+    file <- file.path(root, "hints.R")
+    writeLines(c("#' @param x A value", "f <- function(x) x"), file)
+    cache <- file.path(root, "cache.rds")
+    original <- WorkspaceIndex$new(root, cache_path = cache)
+    original$update_path(file)
+    original$checkpoint_cache()
+    lsp_settings$set("roxygen_type_hints", FALSE)
+    current <- WorkspaceIndex$new(root, cache_path = cache)
+    current$discover()
+    expect_identical(current$restored_count, 0L)
+    expect_identical(unname(current$pending), path_to_uri(file))
+})
+
+test_that("restoring a disk summary detects an in-place edit with the original size and mtime", {
+    workspace_loading_settings(index_mode = "full", index_persistent_cache = TRUE)
+    root <- withr::local_tempdir()
+    path <- file.path(root, c("stable.R", "edited.R"))
+    stamp <- as.POSIXct("2024-01-01", tz = "UTC")
+    cache <- file.path(root, "index.rds")
+    index <- WorkspaceIndex$new(root, cache_path = cache)
+    for (file in path) {
+        writeLines("first <- 1", file)
+        Sys.setFileTime(file, stamp)
+        index$update_path(file)
+    }
+    index$save_cache()
+    before <- file.info(path)[c("size", "mtime")]
+    writeLines("other <- 2", path[[2L]])
+    Sys.setFileTime(path[[2L]], stamp)
+    expect_identical(file.info(path)[c("size", "mtime")], before)
+
+    reopen <- function() {
+        restored <- WorkspaceIndex$new(root, cache_path = cache)
+        restored$discover()
+        expect_identical(restored$restored_count, 1L)
+        expect_identical(unname(restored$pending), path_to_uri(path[[2L]]))
+        expect_null(restored$summaries$get(path_to_uri(path[[2L]]), NULL))
+    }
+    reopen()
+
+    # A schema-30 entry could have received today's stamp from a delayed
+    # parse of yesterday's source. Only the content can certify that entry.
+    old <- readRDS(cache)
+    old$version <- 30L
+    old$summaries <- lapply(old$summaries, function(s) {
+        s$ctime <- as.numeric(index_file_info(s$path)$ctime[[1L]])
+        s
+    })
+    saveRDS(old, cache)
+    reopen()
+})
+
+test_that("files without a change time are verified by content at worker handoff", {
+    workspace_loading_settings(index_mode = "full", index_persistent_cache = TRUE)
+    stat <- index_file_info
+    local_mocked_bindings(index_file_info = function(paths) {
+        info <- stat(paths)
+        info$ctime[] <- NA_real_
+        info
+    })
+    root <- withr::local_tempdir()
+    path <- file.path(root, "target.R")
+    stamp <- as.POSIXct("2024-01-01", tz = "UTC")
+    writeLines("first <- 1", path)
+    Sys.setFileTime(path, stamp)
+    cache <- file.path(root, "index.rds")
+    original <- WorkspaceIndex$new(root, cache_path = cache)
+    original$update_path(path)
+    original$save_cache()
+    manager <- workspace_loading_manager()
+    reopened <- WorkspaceIndex$new(root, cache_path = cache)
+    reopened$attach_worker(manager)
+    reopened$discover()
+    reopened$process_batch()
+    completed <- workspace_loading_result(manager)
+    expect_identical(names(completed$result$summaries[[1L]]$definitions), "first")
+    writeLines("other <- 2", path)
+    Sys.setFileTime(path, stamp)
+    completed$private$callback(completed$result)
+    workspace_loading_drain(reopened, manager)
+    expect_identical(reopened$restored_count, 0L)
+    expect_identical(unname(reopened$pending), path_to_uri(path))
+    reopened$process_batch()
+    fresh <- workspace_loading_result(manager)
+    fresh$private$callback(fresh$result)
+    expect_true(reopened$has_definition("other"))
+    expect_false(reopened$has_definition("first"))
+})
+
+test_that("closed parse hits reuse their own validated summary and release the parse gate", {
+    workspace_loading_settings(index_mode = "full", index_persistent_cache = TRUE)
+    root <- withr::local_tempdir()
+    file <- file.path(root, "entry.R")
+    lines <- "source('helper.R')"
+    writeLines(lines, file)
+    uri <- path_to_uri(file)
+    cache <- file.path(root, "cache.rds")
+    index <- WorkspaceIndex$new(root, cache_path = cache)
+    parsed <- parse_document(uri, lines, include_xml = FALSE)
+    parsed$full_cache_key <- "same-full-parse"
+    index$update_content(uri, lines, parse_data = parsed)
+    index$save_cache()
+
+    reopened <- WorkspaceIndex$new(root, cache_path = cache)
+    reopened$discover()
+    reopened$await_parse(uri, cacheable = TRUE)
+    expect_false(reopened$complete())
+    parsed$closed_cache_hit <- TRUE
+    updated <- reopened$update_content(uri, lines, parse_data = parsed)
+    expect_true(reopened$complete())
+    expect_false(reopened$cache_dirty)
+    expect_identical(updated$full_cache_key, parsed$full_cache_key)
+
+    # Creating a formerly missing target invalidates the graph even though
+    # the caller's full syntax, disk identity and content are still current.
+    writeLines("helper <- 1", file.path(root, "helper.R"))
+    renewed <- reopened$update_content(uri, lines, parse_data = parsed)
+    expect_true(reopened$cache_dirty)
+    expect_identical(renewed$sources, list(path_to_uri(file.path(root, "helper.R"))))
+    reopened$save_cache()
+    parsed$full_cache_key <- "other-full-parse"
+    reopened$update_content(uri, lines, parse_data = parsed)
+    expect_true(reopened$cache_dirty)
+    expect_identical(reopened$summaries$get(uri)$full_cache_key, "other-full-parse")
+})
+
+test_that("cache publication preserves the previous complete file on failure", {
+    dir <- withr::local_tempdir()
+    cache <- file.path(dir, "workspace.rds")
+    temp <- file.path(dir, "next.rds")
+    saveRDS("before", cache)
+    expect_false(index_publish_cache(temp, cache))
+    expect_identical(readRDS(cache), "before")
+    saveRDS("after", temp)
+    expect_true(index_publish_cache(temp, cache))
+    expect_false(file.exists(temp))
+    expect_identical(readRDS(cache), "after")
+})
