@@ -18,6 +18,7 @@ code_action_snippet_support <- function(client_capabilities) {
 }
 
 #' Create a workspace edit for one document
+#' @inheritParams optional-server-objects
 #' @noRd
 code_action_workspace_edit <- function(uri, edits, document = NULL,
     client_capabilities = NULL) {
@@ -44,6 +45,7 @@ code_action_kind_requested <- function(kind, only) {
 }
 
 #' Convert a diagnostic range to code-point offsets
+#' @inheritParams server-objects
 #' @noRd
 code_action_diagnostic_range <- function(document, diagnostic) {
     list(
@@ -53,6 +55,7 @@ code_action_diagnostic_range <- function(document, diagnostic) {
 }
 
 #' Create an edit from code-point offsets
+#' @inheritParams server-objects
 #' @noRd
 code_action_text_edit <- function(document, row, start, end, new_text) {
     line_length <- nchar(document$line0(row))
@@ -116,6 +119,7 @@ code_action_nearest_character <- function(text, character, start, end) {
 }
 
 #' Extract text covered by an edit
+#' @inheritParams server-objects
 #' @noRd
 code_action_edit_text <- function(document, edit) {
     start <- document$from_lsp_position(edit$range$start)
@@ -130,6 +134,7 @@ code_action_edit_text <- function(document, edit) {
 }
 
 #' Create a direct fix for a lintr diagnostic
+#' @inheritParams server-objects
 #' @noRd
 code_action_direct_fix <- function(document, diagnostic) {
     code <- if (is.null(diagnostic$code)) "" else as.character(diagnostic$code)
@@ -300,6 +305,7 @@ code_action_edit_key <- function(edit) {
 }
 
 #' Combine direct fixes that produce the same edit
+#' @inheritParams server-objects
 #' @noRd
 code_action_direct_fixes <- function(document, diagnostics) {
     fixes <- lapply(diagnostics, function(diagnostic) {
@@ -372,6 +378,7 @@ code_action_non_overlapping_fixes <- function(fixes) {
 }
 
 #' Create an edit that adds or broadens an inline nolint directive
+#' @inheritParams server-objects
 #' @noRd
 code_action_nolint_edit <- function(document, row, linter = NULL) {
     line <- document$line0(row)
@@ -411,6 +418,7 @@ code_action_nolint_edit <- function(document, row, linter = NULL) {
 }
 
 #' Create grouped actions for suppressing lintr diagnostics
+#' @inheritParams server-objects
 #' @noRd
 code_action_suppression_actions <- function(uri, document, diagnostics) {
     diagnostics <- Filter(function(item) {
@@ -474,6 +482,13 @@ code_action_suppression_actions <- function(uri, document, diagnostics) {
 
 #' The response to a textDocument/codeAction Request
 #'
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @param id JSON-RPC request identifier.
+#' @param uri URI of the requested source document.
+#' @param range Selection endpoints as zero-based rows and code-point columns.
+#' @param context Diagnostics and action kinds supplied by the client.
+#' @param client_capabilities Client capabilities used to construct workspace edits.
 #' @keywords internal
 document_code_action_reply <- function(id, uri, workspace, document, range, context,
     client_capabilities = NULL) {

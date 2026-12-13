@@ -102,3 +102,34 @@ test_that("invalid S3 catalogs cannot replace a usable cached generic", {
     expect_false(cache$may_dispatch("draw"))
     expect_identical(cache$bytes(), empty)
 })
+
+test_that("S3 summaries preserve source ranges without retaining unused analysis indexes", {
+    root <- withr::local_tempdir()
+    path <- file.path(root, "source.R")
+    content <- c("draw <- function(x, ...) UseMethod('draw')",
+        "#' A method.", "draw.foo <- function(x, extra = 1) {", "  box <- list(a = extra)", "  box$a", "}")
+    writeLines(content, path)
+    uri <- path_to_uri(path)
+    shallow <- index_shallow_summary(path, content, root)$s3
+    fn <- shallow$items[[2L]]$expr[[3L]]
+    loc <- fn[[4L]]
+    source <- attr(loc, "srcfile", exact = TRUE)
+    expect_s3_class(source, "srcfilecopy")
+    expect_false(exists("parseData", source, inherits = FALSE))
+    expect_identical(source$lines, content)
+    expect_equal(as.integer(loc)[c(7L, 8L)], c(3L, 6L))
+    expect_identical(shallow$items[[2L]]$comments, "#' A method.")
+    expect_identical(shallow$index$functions$draw, list(name = "draw", formal = "x"))
+
+    parsed <- parse_document(uri, content, include_xml = FALSE)
+    items <- parsed$member_data$items
+    expect_false(is.null(items[[2L]]$source))
+    live_source <- attr(items[[2L]]$expr[[3L]][[4L]], "srcfile", exact = TRUE)
+    live_source$parseData <- 42L
+    full <- index_shallow_summary(path, content, root, parse_data = parsed)$s3
+    expect_true(all(vapply(full$items, function(item) is.null(item$source), logical(1L))))
+    expect_identical(parsed$member_data$items[[2L]]$source, items[[2L]]$source)
+    expect_identical(live_source$parseData, 42L)
+    expect_identical(full$index, shallow$index)
+    expect_identical(full$items[[2L]]$implementation_columns, shallow$items[[2L]]$implementation_columns)
+})

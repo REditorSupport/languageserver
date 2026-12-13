@@ -29,7 +29,9 @@ test_that("didOpen replaces stale documents and schedules immediate parsing", {
     fixture <- textsync_fixture()
     path <- file.path(fixture$workspace$root, "open.R")
     uri <- path_to_uri(path)
-    stale <- Document$new(uri, version = 0L, content = "stale")
+    stale <- Document$new(uri, version = 0L, content = "stale::")
+    stale$did_open()
+    expect_true(document_tree_gap(stale, 0L))
     fixture$workspace$documents$set(uri, stale)
 
     text_document_did_open(fixture$self, list(textDocument = list(
@@ -40,6 +42,8 @@ test_that("didOpen replaces stale documents and schedules immediate parsing", {
     )))
 
     document <- fixture$workspace$documents$get(uri)
+    expect_false(stale$is_open)
+    expect_null(stale$tree_cache)
     expect_equal(document$content, c("first", "second"))
     expect_equal(document$version, 1L)
     expect_true(document$is_open)

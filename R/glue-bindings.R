@@ -1,6 +1,8 @@
 # Locate a host declaration in the same lexical scope as an embedded read.
 # Completion records retain the scope bounds and the reference index supplies
 # the identity shared by highlights, references and rename.
+#' @inheritParams server-objects
+#' @noRd
 glue_lexical_target <- function(document, name, at, skip = character(), preceding = FALSE) {
     parsed <- document$parse_data
     index <- parsed$reference_index
@@ -56,6 +58,9 @@ glue_lexical_target <- function(document, name, at, skip = character(), precedin
 
 # A shallow workspace index can identify a definition before the owner file's
 # full syntax is available. Refine to its declaration token after it is parsed.
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @noRd
 glue_workspace_target <- function(workspace, document, name) {
     loc <- if (is.function(workspace$get_definition)) {
         call_with_optional_uri(workspace$get_definition, name, WORKSPACE, uri = document$uri)
@@ -80,6 +85,8 @@ glue_workspace_target <- function(workspace, document, name) {
     target
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_tag_target <- function(document, kind, name, row, value, writable) {
     selection <- navigation_range(document, document$parse_data$syntax_data, row)
     list(kind = kind, name = name, uri = document$uri, range = selection, row = row, value_row = value,
@@ -89,6 +96,8 @@ glue_tag_target <- function(document, kind, name, row, value, writable) {
 
 # Recognize fields with an actual declaration site. Unresolved inputs leave
 # the mask open because they may shadow a name from the caller.
+#' @inheritParams server-objects
+#' @noRd
 glue_data_fields <- function(workspace, document, row, at) {
     syntax <- document$parse_data$syntax_data
     if (!length(row) || class_literal_row(syntax, row, "NULL_CONST")) return(list(open = FALSE))
@@ -150,6 +159,9 @@ glue_data_fields <- function(workspace, document, row, at) {
 }
 
 # Call-position lookup skips locally bound non-functions and follows static aliases.
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @noRd
 glue_bare_call_shadowed <- function(workspace, document, row, name, owner) {
     if (!is.null(glue_lexical_target(document, name, row))) {
         target <- glue_call_target(workspace, document, list(call_row = row), name, list(open = FALSE))
@@ -160,6 +172,8 @@ glue_bare_call_shadowed <- function(workspace, document, row, name, owner) {
     length(owner) > 0L && !identical(owner, glue_template_packages[[name]])
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_call_bindings <- function(workspace, document, fragment) {
     syntax <- document$parse_data$syntax_data
     row <- fragment$call_row
@@ -213,6 +227,9 @@ glue_call_bindings <- function(workspace, document, fragment) {
 # R looks for a function, skipping bound non-functions in enclosing frames.
 # Bindings in one frame share an identity, so skipping a local name must also
 # skip older assignments to the same variable.
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @noRd
 glue_package_function <- function(workspace, document, name, package = NULL, value_lookup = FALSE) {
     if (is.null(package) && is.function(workspace$guess_namespace)) {
         package <- workspace$guess_namespace(name, isf = !value_lookup, uri = document$uri)
@@ -230,6 +247,9 @@ glue_package_function <- function(workspace, document, name, package = NULL, val
 
 # Return FALSE for a proven non-function, NULL for an uncertain value, or
 # the callable source. A delayed named RHS is resolved in its earlier frame.
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @noRd
 glue_callable_value <- function(workspace, document, fragment, target, seen = character()) {
     if (identical(target$kind, "package")) return(target)
     if (length(seen) >= 12L || !length(target$key) || target$key %in% seen) return(NULL)
@@ -268,6 +288,9 @@ glue_callable_value <- function(workspace, document, fragment, target, seen = ch
     glue_callable_value(workspace, owner, fragment, source, c(seen, target$key))
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @noRd
 glue_call_target <- function(workspace, document, fragment, name, bindings, lexical_only = FALSE) {
     unknown <- list(kind = "unknown", name = name, writable = FALSE)
     candidates <- bindings$targets[names(bindings$targets) == name]
@@ -298,6 +321,8 @@ glue_call_target <- function(workspace, document, fragment, name, bindings, lexi
     }
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_context_at <- function(workspace, document, fragment, name = NULL, function_position = isTRUE(fragment$function_position)) {
     context <- glue_call_bindings(workspace, document, fragment)
     candidates <- unique(names(context$targets))

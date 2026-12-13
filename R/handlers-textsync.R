@@ -1,6 +1,7 @@
-#' `textDocument/didOpen` notification handler
+#' Update the workspace index with the current document contents
 #'
-#' Handler to the `textDocument/didOpen` [Notification].
+#' @inheritParams server-objects
+#' @param self (`LanguageServer`) Server coordinating background parsing.
 #' @noRd
 update_document_index <- function(self, workspace, uri, content,
     cacheable = FALSE) {
@@ -23,11 +24,16 @@ update_document_index <- function(self, workspace, uri, content,
     invisible(NULL)
 }
 
+#' Open the client buffer and schedule its first parse
+#'
+#' @param self (`LanguageServer`) Server receiving the notification.
+#' @noRd
 text_document_did_open <- function(self, params) {
     textDocument <- params$textDocument
     uri <- uri_escape_unicode(textDocument$uri)
     cancel_formatting_requests(self, uri = uri,
         message = "Request superseded by a reopened document")
+    cancel_pending_selection(self, uri, "Selection superseded by a reopened document")
     language <- textDocument$languageId
     version <- textDocument$version
     text <- textDocument$text
@@ -42,9 +48,29 @@ text_document_did_open <- function(self, params) {
     }
     
     workspace <- self$get_workspace(uri)
+    canonical <- index_canonical_uri(uri)
+    if (!identical(uri, canonical)) {
+        disk <- workspace$documents$get(canonical, NULL)
+        if (!is.null(disk) && !isTRUE(disk$is_open)) {
+            # The retained disk document represents the same file. A delayed
+            # worker must no longer publish its contents over this editor.
+            for (manager in list(self$parse_task_manager, self$resolve_task_manager, self$member_task_manager)) {
+                if (is.function(manager$cancel)) manager$cancel(canonical)
+            }
+            for (queue in self$pending_replies$pop(canonical, NULL)) {
+                while (queue$size()) {
+                    item <- queue$pop()
+                    self$deliver(ResponseErrorMessage$new(item$id, "RequestCancelled", "Document opened under a new URI"))
+                }
+            }
+            workspace_remove_document(self, workspace, canonical)
+        }
+    }
 
-    if (workspace$documents$has(uri)) {
-        doc <- workspace_remove_document(self, workspace, uri)
+    previous <- workspace$documents$get(uri, NULL)
+    if (!is.null(previous)) {
+        previous$did_close()
+        workspace_remove_document(self, workspace, uri)
     }
     doc <- Document$new(uri, language = language, version = version, content = content)
     workspace$documents$set(uri, doc)
@@ -56,7 +82,7 @@ text_document_did_open <- function(self, params) {
 
 #' `textDocument/didChange` notification handler
 #'
-#' Handler to the `textDocument/didChange` [Notification].
+#' @param self (`LanguageServer`) Server receiving the buffer changes.
 #' @noRd
 text_document_did_change <- function(self, params) {
     textDocument <- params$textDocument
@@ -66,6 +92,7 @@ text_document_did_change <- function(self, params) {
     logger$info("did change:", list(uri = uri, version = version))
     cancel_formatting_requests(self, uri = uri,
         message = "Request superseded by a newer document version")
+    cancel_pending_selection(self, uri, "Selection superseded by a newer document version")
 
     workspace <- self$get_workspace(uri)
     pending <- self$pending_replies$get(uri, NULL)
@@ -126,7 +153,7 @@ text_document_will_save <- function(self, params) {
 
 #' `textDocument/didSave` notification handler
 #'
-#' Handler to the `textDocument/didSave` [Notification].
+#' @param self (`LanguageServer`) Server synchronizing the saved document.
 #' @noRd
 text_document_did_save <- function(self, params) {
     textDocument <- params[["textDocument"]]
@@ -152,6 +179,7 @@ text_document_did_save <- function(self, params) {
     }
     doc <- workspace$documents$get(uri)
     if (!identical(doc$content, content)) {
+        cancel_pending_selection(self, uri, "Selection superseded by updated document content")
         cancel_formatting_requests(self, uri = uri,
             message = "Request superseded by updated document content")
     }
@@ -165,11 +193,12 @@ text_document_did_save <- function(self, params) {
 
 #' `textDocument/didClose` notification handler
 #'
-#' Handler to the `textDocument/didClose` [Notification].
+#' @param self (`LanguageServer`) Server releasing the open buffer.
 #' @noRd
 text_document_did_close <- function(self, params) {
     textDocument <- params$textDocument
     uri <- uri_escape_unicode(textDocument$uri)
+    cancel_pending_selection(self, uri, "Selection cancelled because the document was closed")
     cancel_formatting_requests(self, uri = uri,
         message = "Request cancelled because the document was closed")
     # Retained package documents keep their version and content after close.
@@ -191,8 +220,15 @@ text_document_did_close <- function(self, params) {
     if (!is.null(doc)) doc$did_close()
     if (is_from_workspace && isTRUE(index$enabled)) {
         if (file.exists(path)) {
-            if (is.null(index$task_manager)) index$update_path(path)
-            else index$queue_path(path, force = TRUE)
+            if (is.function(self$load_index_document) && is.function(index$package_has_hint_inheritance) &&
+                    index$package_has_hint_inheritance(uri) &&
+                    length(attr(doc$parse_data$member_data$type_hints, "topics", exact = TRUE))) {
+                self$load_index_document(workspace, uri, reload = TRUE)
+            } else if (is.null(index$task_manager)) {
+                index$update_path(path)
+            } else {
+                index$queue_path(path, force = TRUE)
+            }
         } else {
             index$remove(uri)
         }

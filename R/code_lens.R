@@ -1,4 +1,5 @@
 #' Return parse data only when it describes the current document version
+#' @inheritParams server-objects
 #' @noRd
 current_parse_data <- function(uri, workspace, document) {
     parse_data <- workspace$get_parse_data(uri)
@@ -11,62 +12,40 @@ current_parse_data <- function(uri, workspace, document) {
 }
 
 #' Find calls to a workspace function without resolving every symbol
+#' @inheritParams server-objects
 #' @noRd
 function_call_locations <- function(workspace, symbol, context_uri = NULL,
     definition_key = paste0("global:", symbol)) {
-    token_quote <- xml_single_quote(symbol)
-    locations <- list()
+    uris <- workspace_reference_document_uris(workspace, context_uri, context_uri)
+    files <- lapply(uris, function(uri) {
+        parsed <- workspace$get_parse_data(uri)
+        if (is.null(parsed$reference_index)) return(function_call_xml_locations(workspace$documents$get(uri), parsed, symbol))
+        selected <- function_call_indices(parsed$reference_index, symbol, definition_key)
+        indexed_reference_locations(parsed$reference_index, uri, selected)
+    })
+    c(unlist(files, recursive = FALSE, use.names = FALSE), list())
+}
 
-    doc_uris <- workspace_reference_document_uris(
-        workspace, context_uri, context_uri)
-    for (doc_uri in doc_uris) {
-        document <- workspace$documents$get(doc_uri)
-        parse_data <- workspace$get_parse_data(doc_uri)
-        indexed <- parse_data$reference_index
-        if (!is.null(indexed)) {
-            selected <- reference_indices(indexed, symbol, definition_key)
-            selected <- selected[indexed$token[selected] == "SYMBOL_FUNCTION_CALL" &
-                    !indexed$qualified_call[selected]]
-            if (length(selected)) {
-                locations <- c(
-                    locations,
-                    indexed_reference_locations(indexed, doc_uri, selected)
-                )
-            }
-            next
-        }
-        xdoc <- parse_data_xml(parse_data)
-        if (is.null(xdoc)) next
+function_call_indices <- function(index, symbol, definition_key) {
+    selected <- reference_indices(index, symbol, definition_key)
+    selected[index$token[selected] == "SYMBOL_FUNCTION_CALL" & !index$qualified_call[selected]]
+}
 
-        nodes <- xml_find_all_(
-            xdoc,
-            glue(paste0(
-                "//SYMBOL_FUNCTION_CALL[text() = '{token_quote}' and ",
-                "not(preceding-sibling::NS_GET or ",
-                "preceding-sibling::NS_GET_INT)]"
-            ),
-            token_quote = token_quote)
-        )
-        if (!length(nodes)) next
-
-        line1 <- as.integer(xml_attr(nodes, "line1"))
-        col1 <- as.integer(xml_attr(nodes, "col1"))
-        line2 <- as.integer(xml_attr(nodes, "line2"))
-        col2 <- as.integer(xml_attr(nodes, "col2"))
-
-        doc_locations <- lapply(seq_along(nodes), function(i) {
-            location(
-                doc_uri,
-                range(
-                    start = document$to_lsp_position(line1[[i]] - 1L, col1[[i]] - 1L),
-                    end = document$to_lsp_position(line2[[i]] - 1L, col2[[i]])
-                )
-            )
-        })
-        locations <- c(locations, doc_locations)
+function_call_xml_locations <- function(document, parse_data, symbol) {
+    if (is.null(parse_data_xml(parse_data))) return(list())
+    syntax <- refactor_syntax(parse_data)
+    if (is.null(syntax)) return(list())
+    uses <- syntax_query_rows(syntax, "select(r_node('SYMBOL_FUNCTION_CALL',
+        .before=absent(r_node(c('NS_GET', 'NS_GET_INT'))))@fn,
+        at=row(fn), where=text(fn) == param('symbol'))", list(symbol = symbol))
+    rows <- uses$at
+    if (is.null(uses)) {
+        rows <- syntax$order[syntax$token[syntax$order] == "SYMBOL_FUNCTION_CALL" & syntax$text[syntax$order] == symbol]
+        ns <- syntax$order[syntax$token[syntax$order] %in% c("NS_GET", "NS_GET_INT")]
+        first <- match(syntax$parent_row[rows], syntax$parent_row[ns])
+        rows <- rows[is.na(first) | syntax$order_rank[ns[first]] > syntax$order_rank[rows]]
     }
-
-    locations
+    lapply(rows, function(row) location(document$uri, navigation_range(document, syntax, row)))
 }
 
 #' Convert an LSP URI to the marshalled URI shape used by VS Code commands
@@ -120,6 +99,7 @@ vscode_command_location <- function(value) {
 }
 
 #' Resolve a function-reference code lens
+#' @inheritParams server-objects
 #' @noRd
 resolve_function_code_lens <- function(workspace, lens) {
     symbol <- lens$data$symbol
@@ -134,6 +114,13 @@ resolve_function_code_lens <- function(workspace, lens) {
         if (is.null(owner) || !identical(owner$version, lens$data$version)) return(lens)
         member_navigation_calls(workspace, def, symbol, uri)
     }
+    code_lens_command(lens, lapply(locations, vscode_command_location))
+}
+
+# The command embeds the actual Peek Locations payload, in source order.
+code_lens_command <- function(lens, locations) {
+    symbol <- lens$data$symbol
+    uri <- lens$data$uri
     count <- length(locations)
     title <- sprintf("%d call%s", count, if (count == 1L) "" else "s")
     command <- list(
@@ -147,7 +134,7 @@ resolve_function_code_lens <- function(workspace, lens) {
         command$arguments <- list(
             anchor,
             vscode_command_position(lens$range$start),
-            lapply(locations, vscode_command_location)
+            locations
         )
     }
     lens$command <- command
@@ -155,6 +142,7 @@ resolve_function_code_lens <- function(workspace, lens) {
 }
 
 #' The response to a textDocument/codeLens request
+#' @inheritParams server-objects
 #' @noRd
 code_lens_reply <- function(id, uri, workspace, document, client_capabilities = NULL) {
     parse_data <- current_parse_data(uri, workspace, document)
@@ -163,11 +151,7 @@ code_lens_reply <- function(id, uri, workspace, document, client_capabilities = 
     definitions <- c(parse_data$definitions, member_navigation_methods(workspace, document))
     if (!length(definitions)) return(Response$new(id, result = list()))
 
-    resolve_options <- client_capabilities$textDocument$codeLens$resolveSupport
-    # Clients predating 3.18 use the server's resolveProvider flag. A 3.18
-    # client can explicitly omit "command" from the properties it resolves.
-    resolve_command <- is.null(resolve_options) ||
-        "command" %in% resolve_options$properties
+    resolve_command <- !code_lens_eager(client_capabilities)
 
     lenses <- list()
     for (i in seq_along(definitions)) {
@@ -197,7 +181,14 @@ code_lens_reply <- function(id, uri, workspace, document, client_capabilities = 
     Response$new(id, result = lenses)
 }
 
+code_lens_eager <- function(capabilities) {
+    # Before LSP 3.18 clients relied on the server's resolveProvider flag.
+    support <- capabilities$textDocument$codeLens$resolveSupport
+    !is.null(support) && !"command" %in% support$properties
+}
+
 #' The response to a codeLens/resolve request
+#' @inheritParams server-objects
 #' @noRd
 code_lens_resolve_reply <- function(id, workspace, lens) {
     Response$new(id, result = resolve_function_code_lens(workspace, lens))

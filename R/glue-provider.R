@@ -1,5 +1,7 @@
 # Parse only the selected expression. The cache belongs to this accepted host
 # snapshot; identical local coordinates in a later edit cannot reuse it.
+#' @inheritParams server-objects
+#' @noRd
 glue_fragment_document <- function(document, fragment) {
     parsed <- document$parse_data
     key <- paste(fragment$start$row, fragment$start$col, sep = ":")
@@ -14,7 +16,8 @@ glue_fragment_document <- function(document, fragment) {
         # A .qmd host still contains an ordinary R expression at this point.
         inner <- Document$new("untitled:glue-expression.R", "r", document$version, fragment$content)
         inner$uri <- document$uri
-        data <- parse_document(document$uri, fragment$content, include_xml = FALSE)
+        data <- parse_document(document$uri, fragment$content, include_xml = FALSE,
+            recovery_tree = tree_sitter_foreground)
         data$version <- document$version
         inner$update_parse_data(data)
         cache$set(key, inner, additional_bytes = as.numeric(utils::object.size(as.list(data))))
@@ -24,6 +27,8 @@ glue_fragment_document <- function(document, fragment) {
     inner
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_cursor_context <- function(document, point, workspace) {
     parsed <- document$parse_data
     if (!length(parsed$glue_templates) || !identical(document$version, parsed$version)) return(NULL)
@@ -46,6 +51,8 @@ glue_cursor_context <- function(document, point, workspace) {
 
 # A request-local workspace view supplies the expression's syntax to normal R
 # providers. Namespace and project lookup still use the host workspace and URI.
+#' @inheritParams server-objects
+#' @noRd
 glue_provider_workspace <- function(workspace, context) {
     glue_capture_members(workspace, context)
     view <- as.list(workspace)
@@ -76,6 +83,8 @@ glue_host_range <- function(context, inner_range) {
 # A local assignment or formal inside the expression wins before its glue
 # evaluation environment. A named argument, member or qualified token has its
 # own R meaning and does not name a glue binding.
+#' @inheritParams server-objects
+#' @noRd
 glue_symbol_target <- function(workspace, context) {
     inner <- context$document
     p <- context$point
@@ -93,6 +102,8 @@ glue_symbol_target <- function(workspace, context) {
     glue_context_at(workspace, context$host, context$fragment, detected$token)$target
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_cursor_callee <- function(workspace, context, name, row) {
     if (length(row) && row) {
         target <- glue_call_target(workspace, context$document, list(call_row = row), name, list(), lexical_only = TRUE)
@@ -104,6 +115,8 @@ glue_cursor_callee <- function(workspace, context, name, row) {
     glue_context_at(workspace, context$host, context$fragment, name, function_position = TRUE)$target
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_target_source <- function(workspace, context, target) {
     name <- target$name
     inner <- identical(target$kind, "inner")
@@ -150,6 +163,8 @@ glue_target_source <- function(workspace, context, target) {
     list(text = text, signature = signature, params = params, documentation = navigation_documentation(doc, data, first))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_hover_reply <- function(id, uri, workspace, context) {
     target <- glue_symbol_target(workspace, context)
     if (!is.null(target) && (!identical(target$kind, "inner") || length(target$range))) {
@@ -168,6 +183,8 @@ glue_hover_reply <- function(id, uri, workspace, context) {
     reply
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_definition_reply <- function(id, uri, workspace, context, rootPath, text_document_content) {
     target <- glue_symbol_target(workspace, context)
     if (identical(target$kind, "inner") && length(target$range)) {
@@ -198,6 +215,8 @@ glue_definition_reply <- function(id, uri, workspace, context, rootPath, text_do
     reply
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_signature_reply <- function(id, uri, workspace, context, capabilities) {
     inner <- context$document
     call <- inner$detect_call(context$point, signature = TRUE)
@@ -226,6 +245,8 @@ glue_signature_reply <- function(id, uri, workspace, context, capabilities) {
     signature_reply(id, uri, view, inner, context$point, capabilities, call = call, embedded = TRUE)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_completion_candidates <- function(workspace, context, token, snippet, limit) {
     bindings <- context$bindings
     blocked <- isTRUE(bindings$blocked) && !isTRUE(context$fragment$lexical_prefix)
@@ -249,6 +270,8 @@ glue_completion_candidates <- function(workspace, context, token, snippet, limit
 
 # A raw terminator can straddle an edit boundary. Include just enough of
 # each neighboring line to catch a match that overlaps the replacement.
+#' @inheritParams server-objects
+#' @noRd
 glue_edit_closes_raw_string <- function(closer, text, document, span) {
     width <- nchar(closer)
     if (width == 1L) return(FALSE)
@@ -322,6 +345,8 @@ glue_completion_edits <- function(items, context, token) {
     }))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_completion_reply <- function(id, uri, workspace, context, capabilities, opener = FALSE) {
     view <- glue_provider_workspace(workspace, context)
     inner <- context$document
@@ -408,6 +433,8 @@ glue_completion_reply <- function(id, uri, workspace, context, capabilities, ope
 
 # Before the debounce finishes the current text is authoritative. An earlier
 # snapshot can identify an affected template, but cannot supply its offsets.
+#' @inheritParams server-objects
+#' @noRd
 glue_request_pending <- function(document, point, opener = FALSE) {
     if (identical(document$version, document$parse_data$version) || !check_r_region(document, point)) return(FALSE)
     parsed <- document$parse_data
@@ -416,6 +443,8 @@ glue_request_pending <- function(document, point, opener = FALSE) {
     isTRUE(document$detect_call(point, signature = TRUE)$token %in% names(glue_template_packages))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_request_waiting <- function(self, uri, workspace, context, method, request_id = NULL) {
     inner <- context$document
     point <- context$point
@@ -423,11 +452,13 @@ glue_request_waiting <- function(self, uri, workspace, context, method, request_
     hover <- identical(method, "textDocument/hover")
     call <- inner$detect_call(point, signature = signature)
     if (index_context_waiting(self, workspace, inner, point, hover = hover, call = if (signature) call)) return(TRUE)
-    if (!hover && member_metadata_waiting(self, uri, inner, point, call = call)) return(TRUE)
+    if (member_metadata_waiting(self, uri, inner, point, call = call, request_id = request_id, inherited_only = hover)) return(TRUE)
     if (identical(method, "textDocument/definition")) return(FALSE)
     s3_metadata_waiting(self, uri, inner, point, hover = hover, call = if (signature) call, request_id = request_id)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_cursor_request <- function(self, id, params, method, workspace, document, point) {
     uri <- document$uri
     completion <- identical(method, "textDocument/completion")
@@ -435,7 +466,7 @@ glue_cursor_request <- function(self, id, params, method, workspace, document, p
     if (completion && !is.null(document$glue_edit_line)) {
         verified <- glue_identifier_context(workspace, document, point)
         if (!is.null(verified) && (!opener || verified$point$col == 0L) && !source_context_waiting(workspace, document)) {
-            reply <- glue_completion_reply(id, uri, workspace, verified, self$ClientCapabilities$textDocument$completion, opener)
+            reply <- glue_completion_reply(id, uri, workspace, verified, completion_client_capabilities(self), opener)
             reply$result$isIncomplete <- length(reply$result$items) > 0L || !opener
             self$deliver(reply)
             return(TRUE)
@@ -456,7 +487,7 @@ glue_cursor_request <- function(self, id, params, method, workspace, document, p
         return(TRUE)
     }
     reply <- switch(method,
-        "textDocument/completion" = glue_completion_reply(id, uri, workspace, context, self$ClientCapabilities$textDocument$completion, opener),
+        "textDocument/completion" = glue_completion_reply(id, uri, workspace, context, completion_client_capabilities(self), opener),
         "textDocument/hover" = glue_hover_reply(id, uri, workspace, context),
         "textDocument/signatureHelp" = glue_signature_reply(id, uri, workspace, context, self$ClientCapabilities),
         "textDocument/definition" = glue_definition_reply(id, uri, workspace, context,
@@ -469,6 +500,8 @@ glue_cursor_request <- function(self, id, params, method, workspace, document, p
 # The normal member engine reads a history of parsed right-hand sides. Supply
 # only the receiver roots referenced by this expression, in its glue scope.
 # Their declaration ranges are already physical, including UTF-16 conversion.
+#' @inheritParams server-objects
+#' @noRd
 glue_capture_members <- function(workspace, context) {
     inner <- context$document
     data <- inner$parse_data
@@ -516,6 +549,8 @@ glue_capture_members <- function(workspace, context) {
 # Verify an inserted "{name}" or "{name" against a directly quoted template
 # in the accepted syntax. Rescan that literal to distinguish escaped braces,
 # strings within R expressions and nested blocks from a new interpolation.
+#' @inheritParams server-objects
+#' @noRd
 glue_inserted_fragment <- function(document, point, start, previous, line, name) {
     parsed <- document$parse_data
     before <- start - 1L
@@ -528,14 +563,12 @@ glue_inserted_fragment <- function(document, point, start, previous, line, name)
     s <- parsed$syntax_data
     literal <- navigation_token(parsed, point$row + 1L, start, prefer_start = "STR_CONST")
     if (!length(literal) || !literal || s$token[[literal]] != "STR_CONST") return(NULL)
-    value <- s$parent_row[[literal]]
-    if (!value) return(NULL)
-    row <- s$parent_row[[value]]
-    if (!row) return(NULL)
-    head <- s$children[[s$child_start[[row]]]]
-    if (s$child_start[[head]] > s$child_end[[head]]) return(NULL)
-    symbol <- s$children[[s$child_end[[head]]]]
-    if (s$token[[symbol]] != "SYMBOL_FUNCTION_CALL") return(NULL)
+    hit <- syntax_query_rows(s, "select(r_node('STR_CONST', .parent=r_node(.parent=r_node(
+        .child=r_node(.prev=absent(r_node()), .child=r_node('SYMBOL_FUNCTION_CALL',
+            .next=absent(r_node()))@symbol))@site)), site=row(site), symbol=row(symbol))", roots = literal)
+    if (NROW(hit) != 1L) return(NULL)
+    row <- hit$site
+    symbol <- hit$symbol
     calls <- glue_template_calls(s, symbol)
     if (!length(calls) || !calls[[1L]]$all_direct || !identical(calls[[1L]]$literals, literal)) return(NULL)
     first <- s$line1[[literal]]
@@ -565,6 +598,8 @@ glue_inserted_fragment <- function(document, point, start, previous, line, name)
 # the sole change to a mapped template, all enclosing syntax and lexical facts
 # remain valid. Read binding positions against their original source, and
 # construct all completion edits against the current source and version.
+#' @inheritParams server-objects
+#' @noRd
 glue_identifier_context <- function(workspace, document, point) {
     if (is.null(document$glue_edit_line) || point$row != document$glue_edit_line) return(NULL)
     parsed <- document$parse_data

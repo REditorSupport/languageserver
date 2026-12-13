@@ -145,6 +145,10 @@ backend_file_fingerprints <- function(paths, contents = TRUE) {
         mtime = as.numeric(stats$mtime), hash = hashes)
 }
 
+#' Capture the document and backend settings for a worker invocation
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @noRd
 backend_request <- function(kind, uri, document, workspace = NULL,
     mode = "document", options = list(), range = NULL, ranges = NULL, point = NULL, ch = NULL) {
     descriptor <- backend_descriptor(kind)
@@ -230,6 +234,11 @@ backend_check_available <- function(request) {
     }
 }
 
+#' Run the selected adapter in its captured working directory
+#' @param request (`list`) Backend invocation containing the document snapshot and adapter settings.
+#' @returns (`list | NULL`) LSP diagnostics or text edits. A formatting adapter may return `NULL`
+#'   when it has no edit.
+#' @noRd
 run_backend <- function(request) {
     if (!backend_supported(request)) {
         if (request$kind == "formatting") backend_error(backend_unsupported_message(request), unsupported = TRUE)
@@ -316,12 +325,16 @@ backend_error_message <- function(error) {
     conditionMessage(error)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 backend_track <- function(self, request, document, workspace) {
     if (is.null(self$backend_documents)) self$backend_documents <- collections::dict()
     self$backend_documents$set(paste(request$kind, request$uri),
         list(request = request, document = document, workspace = workspace))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 backend_request_current <- function(self, request, document, workspace, generation) {
     current_workspace <- self$get_workspace(request$uri)
     current <- current_workspace$documents$get(request$uri, NULL)
@@ -340,6 +353,8 @@ backend_error_request <- function(kind, uri) {
         r_options = tryCatch(backend_r_options(backend_descriptor(kind), load = FALSE), error = function(e) NULL)))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 backend_refresh_document <- function(self, workspace, document) {
     for (kind in c("diagnostics", "formatting")) {
         key <- paste(kind, document$uri)
@@ -364,6 +379,8 @@ backend_refresh_document <- function(self, workspace, document) {
     }
 }
 
+#' @inheritParams server-objects
+#' @noRd
 backend_schedule_current <- function(self, document) {
     if (!identical(document$content, document$parsed_content) ||
             !identical(document$version, document$parse_data$version)) {

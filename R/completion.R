@@ -52,10 +52,12 @@ completion_source_names <- function(names) {
     vapply(names, completion_source_name, character(1L), USE.NAMES = FALSE)
 }
 
+completion_matching_name <- function(item) {
+    if (is.null(item$data$matching_name)) item$label else item$data$matching_name
+}
+
 completion_matching_names <- function(items) {
-    vapply(items, function(item) {
-        if (is.null(item$data$matching_name)) item$label else item$data$matching_name
-    }, character(1L))
+    vapply(items, completion_matching_name, character(1L))
 }
 
 completion_label_details_enabled <- function(capabilities) {
@@ -66,6 +68,15 @@ completion_label_details_enabled <- function(capabilities) {
 completion_label_details_resolve_enabled <- function(capabilities) {
     completion_label_details_enabled(capabilities) &&
         "labelDetails" %in% capabilities$completionItem$resolveSupport$properties
+}
+
+completion_client_capabilities <- function(server) {
+    capabilities <- server$ClientCapabilities$textDocument$completion
+    # LSP has no standard command to request completion after accepting an item.
+    if (isTRUE(grepl("^(Visual Studio Code|Code - OSS|VSCodium)( |$)", server$ClientInfo$name))) {
+        capabilities$triggerNamespaceCompletion <- TRUE
+    }
+    capabilities
 }
 
 completion_item_label_details <- function(item, signature = NULL, tip = NULL, description = NULL) {
@@ -88,6 +99,62 @@ completion_item_label_details <- function(item, signature = NULL, tip = NULL, de
     item
 }
 
+#' Find the operator being typed at the cursor, such as `%in`
+#'
+#' @inheritParams server-objects
+#' @param point Cursor position as a zero-based row and code-point column.
+#' @returns (`integer | NULL`) The zero-based columns of its opening percent sign and of the end
+#'   of its closing one, which is `NA` if it has none.
+#' @noRd
+completion_operator <- function(document, point) {
+    if (!grepl("%", document$line0(point$row), fixed = TRUE)) return(NULL)
+    bounds <- document_r_bounds(document, point$row)
+    if (is.null(bounds)) return(NULL)
+    # Signature help's lexer knows raw strings and strings that began on an earlier line.
+    scan <- document_open_bracket(document, point, bounds)
+    # Older native builds return only the bracket location and character.
+    if (length(scan) >= 3L) scan[[3L]]
+}
+
+#' Replace the name being completed
+#'
+#' Without an edit, a client replaces what it considers a word. In R Markdown that can
+#' end at a dot, so accepting `is.na` after `is.` would insert `is.is.na`.
+#'
+#' @inheritParams server-objects
+#' @param point Cursor position as a zero-based row and code-point column.
+#' @param token Token found by `completion_token()`.
+#' @returns (`list`) The items, with an edit for those that had none.
+#' @noRd
+completion_token_edits <- function(items, document, point, token, capabilities) {
+    if (isTRUE(token$quoted) || !nzchar(token$token)) return(items)
+    operator <- completion_operator(document, point)
+    start <- if (is.null(operator)) point$col - nchar(token$token) else operator[[1L]]
+    start <- document$to_lsp_position(point$row, start)
+    insert <- range(start, document$to_lsp_position(point$row, point$col))
+    replace <- if (isTRUE(capabilities$completionItem$insertReplaceSupport)) {
+        end <- if (is.null(operator)) NA else operator[[2L]]
+        if (is.na(end)) end <- point$col + nchar(document$find_token(point$row, point$col)$right_token)
+        range(start, document$to_lsp_position(point$row, end))
+    }
+    lapply(items, function(item) {
+        if (!is.null(item$textEdit)) return(item)
+        inserted <- if (is.null(item$insertText)) item$label else item$insertText
+        # Neovim before 0.12 inserts a plain edit only up to the first space, so `x = ` would
+        # become `x`. It has no InsertReplaceEdit support; leave `insertText` to such clients.
+        if (is.null(replace) && !identical(item$insertTextFormat, InsertTextFormat$Snippet) &&
+                grepl("[[:space:]]", inserted)) return(item)
+        item$textEdit <- if (is.null(replace)) {
+            text_edit(insert, inserted)
+        } else {
+            list(newText = inserted, insert = insert, replace = replace)
+        }
+        item
+    })
+}
+
+#' @inheritParams server-objects
+#' @noRd
 completion_context_data <- function(items, uri, document, point) {
     for (i in seq_along(items)) {
         if (!isTRUE(items[[i]]$data$type %in% c("function", "nonfunction", "scope"))) next
@@ -228,17 +295,172 @@ installed_package_names <- local({
 })
 
 #' @noRd
-package_completion <- function(token) {
-    installed_packages <- installed_package_names()
+package_completion <- function(token, installed_packages, edit, namespace = FALSE,
+    trigger_suggest = FALSE, string = FALSE, backticked = FALSE) {
+    if (is.null(installed_packages)) installed_packages <- installed_package_names()
     token_packages <- installed_packages[match_with(installed_packages, token)]
-    completions <- lapply(token_packages, function(package) {
-        list(label = package,
+    lapply(token_packages, function(package) {
+        suffix <- if (namespace) "::" else ""
+        spelling <- if (string) package else quote_completion_name(package)
+        inserted <- paste0(spelling, suffix)
+        item <- list(label = paste0(package, suffix),
             kind = CompletionItemKind$Module,
             sortText = paste0(sort_prefixes$global, package),
-            data = list(type = "package")
+            insertText = inserted,
+            textEdit = text_edit(edit, inserted),
+            data = list(type = "package", matching_name = package)
         )
+        if (backticked) item$filterText <- encodeString(package, quote = "`")
+        if (namespace && trigger_suggest) {
+            item$command <- list(title = "Trigger Suggestions", command = "editor.action.triggerSuggest")
+        }
+        item
     })
-    completions
+}
+
+package_loader_formals <- lapply(list(
+    library = base::library,
+    require = base::require,
+    loadNamespace = base::loadNamespace,
+    requireNamespace = base::requireNamespace
+), function(loader) names(formals(loader)))
+
+package_loader_parameters <- function(name, package) {
+    if (identical(name, "p_load")) {
+        if (identical(package, "pacman")) c("...", "char", "install", "update", "character.only")
+    } else if (is.null(package) || identical(package, "base")) {
+        package_loader_formals[[name]]
+    }
+}
+
+package_loader_arguments <- function(name) {
+    switch(name, library = c("package", "help"), p_load = c("...", "char"), "package")
+}
+
+# Match the package argument, including named arguments that come after the
+# cursor. For parsed source, also check that the name is the direct argument.
+#' @inheritParams server-objects
+#' @noRd
+completion_package_argument <- function(document, point) {
+    parsed <- document$parse_data
+    syntax <- parsed$syntax_data
+    if (identical(parsed$version, document$version) && !is.null(syntax)) {
+        row <- navigation_token(parsed, point$row + 1L, point$col + 1L, prefer_start = TRUE)
+        if (row && syntax$line1[[row]] == point$row + 1L && syntax$col1[[row]] == point$col + 1L) {
+            if (!syntax$token[[row]] %in% c("SYMBOL", "STR_CONST")) return(FALSE)
+            argument <- syntax$parent_row[[row]]
+            parent <- if (argument) syntax$parent_row[[argument]] else 0L
+            if (!parent) return(FALSE)
+            args <- syntax_call_arguments(syntax, parent)
+            if (is.null(args)) return(FALSE)
+            parameters <- package_loader_parameters(args$name, args$package)
+            if (is.null(parameters)) return(FALSE)
+            if (is.null(args$package) && length(navigation_definitions(
+                parsed, syntax$line1[[parent]], syntax$col1[[parent]], args$name, last = TRUE))) return(FALSE)
+            args <- syntax_pipe_arguments(syntax, parent, args)
+            matched <- class_matched_arguments(args, parameters)
+            matched[["..."]] <- as.list(matched[["..."]])
+            return(argument %in% unlist(matched[package_loader_arguments(args$name)], use.names = FALSE))
+        }
+    }
+
+    call <- document$detect_call(point, signature = TRUE)
+    if (!isTRUE(call$accessor %in% c("", "::", ":::"))) return(FALSE)
+    parameters <- package_loader_parameters(call$token, call$package)
+    if (is.null(parameters)) return(FALSE)
+    opening <- call$opening
+    first <- 0L
+    content <- document$content
+    if (document$is_rmarkdown) {
+        bounds <- document_r_bounds(document, point$row)
+        first <- bounds[[1L]]
+        content <- content[seq.int(first + 1L, bounds[[2L]] + 1L)]
+    }
+    signature <- paste0("f(", paste(parameters, collapse = ", "), ")")
+    active <- detect_active_parameter(content, opening$row - first, opening$col, point$row - first, point$col, signature,
+        no_active_parameter = TRUE)
+    length(active) > 0L && parameters[active + 1L] %in% package_loader_arguments(call$token)
+}
+
+#' @inheritParams server-objects
+#' @noRd
+completion_package_has_namespace <- function(document, start, end) {
+    row <- start$row
+    line <- document$line0(row)
+    rest <- substring(line, end + 1L)
+    if (grepl("^[[:blank:]]*::", rest)) return(TRUE)
+
+    parsed <- document$parse_data
+    syntax <- parsed$syntax_data
+    if (identical(parsed$version, document$version) && !is.null(syntax)) {
+        token <- navigation_token(parsed, row + 1L, start$col + 1L, prefer_start = "SYMBOL_PACKAGE")
+        if (token && syntax$token[[token]] == "SYMBOL_PACKAGE" &&
+                syntax$line1[[token]] == row + 1L && syntax$col1[[token]] == start$col + 1L) return(TRUE)
+        if (!isTRUE(parsed$parse_error)) return(FALSE)
+    }
+
+    # Across a newline, R can continue a namespace expression inside a
+    # parenthesis or subscript. Look ahead within the same R code region.
+    blank_or_comment <- "^[[:blank:]]*(#.*)?$"
+    if (!grepl(blank_or_comment, rest)) return(FALSE)
+    bounds <- document_r_bounds(document, row)
+    if (is.null(bounds) || row >= bounds[[2L]]) return(FALSE)
+    last_row <- min(row + 128L, bounds[[2L]])
+    following <- document$content[seq.int(row + 2L, last_row + 1L)]
+    next_line <- match(FALSE, grepl(blank_or_comment, following), nomatch = 0L)
+    if (!next_line || !grepl("^[[:blank:]]*::", following[[next_line]])) return(FALSE)
+    if (!document_open_bracket(document, start, bounds)[[2L]] %in% c("(", "[")) return(FALSE)
+
+    # Only the comment scanner needs to revisit the start of the R region.
+    preceding <- c(line, following[seq_len(next_line - 1L)])
+    if (!any(grepl("#", preceding, fixed = TRUE))) return(TRUE)
+    lines <- document_uncomment_lines(document, row, row + next_line - 1L, bounds)
+    if (end > nchar(lines[[1L]])) return(FALSE)
+    lines[[1L]] <- substring(lines[[1L]], end + 1L)
+    all(grepl("^[[:blank:]]*$", lines))
+}
+
+#' @inheritParams server-objects
+#' @inheritParams workspace-view
+#' @noRd
+completion_package_names <- function(document, point, token, workspace, capabilities) {
+    if (!nzchar(token$token) || !identical(token$accessor, "")) return(list())
+    start <- token$range$start
+    end <- if (isTRUE(token$quoted)) {
+        token$range$end$col
+    } else {
+        point$col + nchar(document$find_token(point$row, point$col)$right_token)
+    }
+    edit <- range(document$to_lsp_position(start$row, start$col), document$to_lsp_position(point$row, end))
+    package_completion(token$token, workspace$package_context$installed, edit,
+        namespace = !completion_package_has_namespace(document, start, end) && !completion_package_argument(document, start),
+        trigger_suggest = isTRUE(capabilities$triggerNamespaceCompletion), backticked = isTRUE(token$quoted))
+}
+
+#' @inheritParams server-objects
+#' @inheritParams workspace-view
+#' @noRd
+completion_quoted_packages <- function(document, point, workspace) {
+    if (!check_r_region(document, point)) return(NULL)
+    line <- document$line0(point$row)
+    key <- .Call("scan_string_completion_c", line, as.integer(point$col), PACKAGE = "languageserver")
+    if (is.null(key) || (key$closed && point$col >= key$end) || !grepl("^[[:alnum:].]*$", key$token)) return(NULL)
+    if (key$start > 0L && substr(line, key$start, key$start) %in% c("r", "R")) return(NULL)
+    if (!completion_package_argument(document, list(row = point$row, col = key$start))) return(NULL)
+    end <- key$end - as.integer(key$closed)
+    if (!key$closed) {
+        suffix <- regexpr("^[[:alnum:].]*", substring(line, end + 1L))
+        end <- end + attr(suffix, "match.length")
+    }
+    edit <- range(document$to_lsp_position(point$row, key$start + 1L), document$to_lsp_position(point$row, end))
+    items <- package_completion(key$token, workspace$package_context$installed, edit, string = TRUE)
+    limit <- lsp_settings$get("max_completions")
+    incomplete <- length(items) > limit
+    if (incomplete) {
+        labels <- completion_matching_names(items)
+        items <- items[completion_select_indices(labels, labels, key$token, limit)]
+    }
+    list(isIncomplete = incomplete, items = items)
 }
 
 #' Extract string values from a default argument expression
@@ -289,6 +511,7 @@ extract_default_values <- function(default_expr) {
 }
 
 #' Complete argument values based on default parameter values
+#' @param workspace (`Workspace | list | environment | NULL`) Supplies `get_formals()` when the caller has not already provided `formals_list`.
 #' @noRd
 argument_value_completion <- function(workspace, funct, package, arg_name, token,
     exported_only = TRUE, formals_list = NULL, uri = NULL) {
@@ -351,6 +574,8 @@ argument_value_items <- function(values, funct, package, arg_name, token, uri) {
 }
 
 #' Complete argument values based on function call context
+#' @inheritParams workspace-view
+#' @inheritParams optional-server-objects document
 #' @noRd
 arg_value_completion <- function(uri, workspace, document, point, token, funct, package = NULL, exported_only = TRUE) {
     # Get the package context
@@ -381,6 +606,7 @@ arg_value_completion <- function(uri, workspace, document, point, token, funct, 
 }
 
 #' Complete a function argument
+#' @inheritParams workspace-view
 #' @noRd
 arg_completion <- function(uri, workspace, point, token, funct, package = NULL, exported_only = TRUE) {
     token_args <- NULL
@@ -394,8 +620,7 @@ arg_completion <- function(uri, workspace, point, token, funct, package = NULL, 
                 funct, "signature", last = TRUE)
             if (length(found)) {
                 declaration <- found[[1L]]
-                children <- syntax_children(syntax, declaration)
-                args <- syntax$text[children[syntax$token[children] == "SYMBOL_FORMALS"]]
+                args <- navigation_formals(syntax, declaration)$name
                 token_args <- args[match_with(args, token)]
                 token_data <- list(type = "parameter", funct = funct, uri = uri,
                     line = syntax$line1[[declaration]])
@@ -511,6 +736,8 @@ ns_function_completion <- function(ns, token, exported_only, snippet_support) {
     completions
 }
 
+#' @param workspace (`Workspace | environment`) Supplies the import map and the namespace for each imported name.
+#' @noRd
 imported_object_completion <- function(workspace, token, snippet_support) {
     keys <- workspace$imported_objects$keys()
     completions <- vector("list", length(keys))
@@ -584,13 +811,52 @@ completion_select_indices <- function(matching_names, sort_text, token, limit) {
 }
 
 
+# A pending resolve task will publish the document's attachment order. Until
+# then, ordinary name and argument completion can use the workspace and its
+# already constructed namespaces without loading a package on the server thread.
+#' @inheritParams server-objects
+#' @noRd
+completion_ready_namespaces <- function(workspace, uri) {
+    packages <- if (is.function(workspace$loaded_packages_for_context)) workspace$loaded_packages_for_context(uri) else workspace$loaded_packages
+    lookup <- function(name, uri = NULL) {
+        if (!identical(name, WORKSPACE)) {
+            ns <- workspace$namespaces$get(name, NULL)
+            if (is.null(ns) || (inherits(ns, "PackageNamespace") && !isNamespaceLoaded(name))) return(NULL)
+        }
+        call_with_optional_uri(workspace$get_namespace, name, uri = uri)
+    }
+    # Argument completion needs a verified callee. A missing attachment can
+    # mask lower search-path entries; let the client's retrigger refine it.
+    guess <- function(object, isf = FALSE, uri = NULL) {
+        for (pkg in c(WORKSPACE, rev(packages))) {
+            ns <- lookup(pkg, uri)
+            if (is.null(ns)) return(NULL)
+            found <- if (isf) ns$exists_funct(object) else ns$exists(object)
+            if (found) return(pkg)
+        }
+        workspace$imported_objects$get(object, NULL)
+    }
+    list(loaded_packages = packages, package_context = workspace$package_context,
+        imported_objects = workspace$imported_objects, get_parse_data = workspace$get_parse_data,
+        get_namespace = lookup, guess_namespace = guess,
+        get_formals = function(funct, pkgname, exported_only, uri = NULL) {
+            ns <- if (!is.null(pkgname)) lookup(pkgname, uri)
+            if (!is.null(ns)) ns$get_formals(funct, exported_only = exported_only)
+        })
+}
+
 #' Complete any object in the workspace
+#' @inheritParams workspace-view
 #' @noRd
 workspace_completion <- function(workspace, token,
     package = NULL, exported_only = TRUE, snippet_support = NULL, limit = Inf,
-    uri = NULL) {
+    uri = NULL, catalog = NULL) {
     candidates <- list()
     truncated <- FALSE
+    matching <- function(live, known) {
+        selected <- live[match_with(live, token)]
+        if (length(known)) union(selected, known[match_with(known, token)]) else selected
+    }
     get_namespace <- function(name) {
         if (is.null(uri)) workspace$get_namespace(name)
         else call_with_optional_uri(workspace$get_namespace, name, uri = uri)
@@ -639,7 +905,7 @@ workspace_completion <- function(workspace, token,
         } else {
             workspace$loaded_packages_for_context(uri)
         }
-        packages <- c(WORKSPACE, loaded_packages)
+        packages <- c(WORKSPACE, if (is.null(workspace$package_context)) loaded_packages else rev(loaded_packages))
     } else {
         packages <- c(package)
     }
@@ -647,7 +913,8 @@ workspace_completion <- function(workspace, token,
     if (is.null(package) || exported_only) {
         for (nsname in packages) {
             ns <- get_namespace(nsname)
-            if (is.null(ns)) {
+            local_catalog <- if (nsname == WORKSPACE) catalog
+            if (is.null(ns) && is.null(local_catalog)) {
                 next
             }
             if (nsname == WORKSPACE) {
@@ -658,19 +925,19 @@ workspace_completion <- function(workspace, token,
                 sort_prefix <- sort_prefixes$global
             }
 
-            functs <- ns$get_symbols(want_functs = TRUE, exported_only = TRUE)
-            functs <- functs[match_with(functs, token)]
+            functs <- if (!is.null(ns)) ns$get_symbols(want_functs = TRUE, exported_only = TRUE) else character()
+            functs <- matching(functs, local_catalog$functions)
             append_candidates(
                 functs, CompletionItemKind$Function, tag, sort_prefix,
                 "function", nsname, is_function = TRUE)
 
-            nonfuncts <- ns$get_symbols(want_functs = FALSE, exported_only = TRUE)
-            nonfuncts <- nonfuncts[match_with(nonfuncts, token)]
+            nonfuncts <- if (!is.null(ns)) ns$get_symbols(want_functs = FALSE, exported_only = TRUE) else character()
+            nonfuncts <- matching(nonfuncts, local_catalog$fields)
             append_candidates(
                 nonfuncts, CompletionItemKind$Field, tag, sort_prefix,
                 "nonfunction", nsname)
 
-            lazydata <- ns$get_lazydata()
+            lazydata <- if (!is.null(ns)) ns$get_lazydata() else character()
             lazydata <- lazydata[match_with(lazydata, token)]
             append_candidates(
                 lazydata, CompletionItemKind$Field, tag, sort_prefix,
@@ -795,6 +1062,7 @@ scope_completion_functs_xpath <- paste(
     sep = "|")
 
 #' Complete bindings supplied by the enclosing execution context
+#' @inheritParams workspace-view
 #' @noRd
 context_scope_completion <- function(uri, workspace, token, point,
     snippet_support, limit, exclude) {
@@ -883,6 +1151,8 @@ context_scope_completion <- function(uri, workspace, token, point,
     items
 }
 
+#' @inheritParams workspace-view
+#' @noRd
 scope_completion <- function(uri, workspace, token, point,
     snippet_support = NULL, limit = Inf) {
     parse_data <- workspace$get_parse_data(uri)
@@ -1119,6 +1389,8 @@ scope_completion <- function(uri, workspace, token, point,
     completions
 }
 
+#' @inheritParams workspace-view
+#' @noRd
 token_completion <- function(uri, workspace, token, exclude = NULL, limit = Inf) {
     parse_data <- workspace$get_parse_data(uri)
     completion_data <- parse_data$completion_data
@@ -1179,6 +1451,10 @@ token_completion <- function(uri, workspace, token, exclude = NULL, limit = Inf)
     completions
 }
 
+#' Find the token being completed, including a backtick-quoted name
+#' @inheritParams server-objects
+#' @param point Cursor position as a zero-based row and code-point column.
+#' @noRd
 completion_token <- function(document, point) {
     result <- document$detect_token(point, forward = FALSE)
     line <- document$line0(point$row)
@@ -1206,6 +1482,8 @@ completion_token <- function(document, point) {
     result
 }
 
+#' @inheritParams server-objects
+#' @noRd
 completion_has_call_parens <- function(document, token_result) {
     line_text <- document$line0(token_result$range$end$row)
     rest_of_line <- substr(
@@ -1264,6 +1542,7 @@ completion_global_outline <- function(parsed, previews = FALSE) {
 }
 
 #' Build only lexical completion facts from the current buffer
+#' @inheritParams server-objects
 #' @noRd
 completion_outline <- function(document, label_details = FALSE) {
     cached <- document$completion_outline
@@ -1302,6 +1581,9 @@ completion_outline <- function(document, label_details = FALSE) {
 }
 
 #' Complete current lexical declarations and cached packages before full parsing
+#' @inheritParams server-objects
+#' @returns (`Response | NULL`) An incomplete completion list in a response, or `NULL`
+#'   when the request needs the full parse.
 #' @noRd
 basic_name_completion_reply <- function(id, workspace, document, point, capabilities) {
     if (!check_scope(document$uri, document, point)) return(NULL)
@@ -1353,9 +1635,10 @@ basic_name_completion_reply <- function(id, workspace, document, point, capabili
     globals <- Filter(function(item) !item$label %in% local_names, globals)
     locals <- c(locals, globals)
     local_names <- c(local_names, vapply(globals, `[[`, "", "label"))
-    packages <- workspace_completion(ready, token$token, snippet_support = snippets, limit = limit)
+    catalog <- if (is.function(workspace$index$package_completion_labels)) workspace$index$package_completion_labels(document$uri)
+    packages <- workspace_completion(ready, token$token, snippet_support = snippets, limit = limit, catalog = catalog)
     packages <- Filter(function(item) !item$label %in% local_names, packages)
-    items <- c(locals, packages)
+    items <- c(locals, packages, completion_package_names(document, point, token, workspace, capabilities))
     if (!length(items)) return(NULL)
     matching_names <- completion_matching_names(items)
     sort_text <- vapply(items, `[[`, "", "sortText")
@@ -1392,23 +1675,45 @@ basic_name_completion_reply <- function(id, workspace, document, point, capabili
                 }
             }
         }
-        items <- completion_symbol_info(document$uri, ready, document, point, token, items, parse_data = outline)
+        items <- completion_symbol_info(document$uri, ready, document, point, token, items, parse_data = outline, catalog = catalog)
     }
+    items <- completion_token_edits(items, document, point, token, capabilities)
     items <- completion_context_data(items, document$uri, document, point)
     Response$new(id, result = list(isIncomplete = TRUE, items = unname(items)))
 }
 
-#' The response to a textDocument/completion request
+# Qualified candidates depend on the receiver even when R source has spaces
+# around the namespace operator. Both dispatchers use the live cursor tree.
+#' @inheritParams server-objects
 #' @noRd
-completion_reply <- function(id, uri, workspace, document, point, capabilities, embedded = FALSE, extensions = TRUE) {
-    context <- if (!embedded) glue_cursor_context(document, point, workspace)
+completion_namespace_access <- function(document, point) {
+    if (!isTRUE(document$is_open) ||
+            !grepl("::[[:blank:]]*[[:alnum:]_.]*$", substr(document$line0(point$row), 1L, point$col))) return(NULL)
+    # Hosts can overlay the R providers onto an earlier binary without trees.
+    if (!exists("document_tree_access", mode = "function")) return(NULL)
+    access <- document_tree_access(document, point)
+    if (isTRUE(access$operator %in% c("::", ":::")) && !identical(access$receiver, WORKSPACE)) access
+}
+
+#' The response to a textDocument/completion request
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @param point Cursor position in `document` as a zero-based row and code-point column.
+#' @returns (`Response`) Completion items and an indication of whether the list is incomplete.
+#' @noRd
+completion_reply <- function(id, uri, workspace, document, point, capabilities, embedded = FALSE,
+    namespace = if (!embedded) completion_namespace_access(document, point), pending_namespaces = FALSE, extensions = TRUE) {
+    context <- if (!embedded && is.null(namespace)) glue_cursor_context(document, point, workspace)
     if (!is.null(context)) return(glue_completion_reply(id, uri, workspace, context, capabilities))
-    if (extensions && !isFALSE(lsp_settings$get("package_semantics")) && !length(lsp_settings$extension_providers)) {
+    if (!embedded && is.null(namespace) && extensions && !isFALSE(lsp_settings$get("package_semantics")) &&
+            !length(lsp_settings$extension_providers)) {
         result <- spec_completion(workspace, document, point, capabilities)
         if (!is.null(result)) return(Response$new(id, result = result))
     }
-    if (!check_scope(uri, document, point) &&
+    if (is.null(namespace) && !check_scope(uri, document, point) &&
             (!isTRUE(lsp_settings$get("member_completion")) || is.null(member_cursor(document, point)))) {
+        packages <- completion_quoted_packages(document, point, workspace)
+        if (!is.null(packages)) return(Response$new(id, result = packages))
         paths <- source_path_completion(document, point, workspace)
         if (!is.null(paths)) return(Response$new(id, result = paths))
         if (extensions && length(lsp_settings$extension_providers) && check_r_region(document, point)) {
@@ -1431,20 +1736,22 @@ completion_reply <- function(id, uri, workspace, document, point, capabilities, 
     }
 
     t0 <- Sys.time()
-    snippet_support <- isTRUE(capabilities$completionItem$snippetSupport) &&
-        lsp_settings$get("snippet_support")
-    nmax <- lsp_settings$get("max_completions")
-    if (isTRUE(lsp_settings$get("member_completion"))) {
-        members <- tryCatch(member_completion(uri, workspace, document, point,
-                snippet_support, nmax, completion_label_details_enabled(capabilities)), error = function(e) {
+    if (is.null(namespace) && isTRUE(lsp_settings$get("member_completion"))) {
+        members <- tryCatch(member_completion_reply(id, uri, workspace, document, point, capabilities),
+            error = function(e) {
                 logger$info("static member completion:", e)
                 NULL
             })
-        if (!is.null(members)) return(Response$new(id, result = list(
-            isIncomplete = isTRUE(attr(members, "truncated")), items = unname(members))))
+        if (!is.null(members)) return(members)
     }
 
-    token_result <- completion_token(document, point)
+    snippet_support <- isTRUE(capabilities$completionItem$snippetSupport) &&
+        lsp_settings$get("snippet_support")
+    nmax <- lsp_settings$get("max_completions")
+    token_result <- if (is.null(namespace)) completion_token(document, point) else list(
+        package = namespace$receiver, accessor = namespace$operator, token = namespace$prefix,
+        full_token = paste0(namespace$receiver, namespace$operator, namespace$prefix),
+        range = list(start = list(row = point$row, col = point$col - nchar(namespace$prefix)), end = point))
 
     full_token <- token_result$full_token
     token <- token_result$token
@@ -1453,7 +1760,11 @@ completion_reply <- function(id, uri, workspace, document, point, capabilities, 
         !completion_has_call_parens(document, token_result)
 
     completions <- list()
-    providers_incomplete <- FALSE
+    catalog <- if (is.null(package) && identical(token_result$accessor, "") &&
+            is.function(workspace$index$package_completion_labels)) workspace$index$package_completion_labels(uri)
+    ordinary <- if (pending_namespaces && is.null(package) && identical(token_result$accessor, "") &&
+            !is.null(workspace$namespaces)) completion_ready_namespaces(workspace, uri) else workspace
+    providers_incomplete <- pending_namespaces || isTRUE(catalog$incomplete)
     member_context <- FALSE
 
     if (is.null(package)) {
@@ -1467,11 +1778,12 @@ completion_reply <- function(id, uri, workspace, document, point, capabilities, 
     }
     if (nzchar(full_token)) {
         if (is.null(package)) {
-            completions <- c(completions, constant_completion(token), package_completion(token))
+            completions <- c(completions, constant_completion(token),
+                completion_package_names(document, point, token_result, workspace, capabilities))
         }
         workspace_completions <- workspace_completion(
-            workspace, token, package, token_result$accessor == "::",
-            function_snippet_support, nmax, uri = uri)
+            ordinary, token, package, token_result$accessor == "::",
+            function_snippet_support, nmax, uri = uri, catalog = catalog)
         providers_incomplete <- providers_incomplete ||
             isTRUE(attr(workspace_completions, "truncated"))
         completions <- c(completions, workspace_completions)
@@ -1502,10 +1814,11 @@ completion_reply <- function(id, uri, workspace, document, point, capabilities, 
                 if (!is.null(s3)) {
                     completions <- c(completions, s3_arguments(s3, token), s3_argument_values(s3, token))
                 } else if (nzchar(call_result$token)) {
+                    arguments <- if (is.null(call_result$package)) ordinary else workspace
                     completions <- c(completions,
-                        arg_completion(uri, workspace, point, token, call_result$token,
+                        arg_completion(uri, arguments, point, token, call_result$token,
                             call_result$package, exported_only = call_result$accessor != ":::"),
-                        arg_value_completion(uri, workspace, document, point, token, call_result$token,
+                        arg_value_completion(uri, arguments, document, point, token, call_result$token,
                             call_result$package, exported_only = call_result$accessor != ":::"))
                 }
             }
@@ -1548,6 +1861,7 @@ completion_reply <- function(id, uri, workspace, document, point, capabilities, 
             document$to_lsp_position(point$row, token_result$range$end$col)
         )
         completions <- lapply(completions, function(item) {
+            if (identical(item$data$type, "package")) return(item)
             inserted <- if (is.null(item$insertText)) item$label else item$insertText
             item$textEdit <- text_edit(edit_range, inserted)
             item$filterText <- if (is.null(item$data$package) && startsWith(item$label, "`")) {
@@ -1557,12 +1871,14 @@ completion_reply <- function(id, uri, workspace, document, point, capabilities, 
             }
             item
         })
+    } else if (!embedded) {
+        completions <- completion_token_edits(completions, document, point, token_result, capabilities)
     }
 
     completions <- completion_context_data(completions, uri, document, point)
     if (completion_label_details_enabled(capabilities)) {
         completions <- completion_symbol_info(uri, workspace, document, point, token_result, completions,
-            resolved = member_context)
+            resolved = member_context, catalog = catalog)
     }
 
     t1 <- Sys.time()
@@ -1584,6 +1900,8 @@ completion_reply <- function(id, uri, workspace, document, point, capabilities, 
 }
 
 #' The response to a completionItem/resolve request
+#' @inheritParams server-objects
+#' @returns (`Response`) The completion item with the details available for this client.
 #' @noRd
 completion_item_resolve_reply <- function(id, workspace, params, capabilities) {
     resolved <- FALSE
@@ -1646,8 +1964,10 @@ completion_item_resolve_reply <- function(id, workspace, params, capabilities) {
                 value = paste(unique(c(params$documentation$value, help)), collapse = "\n\n"))
             resolved <- TRUE
         } else if (params$data$type == "package") {
-            if (length(find.package(params$label, quiet = TRUE))) {
-                desc <- utils::packageDescription(params$label, fields = c("Title", "Description"))
+            package <- completion_matching_name(params)
+            if ((is.null(workspace$package_context) || package %in% workspace$package_context$installed) &&
+                    length(find.package(package, quiet = TRUE))) {
+                desc <- utils::packageDescription(package, fields = c("Title", "Description"))
                 description <- gsub("\\s*\n\\s*", " ", desc$Description)
                 params$documentation <- list(
                     kind = "markdown",

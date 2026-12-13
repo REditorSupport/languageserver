@@ -466,11 +466,35 @@ SEXP navigation_index_c(SEXP syntax) {
     int *scope_name = (int *) R_alloc((size_t) n, sizeof(int));
     int *scope_hover = (int *) R_alloc((size_t) n, sizeof(int));
     int count = 0, scope_n = 0;
+    /* This bit survives worker serialization. A pending read may select an
+     * ordinary local binding only if all calls and writes were accounted for. */
+    int simple = 1;
+    SEXP text = navigation_column(syntax, "text", STRSXP);
+    SEXP terminal = navigation_column(syntax, "terminal", LGLSXP);
+    if (XLENGTH(text) != n || XLENGTH(terminal) != n) Rf_error("invalid navigation syntax columns");
     for (int at = 0; at < n; ++at) {
         int row = order[at] - 1;
         if ((at & 16383) == 0) R_CheckUserInterrupt();
         int left = syntax_named(tokens, row, "LEFT_ASSIGN") || syntax_named(tokens, row, "EQ_ASSIGN");
         int right = syntax_named(tokens, row, "RIGHT_ASSIGN");
+        if (simple && LOGICAL(terminal)[row]) {
+            const char *kind = CHAR(STRING_ELT(tokens, row));
+            if (left) {
+                const char *op = CHAR(STRING_ELT(text, row));
+                if (strcmp(op, "<-") && strcmp(op, "=")) simple = 0;
+            } else if (!strcmp(kind, "'('")) {
+                /* Calls, including anonymous or computed callees, may rebind
+                 * a name in their caller. Function parameter lists are inert. */
+                if (!parent[row] || !close[parent[row] - 1]) simple = 0;
+            } else if (strcmp(kind, "SYMBOL") && strcmp(kind, "SYMBOL_FORMALS") &&
+                    strcmp(kind, "NUM_CONST") && strcmp(kind, "STR_CONST") && strcmp(kind, "NULL_CONST") &&
+                    strcmp(kind, "FUNCTION") && strcmp(kind, "COMMENT") && strcmp(kind, "')'") &&
+                    strcmp(kind, "'{'") && strcmp(kind, "'}'") && strcmp(kind, "','") &&
+                    strcmp(kind, "EQ_FORMALS") && strcmp(kind, "'+'") && strcmp(kind, "'-'") &&
+                    strcmp(kind, "'*'") && strcmp(kind, "'/'") && strcmp(kind, "'^'")) {
+                simple = 0;
+            }
+        }
         if ((left || right) && parent[row]) {
             int container = parent[row] - 1, before = 0, after = 0, passed = 0;
             for (int child = first[container]; child; child = next[child - 1]) {
@@ -491,7 +515,7 @@ SEXP navigation_index_c(SEXP syntax) {
                     if (syntax_function(tokens, child - 1)) {fun[count] = value_expr; break;}
                 }
                 ++count;
-            }
+            } else simple = 0;
         }
         if (syntax_named(tokens, row, "SYMBOL_FORMALS") && parent[row] && close[parent[row]-1]) {
             int container = parent[row] - 1;
@@ -520,7 +544,9 @@ SEXP navigation_index_c(SEXP syntax) {
     SET_VECTOR_ELT(result, 4, navigation_rows(scope, scope_n));
     SET_VECTOR_ELT(result, 5, navigation_rows(scope_name, scope_n));
     SET_VECTOR_ELT(result, 6, navigation_rows(scope_hover, scope_n));
-    UNPROTECT(1);
+    SEXP simple_bindings = PROTECT(Rf_ScalarLogical(simple));
+    Rf_setAttrib(result, Rf_install("simple_bindings"), simple_bindings);
+    UNPROTECT(2);
     return result;
 }
 

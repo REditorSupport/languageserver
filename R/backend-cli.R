@@ -66,6 +66,8 @@ backend_byte_index <- function(content) {
 }
 
 #' Convert half-open UTF-8 byte offsets against the submitted buffer
+#' @param offsets Start and end byte offsets from the CLI diagnostic.
+#' @returns (`range`) LSP range with UTF-16 character offsets.
 #' @noRd
 backend_byte_range <- function(content, offsets, index = backend_byte_index(content)) {
     bytes <- index$bytes

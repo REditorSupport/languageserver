@@ -1,3 +1,5 @@
+#' @inheritParams workspace-view
+#' @noRd
 s3_documentation <- function(workspace, result) {
     method <- result$method
     doc <- NULL
@@ -81,6 +83,9 @@ s3_argument_values <- function(result, token, parameter = NULL) {
     items
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 s3_signature_reply <- function(id, workspace, document, point, result, client_capabilities = NULL) {
     doc <- s3_documentation(workspace, result)
     description <- if (is.character(doc)) doc else if (is.list(doc)) doc$description
@@ -100,6 +105,9 @@ s3_signature_reply <- function(id, workspace, document, point, result, client_ca
     ))
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 s3_hover_reply <- function(id, workspace, document, point, result) {
     if (!check_scope(document$uri, document, point)) {
         return(NULL)
@@ -125,6 +133,8 @@ s3_hover_reply <- function(id, workspace, document, point, result) {
     )))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 s3_resolve_parameter <- function(workspace, params) {
     document <- workspace$documents$get(params$data$context_uri, NULL)
     if (is.null(document) || !identical(document$version, params$data$version) ||
@@ -144,6 +154,9 @@ s3_resolve_parameter <- function(workspace, params) {
     params
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 s3_quoted_values <- function(workspace, document, point) {
     result <- tryCatch(resolve_s3_call(document$uri, workspace, document, point), error = function(e) NULL)
     if (is.null(result)) {

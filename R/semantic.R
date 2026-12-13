@@ -143,130 +143,19 @@ local_symbol_binding_scopes <- function(data, cand_rows, cand_names, id_parent) 
     )
 }
 
-# Exclude member accesses (x$return, x@slot) and namespace-qualified symbols (pkg::return, pkg:::x)
-xml_not_qualified_symbol_xpath <- "
-    not(
-        preceding-sibling::OP-DOLLAR
-        or preceding-sibling::OP-AT
-        or preceding-sibling::NS_GET
-        or preceding-sibling::NS_GET_INT
-    )
-"
-
-# Match bare and replacement assignment receiver symbols (excluding <<- / ->> / := and member/ns RHS)
-xml_scope_local_symbols_xpath <- paste0(
-    "(
-        .//LEFT_ASSIGN[text() = '<-']/preceding-sibling::expr[1]
-        | .//EQ_ASSIGN/preceding-sibling::expr[1]
-        | .//RIGHT_ASSIGN[text() = '->']/following-sibling::expr[1]
-    )/descendant::SYMBOL[",
-    xml_not_qualified_symbol_xpath,
-    "][1]
-    | .//forcond/SYMBOL"
-)
-
-xml_superassign_target_expr_xpath <- "
-    ancestor::expr[
-        following-sibling::LEFT_ASSIGN[text() = '<<-']
-        or preceding-sibling::RIGHT_ASSIGN[text() = '->>']
-    ][1]
-"
-
-#' Resolve the nearest lexical binding kind ("formal", "local", or "none") for an XML SYMBOL
+#' Classify source reads of a function formal within its binding scope
 #' @noRd
-xml_symbol_binding_kind <- function(token_node, sym_name) {
-    if (xml_find_lgl_(token_node, paste0("boolean(", xml_superassign_target_expr_xpath, ")"))) {
-        target_expr <- xml_find_first_(token_node, xml_superassign_target_expr_xpath)
-        first_sym <- xml_find_first_(
-            target_expr,
-            paste0("descendant::SYMBOL[", xml_not_qualified_symbol_xpath, "][1]")
-        )
-        if (identical(first_sym, token_node)) {
-            if (xml_find_lgl_(target_expr, "not(ancestor::expr[FUNCTION or OP-LAMBDA])")) {
-                return("none")
-            }
-            token_node <- xml_find_first_(target_expr, "ancestor::expr[FUNCTION or OP-LAMBDA][1]")
-        }
+formal_parameter_symbol_ids <- function(data, syntax, plain_symbols) {
+    formal_rows <- syntax_query_rows(syntax, "select(r_node('SYMBOL_FORMALS')@f,
+        at=row(f), where=text(f) != '...' & text(f) != '`...`')")$at
+    if (is.null(formal_rows)) {
+        formal_rows <- which(data$token == "SYMBOL_FORMALS" & !data$text %in% c("...", "`...`"))
     }
-    ancestor_formals <- setdiff(
-        reference_symbol_names(
-            xml_text(xml_find_all_(token_node, "ancestor::expr/SYMBOL_FORMALS"))
-        ),
-        "..."
-    )
-    if (!(sym_name %in% ancestor_formals)) {
-        return("none")
-    }
-    if (xml_find_lgl_(
-        token_node,
-        "not(ancestor::expr[FUNCTION or OP-LAMBDA][2] or ancestor::expr/forcond)"
-    )) {
-        return("formal")
-    }
-    scopes <- xml_find_all_(
-        token_node,
-        "ancestor::expr[FUNCTION or OP-LAMBDA or forcond]"
-    )
-    loop_syms <- xml_find_chr_(scopes, "string(forcond/SYMBOL)")
-    is_for <- nzchar(loop_syms)
-    fn_depths <- cumsum(!is_for)
-    for (i in rev(seq_along(scopes))) {
-        if (is_for[[i]]) {
-            if (reference_symbol_names(loop_syms[[i]]) == sym_name) {
-                return("local")
-            }
-            next
-        }
-        scope_node <- scopes[[i]]
-        formal_names <- setdiff(
-            reference_symbol_names(
-                xml_text(xml_find_all_(scope_node, "SYMBOL_FORMALS"))
-            ),
-            "..."
-        )
-        if (sym_name %in% formal_names) return("formal")
-
-        local_nodes <- xml_find_all_(scope_node, xml_scope_local_symbols_xpath)
-        if (length(local_nodes)) {
-            local_names <- reference_symbol_names(xml_text(local_nodes))
-            matching_nodes <- local_nodes[local_names == sym_name]
-            if (length(matching_nodes)) {
-                not_nested_xpath <- sprintf(
-                    "not(ancestor::expr[FUNCTION or OP-LAMBDA][%d])",
-                    fn_depths[[i]] + 1L
-                )
-                if (any(xml_find_lgl_(matching_nodes, not_nested_xpath))) {
-                    return("local")
-                }
-            }
-        }
-    }
-    "none"
-}
-
-#' Parse-data ids of body symbols resolving to enclosing `SYMBOL_FORMALS`
-#' @noRd
-formal_parameter_symbol_ids <- function(data, member_or_ns_parents = NULL) {
-    formal_rows <- which(
-        data$token == "SYMBOL_FORMALS" &
-            data$parent > 0L &
-            !(data$text %in% c("...", "`...`"))
-    )
+    formal_rows <- formal_rows[data$parent[formal_rows] > 0L]
     if (!length(formal_rows)) return(integer())
     formal_names <- reference_symbol_names(data$text[formal_rows])
-
     unique_names <- unique(formal_names)
-    if (is.null(member_or_ns_parents)) {
-        member_or_ns_parents <- data$parent[
-            data$token %in% c("'$'", "'@'", "$", "@", "NS_GET", "NS_GET_INT") &
-                data$parent > 0L
-        ]
-    }
-    sym_rows <- which(
-        data$token == "SYMBOL" &
-            data$parent > 0L &
-            !(data$parent %in% member_or_ns_parents)
-    )
+    sym_rows <- plain_symbols[data$parent[plain_symbols] > 0L]
     sym_names <- reference_symbol_names(data$text[sym_rows])
     in_formals <- sym_names %in% unique_names
     cand_rows <- sym_rows[in_formals]
@@ -424,45 +313,49 @@ empty_semantic_data <- function() {
     )
 }
 
+symbol_assignment_patterns <- local({
+    target <- "r_node(c('expr','expr_or_assign_or_help'),
+        .child=r_node('SYMBOL', .prev=absent(r_node()), .next=absent(r_node()))@name)"
+    assigned <- function(op, target_side, value_side) {
+        sprintf("select(r_node(%s, %s=%s, %s=r_node()@value)@op,
+            name=row(name), value=row(value), op=row(op))", op, target_side, target, value_side)
+    }
+    c(assigned("c('LEFT_ASSIGN','EQ_ASSIGN')", ".prev_code", ".next_code"),
+        assigned("'RIGHT_ASSIGN'", ".next_code", ".prev_code"))
+})
+
 #' Parse rows for assignments to simple names
 #'
 #' The function row identifies the literal inside any parentheses, or is zero
 #' when the assignment has another value.
 #' @noRd
 symbol_assignment_rows <- function(data, syntax = NULL) {
-    if (is.null(data) || !nrow(data)) {
-        return(list(name = integer(), function_row = integer(), operator = integer()))
+    if (is.null(data) || !length(data$id)) return(list(name = integer(), function_row = integer(), operator = integer()))
+    if (is.null(syntax)) syntax <- syntax_parse_data(data)
+    left <- syntax_query_rows(syntax, symbol_assignment_patterns[[1L]])
+    right <- syntax_query_rows(syntax, symbol_assignment_patterns[[2L]])
+    if (is.null(left) || is.null(right)) return(.Call("symbol_assignment_fallback_c", syntax, PACKAGE = "languageserver"))
+    writes <- rbind(left, right)
+    writes <- writes[order(writes$op), , drop = FALSE]
+    rhs <- writes$value
+    # A parenthesized function still defines a callable binding. Process a
+    # whole layer at once, preserving the innermost function's original row.
+    pending <- seq_along(rhs)
+    while (length(pending)) {
+        wrappers <- syntax_query_rows(syntax, "select(r_node(.child=r_node(
+            .prev_code=r_node(\"'('\", .prev_code=absent(r_node())),
+            .next_code=r_node(\"')'\", .next_code=absent(r_node())))@value)@group,
+            group=row(group), value=row(value))", roots = rhs[pending])
+        if (is.null(wrappers)) return(.Call("symbol_assignment_fallback_c", syntax, PACKAGE = "languageserver"))
+        at <- match(rhs[pending], wrappers$group)
+        pending <- pending[!is.na(at)]
+        rhs[pending] <- wrappers$value[stats::na.omit(at)]
     }
-    .Call("symbol_assignment_rows_c", data, syntax, PACKAGE = "languageserver")
-}
-
-xml_function_assignment_rhs_xpath <- "
-    (
-        parent::expr[count(*) = 1 and (following-sibling::LEFT_ASSIGN or following-sibling::EQ_ASSIGN)]/following-sibling::expr
-        | parent::expr[count(*) = 1]/preceding-sibling::RIGHT_ASSIGN/preceding-sibling::expr
-    )[FUNCTION or OP-LAMBDA or (OP-LEFT-PAREN and not(OP-LEFT-PAREN/preceding-sibling::expr))]
-"
-
-#' Whether an XML SYMBOL is assigned `function()` or `\()`
-#' @noRd
-xml_symbol_is_function_assignment <- function(node) {
-    if (xml_find_lgl_(node, paste0("not(", xml_function_assignment_rhs_xpath, ")"))) {
-        return(FALSE)
-    }
-    rhs <- xml_find_first_(node, xml_function_assignment_rhs_xpath)
-    repeat {
-        if (xml_find_lgl_(rhs, "boolean(FUNCTION or OP-LAMBDA)")) {
-            return(TRUE)
-        }
-        children <- xml_find_all_(rhs, "*[not(self::COMMENT)]")
-        if (length(children) != 3L) {
-            return(FALSE)
-        }
-        if (!identical(xml_name(children[c(1L, 3L)]), c("OP-LEFT-PAREN", "OP-RIGHT-PAREN"))) {
-            return(FALSE)
-        }
-        rhs <- children[[2L]]
-    }
+    functions <- syntax_query_rows(syntax,
+        "select(r_node(.child=r_node(.text=c('function', '\\\\')))@fn, fn=row(fn))", roots = rhs)$fn
+    if (is.null(functions)) return(.Call("symbol_assignment_fallback_c", syntax, PACKAGE = "languageserver"))
+    rhs[!rhs %in% functions] <- 0L
+    list(name = writes$name, function_row = rhs, operator = writes$op)
 }
 
 class_semantic_types <- function(cls) {
@@ -590,13 +483,18 @@ semantic_parse_data <- function(data, content, syntax = NULL,
         0L
     ))
 
-    member_or_ns_parents <- data$parent[
-        data$token %in% c("'$'", "'@'", "$", "@", "NS_GET", "NS_GET_INT") &
-            data$parent > 0L
-    ]
-    is_return <- tok == "SYMBOL_FUNCTION_CALL" &
-        txt == "return" &
-        !(row_parents %in% member_or_ns_parents)
+    if (is.null(syntax)) syntax <- syntax_parse_data(data)
+    access <- syntax_query_rows(syntax, "select(r_node(c(\"'$'\", \"'@'\", '$', '@', 'NS_GET', 'NS_GET_INT'),
+        .parent=r_node()@owner)@op, owner=row(owner), op=row(op))")
+    if (is.null(access)) {
+        ops <- which(data$token %in% c("'$'", "'@'", "$", "@", "NS_GET", "NS_GET_INT") & syntax$parent_row > 0L)
+        access <- list(owner = syntax$parent_row[ops], op = ops)
+    }
+    member_or_ns_parents <- data$id[access$owner]
+    plain <- syntax_query_rows(syntax, "select(r_node('SYMBOL')@s, at=row(s))")$at
+    if (is.null(plain)) plain <- which(data$token == "SYMBOL")
+    plain <- plain[!data$parent[plain] %in% member_or_ns_parents]
+    is_return <- tok == "SYMBOL_FUNCTION_CALL" & txt == "return" & !(row_parents %in% member_or_ns_parents)
     types[is_return] <- SemanticTokenTypes$keyword
 
     is_null_or_placeholder <- tok %in% c("NULL_CONST", "PLACEHOLDER")
@@ -609,7 +507,7 @@ semantic_parse_data <- function(data, content, syntax = NULL,
     is_na_inf <- tok == "NUM_CONST" & txt %in% semantic_numeric_builtin_constants
     modifiers[is_na_inf] <- semantic_readonly_default_modifier
     plain_sym <- tok == "SYMBOL" & !(row_parents %in% member_or_ns_parents)
-    param_sym_ids <- formal_parameter_symbol_ids(data, member_or_ns_parents)
+    param_sym_ids <- formal_parameter_symbol_ids(data, syntax, plain)
     if (length(param_sym_ids)) {
         is_param_ref <- plain_sym & (row_ids %in% param_sym_ids)
         types[is_param_ref] <- SemanticTokenTypes$parameter
@@ -625,7 +523,7 @@ semantic_parse_data <- function(data, content, syntax = NULL,
         modifiers[fun_lhs] <- semantic_declaration_modifier
     }
 
-    member_parents <- data$parent[data$token %in% c("'$'", "'@'")]
+    member_parents <- data$id[access$owner[data$token[access$op] %in% c("'$'", "'@'")]]
     keys <- row_parents %in% member_parents
     types[keys & tok == "SYMBOL"] <- SemanticTokenTypes$property
     types[keys & tok == "SYMBOL_FUNCTION_CALL"] <- SemanticTokenTypes$method
@@ -817,8 +715,6 @@ semantic_xml_token_types <- c(
     `OP-LAMBDA` = SemanticTokenTypes$keyword
 )
 
-semantic_tokens_xpath <- paste0("//", names(semantic_xml_token_types), collapse = " | ")
-
 #' Get semantic token type for an XML token
 #'
 #' Maps R parser token names to LSP semantic token types
@@ -831,174 +727,33 @@ get_token_type <- function(token_name) {
 #' Extract semantic tokens from a document
 #'
 #' Analyzes the parse tree and extracts all semantic tokens from a document
+#' @inheritParams server-objects
 #' @noRd
 extract_semantic_tokens <- function(uri, workspace, document, range = NULL) {
     parse_data <- workspace$get_parse_data(uri)
     if (is.null(parse_data)) return(list())
-    data <- if (!is.null(parse_data$semantic_data)) {
+    if (!is.null(parse_data$semantic_data)) {
         view <- semantic_interpolation_view(workspace, document, parse_data, semantic_interpolation_config(parse_data))
-        semantic_interpolation_data(parse_data, view, workspace, document, range)
+        data <- semantic_interpolation_data(parse_data, view, workspace, document, range)
     } else {
-        xdoc <- parse_data_xml(parse_data)
-        if (is.null(xdoc)) return(list())
-        semantic_legacy_interpolation(workspace, document, parse_data, range)
-    }
-    if (!is.null(data)) {
-        if (!length(data$lines)) return(list())
-        return(lapply(seq_along(data$lines), function(i) {
-            list(
-                line = data$lines[[i]],
-                col = data$cols[[i]],
-                length = data$lengths[[i]],
-                tokenType = data$types[[i]],
-                tokenModifiers = data$modifiers[[i]]
-            )
-        }))
-    }
-
-    # Older parse snapshots can carry XML alone. Recover declaration roles
-    # only when the snapshot contains an actual class helper.
-    classes <- parse_data$class_data$declarations
-    if (is.null(classes) && any(grepl("R6Class|set(Class|RefClass|Generic|Method)|new_class", document$content))) {
-        source <- if (document$is_rmarkdown) literate_provider_content(document$content, document$regions)$content else
-            normalize_parse_content(document$content)
-        expr <- parse_provider_projection(source)
-        if (!is.null(expr)) classes <- class_source_declarations(syntax_parse_data(utils::getParseData(expr)), source, uri)
-    }
-    roles <- new.env(parent = emptyenv(), hash = TRUE)
-    for (cls in classes) {
-        selections <- c(list(cls$selectionRange), lapply(cls$children, `[[`, "selectionRange"))
-        kinds <- class_semantic_types(cls)
-        for (i in seq_along(kinds)) {
-            start <- selections[[i]]$start
-            roles[[paste(start$line, start$character)]] <- kinds[[i]]
+        if (is.null(parse_data_xml(parse_data))) return(list())
+        data <- semantic_legacy_interpolation(workspace, document, parse_data, range)
+        if (is.null(data)) {
+            s <- refactor_syntax(parse_data)
+            if (is.null(s)) return(list())
+            raw <- list2DF(s[c("id", "token", "text", "terminal", "line1", "col1", "line2", "col2")])
+            raw$parent <- c(0L, s$id)[s$parent_row + 1L]
+            # The XML OP-EXPONENT tag represents both R power spellings.
+            raw$token[raw$token == "'**'"] <- "'^'"
+            # The XML may describe a longer, previously accepted document.
+            lines <- if (any(raw$line2 > document$nline)) seq_len(document$nline) - 1L
+            data <- semantic_parse_data(raw, document$content, s, only_lines = lines,
+                classes = parse_data$class_data$declarations)
+            if (!is.null(range)) data <- semantic_data_for_range(data, range)
         }
     }
-
-    # Get all token elements from the parse tree
-    token_elements <- xml_find_all_(xdoc, semantic_tokens_xpath)
-
-    if (length(token_elements) == 0) {
-        return(list())
-    }
-
-    end_pos <- NULL
-    if (!is.null(range)) {
-        end_pos <- document$from_lsp_position(range$end)
-    }
-
-    tokens <- list()
-    idx <- 0L
-
-    # Process each token
-    for (token_node in token_elements) {
-        token_name <- xml_name(token_node)
-        tok_text <- xml_text(token_node)
-
-        line1 <- as.integer(xml_attr(token_node, "line1"))
-        col1 <- as.integer(xml_attr(token_node, "col1"))
-        line2 <- as.integer(xml_attr(token_node, "line2"))
-        col2 <- as.integer(xml_attr(token_node, "col2"))
-
-        # Skip if outside range (if range was specified)
-        if (!is.null(end_pos) && line1 > end_pos$row + 1) {
-            next
-        }
-
-        line_text <- if (line1 <= length(document$content)) document$content[line1] else ""
-
-        if (token_name == "COMMENT" && startsWith(tok_text, "#'")) {
-            spans <- roxygen_comment_spans(tok_text, col1 - 1L)
-            n_spans <- length(spans$starts)
-            utf16_cols <- code_point_to_unit(
-                line_text,
-                c(spans$starts, spans$ends)
-            )
-            for (k in seq_len(n_spans)) {
-                token_col <- utf16_cols[[k]]
-                token_length <- utf16_cols[[n_spans + k]] - token_col
-                idx <- idx + 1L
-                tokens[[idx]] <- list(
-                    line = as.integer(line1 - 1L),
-                    col = as.integer(token_col),
-                    length = as.integer(token_length),
-                    tokenType = as.integer(spans$types[[k]]),
-                    tokenModifiers = as.integer(semantic_documentation_modifier)
-                )
-            }
-            next
-        }
-
-        token_type <- get_token_type(token_name)
-        modifiers <- 0L
-
-        # Determine types and modifiers based on context
-        if (token_name == "SYMBOL") {
-            if (xml_symbol_is_function_assignment(token_node)) {
-                token_type <- SemanticTokenTypes[["function"]]
-                modifiers <- semantic_declaration_modifier
-            } else if (xml_find_lgl_(token_node, xml_not_qualified_symbol_xpath)) {
-                if (is_semantic_ellipsis_symbol(tok_text)) {
-                    token_type <- SemanticTokenTypes$variable
-                    modifiers <- semantic_readonly_default_modifier
-                } else {
-                    sym_name <- reference_symbol_names(tok_text)
-                    if (identical(xml_symbol_binding_kind(token_node, sym_name), "formal")) {
-                        token_type <- SemanticTokenTypes$parameter
-                    }
-                }
-            }
-        } else if (token_name == "SYMBOL_FUNCTION_CALL") {
-            if (identical(tok_text, "return") && xml_find_lgl_(token_node, xml_not_qualified_symbol_xpath)) {
-                token_type <- SemanticTokenTypes$keyword
-            }
-        } else if (token_name == "SYMBOL_FORMALS") {
-            modifiers <- semantic_declaration_modifier
-        } else if (token_name %in% c("NULL_CONST", "PLACEHOLDER")) {
-            modifiers <- semantic_readonly_default_modifier
-        } else if (token_name == "NUM_CONST") {
-            if (tok_text %in% semantic_boolean_constants) {
-                token_type <- SemanticTokenTypes$keyword
-                modifiers <- semantic_readonly_default_modifier
-            } else if (tok_text %in% semantic_numeric_builtin_constants) {
-                modifiers <- semantic_readonly_default_modifier
-            }
-        }
-
-        if (token_name %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL") &&
-                xml_find_lgl_(token_node, "boolean(preceding-sibling::OP-DOLLAR | preceding-sibling::OP-AT)")) {
-            token_type <- if (token_name == "SYMBOL_FUNCTION_CALL") SemanticTokenTypes$method else SemanticTokenTypes$property
-        }
-
-        # Convert positions to UTF-16 code units for LSP
-        # Parse data uses 1-based code point positions, LSP uses 0-based UTF-16 units
-        utf16_cols <- code_point_to_unit(line_text, c(col1 - 1, col2))
-        token_col <- utf16_cols[1]
-        token_length <- utf16_cols[2] - utf16_cols[1]
-        if (length(classes) && token_name %in% c("SYMBOL", "SYMBOL_SUB")) {
-            role <- roles[[paste(line1 - 1L, token_col)]]
-            if (!is.null(role)) {
-                token_type <- role
-                modifiers <- semantic_declaration_modifier
-            }
-        }
-
-
-        idx <- idx + 1L
-        tokens[[idx]] <- list(
-            line = as.integer(line1 - 1),  # Convert to 0-based, ensure integer
-            col = as.integer(token_col),   # UTF-16 code units, ensure integer
-            length = as.integer(token_length),  # UTF-16 code units, ensure integer
-            tokenType = as.integer(token_type),      # Ensure integer
-            tokenModifiers = as.integer(modifiers)   # Ensure integer
-        )
-    }
-
-    if (idx == 0L) {
-        return(list())
-    }
-
-    tokens
+    lapply(seq_along(data$lines), function(i) list(line = data$lines[[i]], col = data$cols[[i]],
+        length = data$lengths[[i]], tokenType = data$types[[i]], tokenModifiers = data$modifiers[[i]]))
 }
 
 #' Encode semantic tokens in LSP format
@@ -1063,6 +818,7 @@ semantic_result_id <- function(parsed) {
 #' The response to a textDocument/semanticTokens/full Request
 #'
 #' Returns semantic tokens for the entire document
+#' @inheritParams server-objects
 #' @noRd
 semantic_tokens_full_reply <- function(id, uri, workspace, document) {
     logger$info("semantic_tokens_full: ", uri)
@@ -1093,9 +849,12 @@ semantic_tokens_full_reply <- function(id, uri, workspace, document) {
 
 # A simple final-line edit cannot change the classification of a completed
 # preceding R statement. Reuse those tokens while the structural worker runs.
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @noRd
 semantic_tokens_after_tail_edit <- function(parsed, document, request_range = NULL, workspace = NULL,
     config = semantic_interpolation_config(parsed)) {
-    line <- document$semantic_edit_line
+    line <- document_tail_edit_line(document)
     syntax <- parsed$syntax_data
     if (is.null(line) || is.null(syntax) || is.null(parsed$semantic_data) || isTRUE(parsed$has_line_directive)) return(NULL)
     missing <- parsed$partial_incomplete_lines
@@ -1154,32 +913,176 @@ semantic_tokens_after_tail_edit <- function(parsed, document, request_range = NU
     c(before, suffix)
 }
 
+semantic_read_tokens <- function(parsed, edit, request_range = NULL) {
+    if (is.null(edit)) return(NULL)
+    if (!edit$standalone && (length(parsed$class_data$declarations) || !is.null(parsed$semantic_result_id))) return(NULL)
+    data <- parsed$semantic_data
+    if (!length(data$lines)) return(NULL)
+    rows <- range_line_indices(data$lines, edit$row, edit$row)
+    i <- rows[data$cols[rows] == edit$col & data$lengths[rows] == edit$old_width]
+    if (length(i) != 1L || i != rows[[length(rows)]]) return(NULL)
+    if (is.null(request_range)) {
+        encoded <- data$encoded
+        if (edit$width != edit$old_width) encoded[(i - 1) * 5 + 3] <- edit$width
+        return(encoded)
+    }
+    .Call("semantic_read_range_c", data,
+        as.integer(c(request_range$start$line, request_range$start$character)),
+        as.integer(c(request_range$end$line, request_range$end$character)),
+        as.integer(c(i, edit$width)), PACKAGE = "languageserver")$encoded
+}
+
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @noRd
 semantic_pending_full <- function(parsed, document, workspace = NULL) {
-    if (is.null(document$semantic_edit_line)) return(NULL)
+    edit <- document_read_edit(document, parsed)
+    if (is.null(edit) && is.null(document_tail_edit_line(document))) return(NULL)
+    if (!class_s7_exports_current(parsed$class_data$declarations)) return(NULL)
     pending <- document$pending_semantic_result
     config <- semantic_interpolation_config(parsed)
     context <- semantic_interpolation_context(workspace, document, config)
     if (!is.null(pending) && identical(pending$version, document$version) && identical(pending$context, context)) return(pending$result)
-    encoded <- semantic_tokens_after_tail_edit(parsed, document, workspace = workspace, config = config)
+    encoded <- if (is.null(config)) semantic_read_tokens(parsed, edit)
+    if (is.null(encoded)) encoded <- semantic_tokens_after_tail_edit(parsed, document, workspace = workspace, config = config)
     if (is.null(encoded)) return(NULL)
     id <- get_content_hash(parse_cache_content(document$content))
-    if (!is.null(config)) id <- digest::digest(list(id, encoded), algo = "xxhash64")
+    if (!is.null(config) || !is.null(parsed$semantic_result_id)) id <- digest::digest(list(id, encoded), algo = "xxhash64")
     result <- list(data = encoded, resultId = id)
     document$pending_semantic_result <- list(version = document$version, context = context, result = result)
     result
 }
 
+# Verify using the accepted R index that the previous text occupied one
+# complete root or direct brace statement. Matching the full physical range
+# excludes strings, continued assignments, and argument subexpressions.
+read_statement_row <- function(parsed, text, row) {
+    if (nchar(text, type = "bytes") > 4096L ||
+            !grepl("^[[:alnum:]_.+*/^[:blank:]-]+$", text)) return(0L)
+    first <- as.integer(regexpr("[^[:blank:]]", text))
+    if (first < 1L) return(0L)
+    last <- nchar(sub("[[:blank:]]+$", "", text))
+    syntax <- parsed$syntax_data
+    node <- navigation_token(parsed, row + 1L, first, prefer_start = TRUE)
+    for (depth in seq_len(64L)) {
+        if (!length(node) || !node || syntax$line1[[node]] != row + 1L ||
+                syntax$line2[[node]] != row + 1L) return(0L)
+        parent <- syntax$parent_row[[node]]
+        if (syntax$token[[node]] == "expr" && syntax$col1[[node]] == first && syntax$col2[[node]] == last) {
+            if (!parent || syntax$token[[syntax$children[[syntax$child_start[[parent]]]]]] == "'{'") return(node)
+        }
+        node <- parent
+    }
+    0L
+}
+
+semantic_read_scope <- function(parsed, text, row) {
+    node <- read_statement_row(parsed, text, row)
+    if (!node) return(NULL)
+    syntax <- parsed$syntax_data
+    parent <- syntax$parent_row[[node]]
+    # In a large file the changed line can be parsed independently once we
+    # know the original statement boundary and the formals in scope. Other
+    # ancestors can introduce a loop variable, a nested scope or a mask.
+    formals <- NULL
+    for (depth in seq_len(64L)) {
+        if (!parent) return(if (is.null(formals)) character() else formals)
+        start <- syntax$child_start[[parent]]
+        head <- syntax$token[[syntax$children[[start]]]]
+        if (head %in% c("FUNCTION", "'\\\\'")) {
+            if (!is.null(formals) || syntax$child_end[[parent]] - start > 256L) return(NULL)
+            children <- syntax_children(syntax, parent)
+            formals <- syntax$text[children[syntax$token[children] == "SYMBOL_FORMALS"]]
+            if (sum(nchar(formals, type = "bytes")) > 4096L) return(NULL)
+        } else if (head != "'{'") {
+            if (syntax$child_end[[parent]] - start != 2L) return(NULL)
+            children <- syntax_children(syntax, parent)
+            if (children[[3L]] != node || !syntax$text[[children[[2L]]]] %in% c("<-", "=") ||
+                    is.null(formals)) return(NULL)
+        }
+        node <- parent
+        parent <- syntax$parent_row[[node]]
+    }
+    NULL
+}
+
+# Parse the changed read with the formals of its verified enclosing scope.
+# The resulting token spans use the editor's UTF-16 columns.
+tree_read_fragment <- function(text, scope) {
+    if (nchar(text, type = "bytes") > 4096L) return(NULL)
+    fragment <- if (length(scope)) c(paste0("function(", paste(scope, collapse = ","), ") {"), text, "}") else text
+    tree <- tree_sitter_foreground(fragment)
+    if (is.null(tree)) return(NULL)
+    on.exit(tree_sitter_release(list(tree)))
+    .Call("ls_tree_read_expression", tree, as.integer(length(scope) > 0L), PACKAGE = "languageserver")
+}
+
+# Serve a bounded row from the current tree. Only merge neighboring rows
+# from an accepted snapshot when the edit preserved their semantic context.
+semantic_tree_range <- function(document, parsed, range) {
+    if (!isTRUE(document$is_open) || document$is_rmarkdown || isTRUE(parsed$has_line_directive) ||
+            isTRUE(parsed$parse_error) || !is.null(document$superseded_parse_data)) return(NULL)
+    row <- document$single_edit_line
+    first <- range$start$line
+    last <- range$end$line - as.integer(range$end$character == 0L)
+    one_line <- identical(as.integer(first), as.integer(last))
+    if (is.null(row)) {
+        if (!one_line || !is.null(parsed)) return(NULL)
+        row <- as.integer(first)
+    }
+    if (row < 0L || row >= document$nline) return(NULL)
+    text <- document$line0(row)
+    if (nchar(text, type = "bytes") > 4096L) return(NULL)
+    scope <- if (!is.null(parsed$syntax_data) && identical(parsed, document$parse_data)) {
+        semantic_read_scope(parsed, document$parsed_content[[row + 1L]], row)
+    }
+    if (!is.null(scope)) {
+        spans <- tree_read_fragment(text, scope)
+    } else {
+        if (!one_line || first != row) return(NULL)
+        session <- document_tree_session(document, row)
+        if (is.null(session)) return(NULL)
+        spans <- .Call("ls_tree_read_expression", session$tree, session$row, PACKAGE = "languageserver")
+    }
+    if (is.null(spans)) return(NULL)
+    legend <- unlist(SemanticTokenTypes[c("variable", "parameter", "number", "operator")], use.names = FALSE)
+    tokens <- list(lines = rep.int(row, ncol(spans)), cols = spans[1L, ], lengths = spans[2L, ],
+        types = legend[spans[3L, ] + 1L], modifiers = integer(ncol(spans)), encoded = NULL)
+    current <- semantic_data_for_range(tokens, range)
+    if (one_line && first == row) return(current$encoded)
+    if (is.null(scope) || length(parsed$class_data$declarations) || !is.null(parsed$semantic_result_id) ||
+            last - first > 256L) return(NULL)
+    bounds <- .Call("range_line_bounds_c", parsed$semantic_data$lines, as.integer(first), as.integer(last),
+        PACKAGE = "languageserver")
+    if (diff(bounds) > 4096L) return(NULL)
+    accepted <- semantic_data_for_range(parsed$semantic_data, range)
+    merge_partial_tokens(accepted, current, row)$encoded
+}
+
 #' The response to a textDocument/semanticTokens/range Request
 #'
 #' Returns semantic tokens for a specific range in the document
+#' @inheritParams server-objects
 #' @noRd
 semantic_tokens_range_reply <- function(id, uri, workspace, document, range) {
     logger$info("semantic_tokens_range: ", uri)
 
     parse_data <- workspace$get_parse_data(uri)
-    if (is.null(parse_data)) return(NULL)
+    if (is.null(parse_data)) {
+        encoded <- semantic_tree_range(document, NULL, range)
+        if (is.null(encoded)) return(NULL)
+        return(Response$new(id, result = list(data = encoded)))
+    }
     if (!is.null(parse_data$version) && parse_data$version != document$version) {
-        encoded <- semantic_tokens_after_tail_edit(parse_data, document, range, workspace)
+        if (!class_s7_exports_current(parse_data$class_data$declarations)) return(NULL)
+        config <- semantic_interpolation_config(parse_data)
+        encoded <- if (is.null(config)) {
+            semantic_tree_range(document, parse_data, range)
+        }
+        if (is.null(encoded) && is.null(config)) {
+            encoded <- semantic_read_tokens(parse_data, document_read_edit(document, parse_data), range)
+        }
+        if (is.null(encoded)) encoded <- semantic_tokens_after_tail_edit(parse_data, document, range, workspace, config)
         if (is.null(encoded)) return(NULL)
         return(Response$new(id, result = list(data = encoded)))
     }
@@ -1201,6 +1104,7 @@ semantic_tokens_range_reply <- function(id, uri, workspace, document, range) {
 }
 
 #' The response to a textDocument/semanticTokens/full/delta Request
+#' @inheritParams server-objects
 #' @noRd
 semantic_tokens_delta_reply <- function(id, uri, workspace, document,
     previous_result_id) {

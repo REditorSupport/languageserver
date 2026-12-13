@@ -207,7 +207,7 @@ test_that("temporary diagnostics filtering resolves aliases after files disappea
 })
 
 test_that("a failed package parse retries after task cleanup and restores readiness", {
-    lifecycle_settings(index_persistent_cache = FALSE, diagnostics = TRUE)
+    lifecycle_settings(index_mode = "full", index_persistent_cache = FALSE, diagnostics = TRUE)
     root <- withr::local_tempdir()
     dir.create(file.path(root, "R"))
     writeLines("Package: retryfixture", file.path(root, "DESCRIPTION"))
@@ -326,7 +326,7 @@ test_that("repeated parse failures settle without replacing an unsaved buffer", 
 })
 
 test_that("failed closed package parses recover after a file change", {
-    lifecycle_settings(index_persistent_cache = FALSE, diagnostics = TRUE)
+    lifecycle_settings(index_mode = "full", index_persistent_cache = FALSE, diagnostics = TRUE)
     root <- withr::local_tempdir()
     dir.create(file.path(root, "R"))
     writeLines("Package: failedfixture", file.path(root, "DESCRIPTION"))
@@ -549,7 +549,9 @@ test_that("closing an external buffer before parsing cancels its waiting request
     server <- LifecycleServer$new(withr::local_tempdir())
     uri <- path_to_uri(tempfile(fileext = ".r"))
     params <- list(textDocument = list(uri = uri))
-    content <- 'color <- function() "red"'
+    # Complete source can answer both outline and color from the retained
+    # tree. A missing call delimiter keeps both requests waiting on recovery.
+    content <- 'assign("color", function() "red"'
     text_document_did_open(server, list(textDocument = list(
         uri = uri, languageId = "r", version = 1L, text = content)))
     task <- server$parse_task_manager$tasks$get(uri)

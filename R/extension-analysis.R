@@ -2,35 +2,20 @@
 # The host keeps parser row numbers, position encodings and document caches private.
 extension_infix <- c("+", "-", "*", "/", "^", "%%", "%/%", ">", "<", ">=", "<=", "==", "!=", "&", "|")
 
-extension_call_view <- function(s, node, binding = NULL) {
-    if (!length(node) || !node || s$token[[node]] != "expr") return(NULL)
-    # Cap allocation before grouping or decoding an exceptionally wide call.
-    if (s$child_end[[node]] - s$child_start[[node]] > 1024L) return(NULL)
-    call <- syntax_call_arguments(s, node, member = TRUE)
-    if (is.null(call)) {
-        parts <- syntax_children(s, node)
-        parts <- parts[s$token[parts] != "COMMENT"]
-        if (length(parts) == 3L && s$text[[parts[[1L]]]] == "(" && s$text[[parts[[3L]]]] == ")") {
-            name <- "("
-            values <- parts[[2L]]
-        } else if (length(parts) == 3L && s$text[[parts[[2L]]]] %in% extension_infix) {
-            name <- s$text[[parts[[2L]]]]
-            values <- parts[c(1L, 3L)]
-        } else {
-            return(NULL)
-        }
-        call <- list(name = name, values = stats::setNames(values, rep("", length(values))),
-            tags = integer(length(values)))
+extension_call_view <- function(tree, node, binding = NULL) {
+    call <- spec_call(tree, node)
+    if (is.null(call)) return(NULL)
+    if (call$kind == "operator") {
+        if (!call$name %in% c("(", extension_infix)) return(NULL)
+        # The callback API exposes infix expressions as calls on their operands.
+        call$receiver <- NULL
     }
-    if (!is.null(binding)) {
-        operator <- if (!is.null(call$receiver)) "$" else if (!is.null(call$package)) "::" else call$name
-        if (operator %in% c("$", "::", "(", extension_infix) && binding(operator, node) != 0L) return(NULL)
-    }
-    args <- lapply(seq_along(call$values), function(i) {
-        list(name = names(call$values)[[i]], node = if (call$values[[i]]) unname(call$values[[i]]),
-            tag = if (call$tags[[i]]) call$tags[[i]])
-    })
-    list(name = call$name, node = node, package = call$package, receiver = call$receiver, args = args)
+    operator <- if (!is.null(call$receiver)) "$" else if (!is.null(call$package)) "::" else call$name
+    if (!is.null(binding) && operator %in% c("$", "::", "(", extension_infix) &&
+            binding(operator, node) != 0L) return(NULL)
+    call$args <- lapply(call$args, function(arg) list(name = arg$name,
+        node = if (arg$node) arg$node, tag = if (arg$tag) arg$tag))
+    call[c("name", "node", "package", "receiver", "args")]
 }
 
 extension_selector_indices <- function(providers, name, qualified = FALSE) {
@@ -92,30 +77,27 @@ extension_repair_site <- function(document, point, providers) {
     expr <- tryCatch(parse(text = source, keep.source = TRUE), error = function(e) NULL)
     if (is.null(expr)) return(NULL)
     s <- syntax_parse_data(utils::getParseData(expr))
-    list(syntax_data = s, navigation_data = navigation_parse_data(s), open = !key$closed,
+    list(syntax_data = s, navigation_data = navigation_parse_data(s), open = !key$closed, extension_source = source,
         member_data = document$parse_data$member_data, reference_index = document$parse_data$reference_index)
 }
 
-extension_ancestor_calls <- function(s, node, binding) {
+extension_ancestor_calls <- function(tree, site, binding) {
     result <- list()
+    id <- tree$ids[[site]]
     for (depth in seq_len(64L)) {
-        child <- node
-        node <- s$parent_row[[node]]
-        if (!node) return(result)
-        begin <- s$children[[s$child_start[[node]]]]
-        if (s$function_close[[node]] || (begin && s$token[[begin]] %in% c("'{'", "IF", "FOR", "WHILE", "REPEAT"))) break
-        # An outer verb provides argument context. A method applied to the
-        # expression itself (e.g. expr$sum()) does not enclose an argument.
-        view <- extension_call_view(s, node, binding)
-        if (is.null(view)) {
-            if (s$child_end[[node]] - s$child_start[[node]] == 2L) {
-                parts <- syntax_children(s, node)
-                if (child == parts[[1L]] && s$token[[parts[[2L]]]] == "'$'" && binding("$", node) == 0L) next
-            }
-            break
-        } else if (any(vapply(view$args, function(arg) identical(arg$node, child), logical(1L)))) {
-            result[[length(result) + 1L]] <- view
-        } else if (is.null(view$receiver) || child != begin) break
+        if (!id) break
+        child_role <- tree$roles[[id]]
+        id <- tree$parents[[id]]
+        if (!id) break
+        kind <- tree$kinds[[id]]
+        if (kind == "argument") next
+        if (kind == "member" && child_role == "receiver" && tree$spellings[[id]] == "$" &&
+                binding("$", tree$rows[[id]]) == 0L) next
+        view <- extension_call_view(tree, tree$rows[[id]], binding)
+        if (is.null(view)) break
+        if (kind == "call" && child_role == "callee") {
+            if (is.null(view$receiver)) break
+        } else result[[length(result) + 1L]] <- view
     }
     result
 }
@@ -218,7 +200,7 @@ extension_binding_written <- function(parsed, scope_at) {
     }
 }
 
-extension_context <- function(workspace, document, parsed, provider, binding, written) {
+extension_context <- function(workspace, document, parsed, tree, provider, binding, written) {
     s <- parsed$syntax_data
     memo <- new.env(parent = emptyenv())
     remaining <- 128L
@@ -229,7 +211,7 @@ extension_context <- function(workspace, document, parsed, provider, binding, wr
         remaining <<- remaining - 1L
         # Install an unknown result first so a callback may query its own node.
         memo[[key]] <- NULL
-        call <- extension_call_view(s, node, binding)
+        call <- extension_call_view(tree, node, binding)
         if (!is.null(call)) {
             value <- provider$infer_call(call, ctx)
             # Intermediate facts stay private to this callback chain. A
@@ -247,11 +229,12 @@ extension_context <- function(workspace, document, parsed, provider, binding, wr
     }
     is_root <- function(node, name, depth = 0L) {
         if (!length(node) || !node || depth > 16L || !isTRUE(name %in% provider$roots)) return(FALSE)
-        parts <- syntax_children(s, node)
-        if (length(parts) == 3L && s$token[[parts[[2L]]]] == "NS_GET") {
-            return(identical(class_token_text(s$text[[parts[[1L]]]]), provider$target) &&
-                    identical(class_token_text(s$text[[parts[[3L]]]]), name) &&
-                    binding("::", parts[[2L]]) == 0L)
+        id <- tree$ids[[node]]
+        if (id && tree$kinds[[id]] == "namespace" && tree$spellings[[id]] == "::") {
+            parts <- spec_children(tree, id)
+            return(identical(class_token_text(tree$spellings[[parts[[1L]]]]), provider$target) &&
+                    identical(class_token_text(tree$spellings[[parts[[2L]]]]), name) &&
+                    binding("::", tree$tokens[[id]]) == 0L)
         }
         id <- class_literal_row(s, node, "SYMBOL")
         if (!id) return(FALSE)
@@ -261,7 +244,7 @@ extension_context <- function(workspace, document, parsed, provider, binding, wr
         rhs == 0L && identical(symbol, name) &&
             extension_attached_root(workspace, document, parsed, binding, provider$target, name, id)
     }
-    ctx <- list(call = function(node) extension_call_view(s, node, binding), is_root = is_root, infer = inferred,
+    ctx <- list(call = function(node) extension_call_view(tree, node, binding), is_root = is_root, infer = inferred,
         is_scalar = function(node) class_literal_row(s, node, c("STR_CONST", "NUM_CONST")) != 0L,
         literal = function(node) {
             id <- class_literal_row(s, node, "STR_CONST")
@@ -325,14 +308,20 @@ extension_analyze_site <- function(workspace, document, point, providers) {
     }
     s <- parsed$syntax_data
     if (!row || s$token[[row]] != "STR_CONST") return(NULL)
-    arg <- s$parent_row[[row]]
-    node <- s$parent_row[[arg]]
-    if (!node) return(NULL)
-    head <- syntax_children(s, s$children[[s$child_start[[node]]]])
-    if (length(head) != 3L || !s$token[[head[[2L]]]] %in% c("'$'", "NS_GET")) return(NULL)
-    qualified <- s$token[[head[[2L]]]] == "NS_GET"
-    name <- class_token_text(s$text[[head[[3L]]]])
-    indices <- extension_selector_indices(providers, name, qualified)
+    tree <- spec_query_structure(document, parsed)
+    if (is.null(tree)) return(NULL)
+    leaf <- tree$ids[[row]]
+    if (!leaf || tree$roles[[leaf]] != "value") return(NULL)
+    slot <- tree$parents[[leaf]]
+    if (!slot || tree$kinds[[slot]] != "argument") return(NULL)
+    owner <- tree$parents[[slot]]
+    if (!owner || tree$kinds[[owner]] != "call") return(NULL)
+    node <- tree$rows[[owner]]
+    arg <- tree$rows[[leaf]]
+    call <- extension_call_view(tree, node)
+    if (is.null(call) || (is.null(call$receiver) && is.null(call$package))) return(NULL)
+    qualified <- !is.null(call$package)
+    indices <- extension_selector_indices(providers, call$name, qualified)
     if (!length(indices)) return(NULL)
     token <- extension_reference_token(document, point, s, row, open)
     if (is.null(token)) return(NULL)
@@ -342,8 +331,6 @@ extension_analyze_site <- function(workspace, document, point, providers) {
     key <- paste(s$line1[[row]], s$col1[[row]], sep = ":")
     cached <- analysis_cache_get(cache, key)
     if (cached$hit) return(if (!is.null(cached$value)) list(schema = cached$value, token = token))
-    call <- extension_call_view(s, node)
-    if (is.null(call)) return(NULL)
     argument <- which(vapply(call$args, function(a) identical(a$node, arg), logical(1L)))
     if (length(argument) != 1L) return(NULL)
     # The worker strips its full per-row scope array from serialized snapshots.
@@ -359,15 +346,15 @@ extension_analyze_site <- function(workspace, document, point, providers) {
         if (length(parsed$navigation_data$by_name[[name]]) > 256L) return(-1L)
         lookup(name, at)
     }
-    if (binding(if (qualified) "::" else "$", head[[2L]]) != 0L) return(NULL)
-    site <- list(call = call, ancestors = extension_ancestor_calls(s, node, binding), argument = argument)
+    if (binding(if (qualified) "::" else "$", tree$tokens[[spec_children(tree, owner)[[1L]]]]) != 0L) return(NULL)
+    site <- list(call = call, ancestors = extension_ancestor_calls(tree, node, binding), argument = argument)
     schema <- NULL
     written <- extension_binding_written(parsed, scope_at)
     for (i in indices) {
         provider <- providers[[i]]
         if (qualified && !identical(call$package, provider$target)) next
         value <- tryCatch({
-            ctx <- extension_context(workspace, document, parsed, provider, binding, written)
+            ctx <- extension_context(workspace, document, parsed, tree, provider, binding, written)
             owns <- qualified || any(vapply(provider$roots, function(root) ctx$is_root(call$receiver, root), logical(1L)))
             if (owns) extension_schema(provider$locate_reference(site, ctx))
         }, error = function(e) {

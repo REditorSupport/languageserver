@@ -2,9 +2,10 @@
 """Run the portable effect vectors on already-resolved sites, using Python's standard library.
 
 Supported effects are core.type, table.unknown, table.scope, table.preserve,
-table.column, table.alias, and table.project in expressions/select mode applied
+table.column, table.alias, expressions.combine, and table.project in expressions/select mode applied
 to normalized dots. A rule containing any other operation or mode contributes
 no facts, including facts tentatively produced by its supported operations.
+Syntax-guarded rules need parser-backed evidence outside this probe and decline.
 This is a normalized-input smoke test; R, an R parser, and the target packages
 are unnecessary. The source-level corpus exercises a wider profile vocabulary.
 """
@@ -130,12 +131,48 @@ def project(expressions):
     return fields("partial", selected.values()) if selected else fields("unknown")
 
 
+def operator_matches(pattern, case):
+    site = case["site"]
+    operands = case["inputs"].get("operands", [])
+    if (site.get("kind") != "operator" or site.get("name") != pattern["name"]
+            or site.get("dispatch") != pattern["dispatch"] or not 1 <= len(operands) <= 2):
+        return False
+    target = pattern["receiver_type"]
+    expression = any(item.get("type") == target for item in operands)
+    return expression and all(item.get("type") == target or
+                              ("type" not in item and isinstance(item.get("literal"), (str, int, float)))
+                              for item in operands)
+
+
+def combine(operands, effect):
+    expansions = []
+    for item in operands:
+        if "expression" in item:
+            expansions.append(item["expression"])
+        elif "literal" in item:
+            expansions.append(fields("complete", [{"name": effect["scalar_name"], "origin": None}]))
+        else:
+            return fields("unknown")
+    source_index = effect["name_from"] - 1
+    if source_index >= len(expansions) or any(part["knowledge"] != "complete" for part in expansions):
+        return fields("unknown")
+    widths = [len(part["fields"]) for part in expansions]
+    if 0 in widths:
+        return fields("complete") if max(widths) <= 1 else fields("unknown")
+    expanded = {width for width in widths if width > 1}
+    if len(expanded) > 1 or (expanded and widths[source_index] == 1):
+        return fields("unknown")
+    return expansions[source_index]
+
+
 def apply_rule(rule, inputs):
     result = {}
     for effect in rule["effects"]:
         op = effect["op"]
         if op == "core.type":
             result["type"] = effect["id"]
+        elif op == "expressions.combine":
+            result["expression"] = combine(inputs["operands"], effect)
         elif op == "table.unknown":
             result["schema"] = fields("unknown")
         elif op == "table.scope":
@@ -161,14 +198,27 @@ def apply_rule(rule, inputs):
 
 
 def read_site(manifest, case):
-    if manifest["format"] != "r-package-semantics" or manifest["version"] != "0.1":
+    if manifest["format"] != "r-package-semantics" or manifest["version"] not in ("0.1", "0.2"):
         return None
     package = manifest["package"]
     if package["name"] != case["package"] or not in_range(case["target_version"], package["version_range"]):
         return None
+    if manifest["version"] == "0.1" and any(
+            "dots" in r or "syntax" in r or "receiver_operand" in r["match"] for r in manifest["rules"]):
+        return None
     applicable = []
     for rule in manifest["rules"]:
-        if set(rule["requires"]) - {"table@1"} or not matches(rule["match"], case["site"]):
+        if set(rule["requires"]) - {"table@1", "expressions@1"} or "syntax" in rule:
+            continue
+        pattern = rule["match"]
+        if pattern.get("receiver_operand") == "either":
+            if not operator_matches(pattern, case):
+                continue
+        elif not matches(pattern, case["site"]):
+            continue
+        if rule.get("dots") == "dynamic" and any(
+                any(arg.get(key) is True for key in ("splice", "injected_name", "injection", "forwarded"))
+                for arg in case["inputs"].get("dots", [])):
             continue
         try:
             if all(guard_holds(guard, case["inputs"]) for guard in rule.get("when", [])):

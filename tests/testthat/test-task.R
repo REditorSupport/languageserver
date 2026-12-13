@@ -486,3 +486,48 @@ test_that("TaskManager shutdown is best-effort and idempotent", {
     tm$run_tasks()
     expect_false(tm$has_work())
 })
+
+test_that("a background limit reserves slots for promoted work until indexing settles", {
+    manager <- TaskManager$new("background metadata", use_session = FALSE)
+    scheduler <- manager$.__enclos_env__$private
+    scheduler$max_running_tasks <- 3L
+    started <- character()
+    task <- function(id) {
+        force(id)
+        job <- new.env(parent = emptyenv())
+        job$delay <- 0
+        job$started_at <- 0
+        job$start <- function(...) started <<- c(started, id)
+        job
+    }
+    for (id in c("first", "next", "foreground", "last")) manager$add_task(id, task(id))
+    manager$run_tasks(background_limit = 1L)
+    expect_identical(started, "first")
+    expect_equal(manager$wait_timeout(0.1), 0.1)
+    manager$promote("foreground")
+    expect_equal(manager$wait_timeout(0.1), 0)
+    manager$run_tasks(background_limit = 1L)
+    expect_identical(started, c("first", "foreground"))
+    expect_equal(manager$wait_timeout(0.1), 0.1)
+    manager$run_tasks()
+    expect_identical(started, c("first", "foreground", "next"))
+    # The normal CPU-dependent maximum still bounds all work.
+    manager$promote("last")
+    expect_equal(manager$wait_timeout(0.1), 0.1)
+    manager$run_tasks()
+    expect_length(started, 3L)
+})
+
+test_that("member worker capacity requires available memory and CPU headroom", {
+    threshold <- 4 * 1024^3
+    cap <- function(bytes) member_worker_limit(function() list(total = 32 * 1024^3, avail = bytes))
+    expect_identical(cap(threshold - 1), 2L)
+    expect_identical(cap(threshold), 3L)
+    for (missing in list(NULL, NA_real_, Inf)) expect_identical(cap(missing), 2L)
+    expect_identical(member_worker_limit(function() stop("unavailable")), 2L)
+
+    testthat::local_mocked_bindings(detectCores = function(...) 4L, .package = "parallel")
+    manager <- TaskManager$new("members", cpu_load = 0.25, max_running_tasks = cap(threshold))
+    withr::defer(manager$stop())
+    expect_equal(manager$.__enclos_env__$private$max_running_tasks, 1L)
+})

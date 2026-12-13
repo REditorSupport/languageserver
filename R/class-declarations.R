@@ -7,15 +7,13 @@ class_helper_packages <- c(R6Class = "R6", setClass = "methods", setRefClass = "
     deprecated_class = "S7", new_generic = "S7", deprecated_generic = "S7", method = "S7",
     setGeneric = "methods", setGroupGeneric = "methods", setMethod = "methods", setReplaceMethod = "methods")
 
-syntax_call_arguments <- function(syntax, row, member = FALSE) {
+syntax_call_arguments <- function(syntax, row, computed_name = NULL) {
     children <- syntax_children(syntax, row)
     children <- children[syntax$token[children] != "COMMENT"]
     if (length(children) < 3L || syntax$token[children[[2L]]] != "'('") return(NULL)
     head <- syntax_children(syntax, children[[1L]])
-    qualified <- length(head) == 3L && syntax$token[[head[[2L]]]] %in% c("NS_GET", "NS_GET_INT")
-    method <- member && length(head) == 3L && syntax$token[[head[[2L]]]] == "'$'"
-    if (!length(head) || !utils::tail(syntax$token[head], 1L) %in% "SYMBOL_FUNCTION_CALL" ||
-            !(length(head) == 1L || qualified || method)) {
+    if (is.null(computed_name) && (!length(head) || !utils::tail(syntax$token[head], 1L) %in% "SYMBOL_FUNCTION_CALL" ||
+            !(length(head) == 1L || (length(head) == 3L && syntax$token[head[[2L]]] %in% c("NS_GET", "NS_GET_INT"))))) {
         return(NULL)
     }
     part <- children[-seq_len(2L)]
@@ -42,11 +40,9 @@ syntax_call_arguments <- function(syntax, row, member = FALSE) {
     } else {
         value <- tag <- integer()
     }
-    call <- list(name = class_token_text(utils::tail(syntax$text[head], 1L)),
-        package = if (qualified) class_token_text(syntax$text[head[[1L]]]),
+    list(name = if (is.null(computed_name)) class_token_text(utils::tail(syntax$text[head], 1L)) else computed_name,
+        package = if (is.null(computed_name) && length(head) == 3L) class_token_text(syntax$text[head[[1L]]]),
         values = value, tags = tag)
-    if (method) call$receiver <- head[[1L]]
-    call
 }
 
 # Match the arguments as received by the callee, including pipe insertion
@@ -82,10 +78,14 @@ class_matched_arguments <- function(call, formals) {
     as.list(matched)[-1L]
 }
 
-class_literal_row <- function(syntax, row, kinds) {
+# Scalar literals have a single terminal child. Reject larger expressions
+# from the child bounds without walking the RHS on a foreground request.
+class_literal_row <- function(syntax, row, kinds = c("NUM_CONST", "STR_CONST", "NULL_CONST")) {
     if (!length(row) || !row) return(0L)
-    children <- syntax_children(syntax, row)
-    if (length(children) == 1L && syntax$token[children] %in% kinds) children else 0L
+    first <- syntax$child_start[[row]]
+    if (first != syntax$child_end[[row]]) return(0L)
+    child <- syntax$children[[first]]
+    if (syntax$token[[child]] %in% kinds) child else 0L
 }
 
 class_s7_property_formals <- list(new_property = c("class", "getter", "setter", "validator", "default", "name"),
@@ -250,33 +250,46 @@ class_binding_value <- function(syntax, navigation, token) {
 }
 
 class_source_declarations <- function(syntax, content, uri, incomplete_lines = integer(),
-    namespace_imports = member_namespace_imports(uri), attachment_exclusions = NULL, navigation = NULL) {
-    calls <- which(syntax$token == "SYMBOL_FUNCTION_CALL")
+    namespace_imports = member_namespace_imports(uri), attachment_exclusions = NULL, navigation = NULL, class_index = NULL) {
+    calls <- syntax_query_rows(syntax, "
+        select(r_node('SYMBOL_FUNCTION_CALL')@callee, symbol=row(callee))")$symbol
+    if (is.null(calls)) calls <- syntax$order[syntax$token[syntax$order] == "SYMBOL_FUNCTION_CALL"]
     call_names <- reference_symbol_names(syntax$text[calls])
+    if (!is.null(class_index)) class_index$candidates <- calls[syntax$text[calls] %in% class_index_helpers]
     has_bridge <- "S4_contains" %in% call_names
     helpers <- which(call_names %in% names(class_call_helpers))
-    binds <- if (":=" %in% syntax$text) which(syntax$token == "LEFT_ASSIGN" & syntax$text == ":=")
+    binds <- syntax_query_rows(syntax, "select(r_node('LEFT_ASSIGN', .text=':=')@op, op=row(op))")$op
+    if (is.null(binds)) binds <- which(syntax$token == "LEFT_ASSIGN" & syntax$text == ":=")
     if (length(binds)) {
         rows <- syntax$parent_row[binds]
         binds <- binds[vapply(rows, function(row) class_top_level_statement(syntax, row), logical(1L))]
     }
     if (!length(helpers) && !length(binds)) return(list())
-    assignments <- syntax$token %in% c("LEFT_ASSIGN", "EQ_ASSIGN", "RIGHT_ASSIGN")
-    variables <- which(syntax$token == "SYMBOL")
-    variable_names <- reference_symbol_names(syntax$text[variables])
-    helper_names <- variables[variable_names %in% c(names(class_call_helpers), names(class_s7_property_formals),
-            ":=", "method<-", "S4_contains", "prop", "library", "require")]
-    shadowed <- integer()
-    for (token in helper_names) {
-        i <- syntax$parent_row[syntax$parent_row[token]]
-        if (!length(i) || !i) next
-        parts <- syntax_children(syntax, i)
-        parts <- parts[syntax$token[parts] != "COMMENT"]
-        if (length(parts) != 3L || !assignments[parts[[2L]]]) next
-        lhs <- if (syntax$token[parts[[2L]]] == "RIGHT_ASSIGN") 3L else 1L
-        if (identical(class_literal_row(syntax, parts[[lhs]], "SYMBOL"), token) &&
-                (!length(syntax$function_scope) || !syntax$function_scope[[token]])) shadowed <- c(shadowed, token)
+    targets <- syntax_query_rows(syntax, "
+        select(r_node(c('LEFT_ASSIGN','EQ_ASSIGN','RIGHT_ASSIGN'),
+            .parent=r_node(.child=r_node('expr', .child=r_node('SYMBOL', .prev=absent(r_node()),
+                .next=absent(r_node()))@name)@operand))@op,
+            token=row(name), operand=row(operand), op=row(op), operator=kind(op))")
+    if (is.null(targets)) {
+        # Both assignment directions can mask a constructor. Only a bare
+        # symbol in its own expression can be a candidate operand.
+        symbol <- which(syntax$token == "SYMBOL" & syntax$parent_row > 0L)
+        operand <- syntax$parent_row[symbol]
+        bare <- syntax$token[operand] == "expr" & syntax$child_start[operand] == syntax$child_end[operand]
+        symbol <- symbol[bare]
+        operand <- operand[bare]
+        operators <- which(syntax$token %in% c("LEFT_ASSIGN", "EQ_ASSIGN", "RIGHT_ASSIGN") & syntax$parent_row > 0L)
+        op <- operators[match(syntax$parent_row[operand], syntax$parent_row[operators])]
+        keep <- !is.na(op)
+        targets <- list(token = symbol[keep], operand = operand[keep], op = op[keep], operator = syntax$token[op[keep]])
     }
+    before <- syntax$order_rank[targets$operand] < syntax$order_rank[targets$op]
+    local <- targets$operator != "RIGHT_ASSIGN"
+    shadowed <- targets$token[before == local]
+    if (length(syntax$function_scope)) shadowed <- shadowed[syntax$function_scope[shadowed] == 0L]
+    helpers_to_mask <- c(names(class_call_helpers), names(class_s7_property_formals),
+        ":=", "method<-", "S4_contains", "prop", "library", "require")
+    shadowed <- shadowed[reference_symbol_names(syntax$text[shadowed]) %in% helpers_to_mask]
     shadows <- if (length(shadowed)) split(syntax$order_rank[shadowed], reference_symbol_names(syntax$text[shadowed]))
     is_masked <- function(name, row) any(shadows[[name]] < syntax$order_rank[[row]])
     s7_scope <- NULL
@@ -485,6 +498,10 @@ class_source_declarations <- function(syntax, content, uri, incomplete_lines = i
             name_row = name_row, literal_row = literal,
             binding = binding > 0L, named_bind = named_bind, children = members, member_rows = member_rows, member_values = member_values,
             parents = parents, parent_lookup = parent_lookup)
+        if (!is.null(class_index) && syntax$text[[symbol]] %in% class_index_helpers) {
+            class_index[[as.character(symbol)]] <- class_index_record(
+                document, syntax, row, helper, call, args, declarations[[length(declarations)]])
+        }
         if (length(replacements)) {
             declarations[[length(declarations)]]$property_replacements <- replacements
             declarations[[length(declarations)]]$property_parent <- class_literal_row(syntax, args$parent, "SYMBOL")
@@ -528,6 +545,8 @@ class_source_declarations <- function(syntax, content, uri, incomplete_lines = i
     declarations
 }
 
+#' @param document (`environment | NULL`) Parse-result environment filled by `parse_document()`, or `NULL` when building only the index summary.
+#' @noRd
 class_binding_definitions <- function(definitions, classes, document = NULL) {
     masked <- attr(classes, "masked", exact = TRUE)
     for (name in intersect(names(definitions), names(masked))) {
@@ -562,6 +581,8 @@ class_binding_definitions <- function(definitions, classes, document = NULL) {
     definitions
 }
 
+#' @inheritParams server-objects
+#' @noRd
 class_workspace_sources <- function(workspace, uris = NULL) {
     documents <- workspace$documents
     indexed <- isTRUE(workspace$index$enabled)
@@ -595,6 +616,8 @@ class_source_records <- function(data) {
     if (is.null(data$class_data)) data$class_declarations else data$class_data$declarations
 }
 
+#' @inheritParams server-objects
+#' @noRd
 class_workspace_declarations <- function(workspace, uris = NULL) {
     unlist(lapply(class_workspace_sources(workspace, uris), class_source_records), recursive = FALSE)
 }

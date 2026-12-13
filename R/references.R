@@ -26,6 +26,8 @@ data_mask_site <- function(parsed, point) {
 }
 
 #' Preserve the complete range and name of a backtick or .env identifier
+#' @inheritParams server-objects
+#' @param point Zero-based row and code-point column within that document.
 #' @noRd
 reference_token_at <- function(document, parse_data, point, mask_site = data_mask_site(parse_data, point)) {
     detected <- document$detect_token(point)
@@ -68,21 +70,28 @@ reference_call_tokens <- function(data, syntax = NULL) {
     pipes <- which(tokens == "SPECIAL" & data$text %in% c("%>%", "%<>%", "%T>%"))
     if (!length(pipes)) return(tokens)
     if (is.null(syntax)) syntax <- syntax_parse_data(data)
+    hits <- syntax_query_rows(syntax, "select(r_node(.next_code=r_node('expr', .child=either(
+        r_node('SYMBOL', .prev_code=absent(r_node()), .next_code=absent(r_node()))@stage,
+        r_node('SYMBOL', .next_code=absent(r_node()), .prev_code=r_node(c('NS_GET','NS_GET_INT'),
+            .prev_code=r_node('SYMBOL_PACKAGE', .prev_code=absent(r_node()))))@stage))),
+        stage=row(stage), where=text(stage) != '.')", roots = pipes)
+    if (!is.null(hits)) {
+        tokens[hits$stage] <- "SYMBOL_FUNCTION_CALL"
+        return(tokens)
+    }
+    # Only a bare name or a qualified name is an implicit call. Classify the
+    # complete set of candidate pipes from the accepted adjacency on exhaustion.
     for (pipe in pipes) {
-        siblings <- syntax_children(syntax, syntax$parent_row[[pipe]])
-        siblings <- siblings[tokens[siblings] != "COMMENT"]
-        at <- match(pipe, siblings)
-        if (is.na(at) || at == length(siblings)) next
-        rhs <- siblings[[at + 1L]]
-        if (tokens[[rhs]] != "expr") next
+        rhs <- syntax$next_sibling[[pipe]]
+        while (rhs && tokens[[rhs]] == "COMMENT") rhs <- syntax$next_sibling[[rhs]]
+        if (!rhs || tokens[[rhs]] != "expr") next
         children <- syntax_children(syntax, rhs)
         children <- children[tokens[children] != "COMMENT"]
-        bare <- length(children) == 1L && tokens[children] == "SYMBOL"
         qualified <- length(children) == 3L && tokens[[children[[1L]]]] == "SYMBOL_PACKAGE" &&
-            tokens[[children[[2L]]]] %in% c("NS_GET", "NS_GET_INT") && tokens[[children[[3L]]]] == "SYMBOL"
-        if (bare || qualified) {
-            name <- utils::tail(children, 1L)
-            if (data$text[[name]] != ".") tokens[[name]] <- "SYMBOL_FUNCTION_CALL"
+            tokens[[children[[2L]]]] %in% c("NS_GET", "NS_GET_INT")
+        if (length(children) == 1L || qualified) {
+            stage <- utils::tail(children, 1L)
+            if (tokens[[stage]] == "SYMBOL" && data$text[[stage]] != ".") tokens[[stage]] <- "SYMBOL_FUNCTION_CALL"
         }
     }
     tokens
@@ -116,14 +125,20 @@ reference_parse_data <- function(data, content, completion_data, uri,
 
     call_tokens <- reference_call_tokens(data, syntax)
 
-    rows <- which(data$terminal & data$token %in% c(
-        "SYMBOL", "SYMBOL_FUNCTION_CALL", "SYMBOL_FORMALS"))
+    if (is.null(syntax)) syntax <- syntax_parse_data(data)
+    symbols <- syntax_query_rows(syntax, "select(r_node(c('SYMBOL','SYMBOL_FUNCTION_CALL','SYMBOL_FORMALS'))@name,
+        token=row(name))")
+    if (is.null(symbols)) {
+        rows <- which(data$terminal & data$token %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL", "SYMBOL_FORMALS"))
+    } else rows <- sort.int(symbols$token)
     if (!length(rows)) return(empty)
 
-    # The property is a direct sibling of `$`; the receiver is inside its
-    # own expression. Syntax preserves this relationship across whitespace
-    # and line breaks.
-    member <- data$parent[rows] %in% data$parent[data$token == "'$'"]
+    # A property's symbol is a direct sibling of the accessor. Its receiver
+    # sits inside its own expression, even across whitespace and line breaks.
+    properties <- syntax_query_rows(syntax, r"(select(r_node("'$'", .parent=r_node(
+        .child=r_node(c("SYMBOL","SYMBOL_FUNCTION_CALL","SYMBOL_FORMALS"))@key)), key=row(key)))",
+        roots = which(data$token == "'$'"))
+    member <- if (is.null(properties)) data$parent[rows] %in% data$parent[data$token == "'$'"] else rows %in% properties$key
     if (length(mask$env)) member <- member & !rows %in% mask$env
     if (length(mask$column)) member <- member | rows %in% mask$column
     rows <- rows[!member]
@@ -300,9 +315,14 @@ reference_key_at <- function(index, point, name) {
     if (row) index$definition_key[[row]]
 }
 
-# Ordinary globals share an index key. A sequence of source() calls can put
-# declarations from different files behind that key in the same environment.
-# Construct a timeline only for callers that actually import multiple owners.
+#' Find sourced files that can change the owner of a reference
+#'
+#' Ordinary globals share an index key. A sequence of source() calls can put
+#' declarations from different files behind that key in the same environment.
+#' @param index (`WorkspaceIndex`) Source dependencies and definition summaries for the workspace.
+#' @returns The source closure, newly encountered hint files and whether multiple files define
+#'   the name, or `NULL` when the caller needs no further inspection.
+#' @noRd
 reference_source_files <- function(index, uri, name, missing_hints, multiple) {
     if (!length(index$source_edges$get(uri, character()))) return(NULL)
     files <- index$source_closure(uri)
@@ -326,6 +346,8 @@ reference_hint_callers <- function(index, consumers, visited) {
     others[!vapply(others, function(uri) length(index$reverse_edges$get(uri, character())) > 0L, logical(1L))]
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_source_contexts <- function(workspace, callers, name, hint_uris = character(), multiple = TRUE, check_callers = TRUE) {
     contexts <- list()
     callers <- unlist(callers, use.names = FALSE)
@@ -376,6 +398,8 @@ reference_source_contexts <- function(workspace, callers, name, hint_uris = char
 # A shared reader may run under two entry scripts which each source only one
 # declaration. Examine just their shared subtrees and only hydrate other entry
 # scripts after the reader's own parse has confirmed a matching use.
+#' @inheritParams server-objects
+#' @noRd
 reference_shared_readers <- function(workspace, callers, name) {
     index <- workspace$index
     if (!isTRUE(index$shared_source_count > 0L)) return(NULL)
@@ -418,6 +442,8 @@ reference_source_other_roots <- function(index, files) {
     }), use.names = FALSE))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_source_shared_contexts <- function(workspace, contexts, readers) {
     split <- Filter(function(context) context$multiple, contexts)
     files <- unique(c(readers, unlist(lapply(split, `[[`, "files"), use.names = FALSE)))
@@ -441,6 +467,8 @@ reference_source_shared_contexts <- function(workspace, contexts, readers) {
     contexts
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_source_owner <- function(contexts, doc, row, name) {
     data <- doc$parse_data
     indexed <- data$reference_index
@@ -454,19 +482,17 @@ reference_source_owner <- function(contexts, doc, row, name) {
 # assignment. The receiver or callee of an immediate top-level call is eager.
 reference_source_deferred <- function(syntax, token) {
     if (rename_binding_scopes(syntax, token) != 0L) return(TRUE)
-    node <- token
-    while (parent <- syntax$parent_row[[node]]) {
-        children <- syntax_children(syntax, parent)
-        children <- children[syntax$token[children] != "COMMENT"]
-        kinds <- syntax$token[children]
-        if (any(kinds %in% c("'~'", "SPECIAL"))) return(TRUE)
-        if (length(children) >= 2L && kinds[[1L]] == "expr" && kinds[[2L]] == "'('" &&
-                node != children[[1L]]) return(TRUE)
-        node <- parent
-    }
-    FALSE
+    # A non-callee child of a call may be forced after later definitions.
+    promise <- r"(r_node(.before=r_node('expr', .prev_code=absent(r_node()), .next_code=r_node("'('"))))"
+    formula <- r"(r_node(.ancestor=r_node(.child=r_node(c("'~'", "SPECIAL")))))"
+    query <- paste0("select(either(", formula, ",", promise, ",r_node(.ancestor=", promise,
+        "))@site, token=row(site))")
+    hits <- syntax_query_rows(syntax, query, roots = token)
+    is.null(hits) || nrow(hits) != 0L
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_source_site_owner <- function(contexts, doc, name, at, token, definition = FALSE) {
     data <- doc$parse_data
     if (!token || reference_source_deferred(data$syntax_data, token)) return(NULL)
@@ -484,6 +510,8 @@ reference_source_site_owner <- function(contexts, doc, name, at, token, definiti
     reference_source_position_owner(contexts, doc, name, at, item)$uri
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_source_position_owner <- function(contexts, doc, name, at, item) {
     owners <- character()
     cases <- list()
@@ -509,6 +537,8 @@ reference_source_position_owner <- function(contexts, doc, name, at, item) {
     if (length(cases)) list(uri = if (length(owners) == 1L) owners[[1L]], cases = cases)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_source_hint_owner <- function(contexts, document, site, name) {
     if (!length(contexts)) return(NULL)
     at <- c(site$function_row, site$function_col)
@@ -527,6 +557,8 @@ reference_source_ambiguous <- function(id) {
     ResponseErrorMessage$new(id, "RequestFailed", "Different sourced declarations may supply this global reference")
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_source_glue_owner <- function(contexts, document, site) {
     row <- site$call_row
     syntax <- document$parse_data$syntax_data
@@ -534,6 +566,8 @@ reference_source_glue_owner <- function(contexts, document, site) {
     reference_source_site_owner(contexts, document, site$name, at, row)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_source_glue_site <- function(workspace, document, site) {
     target <- site$target
     if (!identical(target$kind, "lexical") || !length(target$key) || !startsWith(target$key, "global:") ||
@@ -586,6 +620,10 @@ indexed_reference_locations <- function(index, uri, selected) {
     })
 }
 
+#' Find source locations for a reference or rename request
+#' @inheritParams server-objects
+#' @param point Zero-based row and code-point column of the occurrence.
+#' @returns (`Response`) Reference locations, or an error response if a rename cannot proceed.
 #' @noRd
 references_reply <- function(id, uri, workspace, document, point,
     include_declaration = TRUE, for_rename = FALSE, new_name = NULL, glue_site = TRUE, formal_uris = NULL) {
@@ -675,6 +713,7 @@ references_reply <- function(id, uri, workspace, document, point,
                         unique(unlist(lapply(contexts, `[[`, "extra"), use.names = FALSE)))
                 }
             }
+            if (for_rename) doc_uris <- rename_ordered_uris(doc_uris)
             check_capture <- for_rename && !is.null(new_name) && !identical(new_name, token$token)
             owner_scope <- if (check_capture) rename_target_scope(workspace$get_parse_data(defn$result$uri), token$token, scope_key)
             indexed_new <- check_capture && identical(owner_scope, 0L) && isTRUE(workspace$index$enabled) &&
@@ -752,8 +791,7 @@ references_reply <- function(id, uri, workspace, document, point,
                 if (for_rename && !is.null(new_name) && !identical(new_name, token$token)) {
                     formal_row <- member_navigation_token(parse_data, document$from_lsp_position(formal$range$start))
                     syntax <- parse_data$syntax_data
-                    siblings <- syntax_children(syntax, syntax$parent_row[[formal_row]])
-                    names <- reference_symbol_names(syntax$text[siblings[syntax$token[siblings] == "SYMBOL_FORMALS"]])
+                    names <- reference_symbol_names(navigation_formals(syntax, syntax$parent_row[[formal_row]])$name)
                     if (new_name %in% names) return(ResponseErrorMessage$new(id, "RequestFailed",
                             "Another parameter of this function already has the new name"))
                 }
@@ -766,6 +804,7 @@ references_reply <- function(id, uri, workspace, document, point,
                     character()
                 }
                 if (for_rename) {
+                    uris <- rename_ordered_uris(uris)
                     for (doc_uri in setdiff(uris, uri)) {
                         if (!rename_document_complete(workspace$documents$get(doc_uri), uri, token, "formal")) {
                             return(rename_incomplete_error(id))
@@ -796,10 +835,12 @@ references_reply <- function(id, uri, workspace, document, point,
                 }
                 if (for_rename) attr(result, "rename_formal") <- formal
             }
+            if (for_rename && global) attr(result, "rename_topic") <- list(name = token$token, uri = defn$result$uri)
             return(Response$new(id, result = result))
         }
 
         if (for_rename) {
+            doc_uris <- rename_ordered_uris(doc_uris)
             for (doc_uri in doc_uris) {
                 doc <- workspace$documents$get(doc_uri, NULL)
                 problem <- rename_lexical_document_error(id, doc, uri, token, NULL, new_name)
@@ -873,7 +914,17 @@ references_reply <- function(id, uri, workspace, document, point,
             result <- do.call(c, doc_results)
             # XML-era indexes do not record a formal's reference key. The
             # lexical definition still identifies its exact source location.
-            if (for_rename && length(result)) attr(result, "rename_formal") <- defn$result
+            if (for_rename && length(result)) {
+                attr(result, "rename_formal") <- defn$result
+                target <- workspace$documents$get(defn$result$uri, NULL)
+                if (!is.null(target) && length(attr(target$parse_data$member_data$type_hints, "topics", exact = TRUE))) {
+                    s <- target$parse_data$syntax_data
+                    row <- member_navigation_token(target$parse_data, target$from_lsp_position(defn$result$range$start))
+                    if (row && s$token[[row]] == "SYMBOL" && !rename_binding_scopes(s, row)) {
+                        attr(result, "rename_topic") <- list(name = token$token, uri = defn$result$uri)
+                    }
+                }
+            }
         }
     }
 
@@ -885,6 +936,8 @@ references_reply <- function(id, uri, workspace, document, point,
     )
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_source_scope <- function(workspace, uri, callers = FALSE) {
     index <- workspace$index
     if (isTRUE(index$enabled) && index$contains_path(path_from_uri(uri))) {
@@ -898,6 +951,8 @@ reference_source_scope <- function(workspace, uri, callers = FALSE) {
 
 # Named arguments can reference an assigned function or a named function
 # member. An anonymous callback has no source callee for tag matching.
+#' @inheritParams server-objects
+#' @noRd
 reference_formal_call_scope <- function(parsed, document, definition) {
     row <- member_navigation_token(parsed, document$from_lsp_position(definition$range$start))
     if (!row) return(NULL)
@@ -907,63 +962,53 @@ reference_formal_call_scope <- function(parsed, document, definition) {
     if (!declaration || declaration == fn) {
         value <- fn
         repeat {
-            parent <- syntax$parent_row[[value]]
-            if (!parent) return(NULL)
-            children <- syntax_children(syntax, parent)
-            children <- children[syntax$token[children] != "COMMENT"]
-            if (length(children) == 3L && children[[2L]] == value &&
-                    identical(syntax$token[children[c(1L, 3L)]], c("'('", "')'"))) {
-                value <- parent
+            group <- syntax_query_rows(syntax, r"(select(r_node(
+                .prev_code=r_node("'('", .prev_code=absent(r_node())),
+                .next_code=r_node("')'", .next_code=absent(r_node())), .parent=r_node()@group),
+                group=row(group)))", roots = value)
+            if (NROW(group)) {
+                value <- group$group[[1L]]
                 next
             }
-            pos <- match(value, children)
-            if (is.na(pos) || pos < 4L || syntax$token[[children[[pos - 1L]]]] != "EQ_SUB") return(NULL)
-            head <- syntax_children(syntax, children[[1L]])
-            if (!length(head) || !reference_symbol_names(syntax$text[utils::tail(head, 1L)]) %in% c("list", "list2", "data.frame")) {
-                return(NULL)
-            }
+            field <- syntax_query_rows(syntax, "select(r_node(.prev_code=r_node('EQ_SUB'), .parent=r_node(
+                .child=r_node(.prev_code=absent(r_node()), .child=r_node(.next=absent(r_node()))@name))),
+                name=text(name))", roots = value)
+            if (!NROW(field) || !reference_symbol_names(field$name[[1L]]) %in% c("list", "list2", "data.frame")) return(NULL)
             # A factory can return this named field to another document.
             return("workspace")
         }
     }
-    assigned <- syntax_children(syntax, declaration)
-    assigned <- assigned[syntax$token[assigned] != "COMMENT"]
-    if (length(assigned) != 3L || syntax$text[[assigned[[2L]]]] %in% c("<<-", "->>")) return("workspace")
-    lhs <- if (syntax$token[[assigned[[2L]]]] == "RIGHT_ASSIGN") assigned[[3L]] else assigned[[1L]]
-    binding <- syntax_children(syntax, lhs)
-    if (length(binding) != 1L || syntax$token[[binding]] != "SYMBOL") return("workspace")
-    parent <- syntax$parent_row[[fn]]
-    while (parent) {
-        if (syntax$function_close[[parent]] > 0L) return("document")
-        parent <- syntax$parent_row[[parent]]
-    }
-    "workspace"
+    assignment <- syntax_query_rows(syntax, navigation_assignment_pattern, roots = declaration)
+    if (NROW(assignment) != 1L || syntax$text[[assignment$op]] %in% c("<<-", "->>")) return("workspace")
+    if (isTRUE(rename_binding_scopes(syntax, fn) > 0L)) "document" else "workspace"
 }
 
 # A standalone string has one expression wrapper. Only double-bracket keys
 # and slot/prop arguments can be member uses in that position. Quoted tags
 # and direct $ or @ names are unwrapped children and need full classification.
 reference_member_literal_candidate <- function(syntax, row) {
-    parent <- syntax$parent_row[[row]]
-    if (!parent) return(FALSE)
-    if (syntax$child_start[[parent]] != syntax$child_end[[parent]]) return(TRUE)
-    call <- syntax$parent_row[[parent]]
-    if (!call) return(FALSE)
-    start <- syntax$child_start[[call]]
-    if (start >= syntax$child_end[[call]]) return(FALSE)
-    first <- syntax$children[[start]]
-    second <- syntax$children[[start + 1L]]
-    # Let the full parser handle unusual comments between the callee and opener.
-    if ("COMMENT" %in% syntax$token[c(first, second)]) return(TRUE)
-    if (first == parent) return(FALSE)
-    if (syntax$token[[second]] == "LBB") return(TRUE)
-    if (syntax$token[[second]] != "'('" || syntax$child_end[[first]] < syntax$child_start[[first]]) return(FALSE)
-    callee <- syntax$children[[syntax$child_end[[first]]]]
-    if (syntax$token[[callee]] == "COMMENT") return(TRUE)
-    syntax$token[[callee]] == "SYMBOL_FUNCTION_CALL" && reference_symbol_names(syntax$text[[callee]]) %in%
-        c(names(member_key_formals), "new_property", "deprecated_property")
+    if (!syntax$parent_row[[row]]) return(FALSE)
+    if (!navigation_bare_symbol(syntax, row)) return(TRUE)
+    # Amongst wrapped literals, only an argument of [[ or of a modeled
+    # property/slot reader can be a key. Unusual comments request full analysis.
+    structure <- syntax_query_rows(syntax, r"(select(r_node(.parent=r_node(.parent=r_node(
+        .child=r_node(.prev=absent(r_node()), .next=r_node()@open)@head))@value),
+        value=row(value), head=row(head), opener=kind(open), first=kind(head)))", roots = row)
+    if (is.null(structure)) return(TRUE)
+    if (!nrow(structure)) return(FALSE)
+    if ("COMMENT" %in% c(structure$first, structure$opener)) return(TRUE)
+    if (structure$head == structure$value) return(FALSE)
+    if (structure$opener == "LBB") return(TRUE)
+    if (structure$opener != "'('") return(FALSE)
+    callee <- syntax_query_rows(syntax, "select(r_node(.child=r_node(.next=absent(r_node()))@name),
+        type=kind(name), name=text(name))", roots = structure$head)
+    if (is.null(callee)) return(TRUE)
+    NROW(callee) > 0L && (callee$type == "COMMENT" || (callee$type == "SYMBOL_FUNCTION_CALL" &&
+        reference_symbol_names(callee$name) %in% c(names(member_key_formals), "new_property", "deprecated_property")))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reference_literal_needs_workspace <- function(document, point) {
     parsed <- document$parse_data
     if (length(parsed$glue_templates) && !is.null(glue_fragment_at(parsed, point))) return(TRUE)
@@ -973,6 +1018,10 @@ reference_literal_needs_workspace <- function(document, point) {
     reference_member_literal_candidate(parsed$syntax_data, row) && row %in% member_navigation_syntax(parsed)$row
 }
 
+#' Find the documents needed to resolve a reference or rename request
+#' @inheritParams server-objects
+#' @param new_name Proposed spelling for a rename, or `NULL` when no new name was supplied.
+#' @noRd
 reference_request_documents <- function(workspace, doc, point, new_name = NULL) {
     embedded <- glue_reference_site(workspace, doc, point)
     if (!is.null(embedded)) {
@@ -1013,6 +1062,8 @@ reference_request_documents <- function(workspace, doc, point, new_name = NULL) 
 
 # Hydrate a caller's literal source graph only when a competing owner or a
 # documented sibling needs its execution order to resolve the selected name.
+#' @inheritParams server-objects
+#' @noRd
 reference_source_dependencies <- function(workspace, callers, name, new_name) {
     index <- workspace$index
     if (!length(name) || !isTRUE(index$enabled) || !is.function(index$multiple_definition_files)) return(character())

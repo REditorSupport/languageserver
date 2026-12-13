@@ -15,6 +15,8 @@ glue_unmapped_name <- function(fragment, name) {
 
 # An edited read may sit in a function declared inside the decoded string.
 # Consult its lexical scope only if the fragment declares the proposed name.
+#' @inheritParams server-objects
+#' @noRd
 glue_rename_inner_capture <- function(document, site, new) {
     if (is.null(site$fragment) || !new %in% site$inner_bindings) return(FALSE)
     inner <- glue_fragment_document(document, site$fragment)
@@ -23,6 +25,8 @@ glue_rename_inner_capture <- function(document, site, new) {
     row && !is.null(glue_lexical_target(inner, new, row))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 glue_rename_problem <- function(workspace, doc, name, key, new_name = NULL, local_call = NULL,
     sites = glue_reference_occurrences(workspace, doc, name)) {
     fragments <- doc$parse_data$glue_templates
@@ -112,6 +116,8 @@ glue_rename_problem <- function(workspace, doc, name, key, new_name = NULL, loca
 
 # Redispatch lexical symbols at their real declarations so workspace, formal,
 # capture and documentation checks follow the same path from either cursor.
+#' @inheritParams server-objects
+#' @noRd
 glue_rename_references <- function(id, workspace, document, point, site, new_name) {
     site <- reference_source_glue_site(workspace, document, site)
     target <- site$target
@@ -169,6 +175,8 @@ glue_rename_field_problem <- function(owner, selection, new) {
 
 # Existing member analysis checks aliases and dynamic subscripts. In files
 # with templates, include mapped uses of the same list/data.frame declaration.
+#' @inheritParams server-objects
+#' @noRd
 glue_member_rename <- function(id, workspace, member, uris, refs, new_name) {
     target <- member$definition
     owner <- workspace$documents$get(target$uri)

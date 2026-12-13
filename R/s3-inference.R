@@ -116,39 +116,75 @@ s3_hint_ancestry <- local({
     keys <- vapply(known, `[[`, "", 1L)
     qualified <- paste(sub("::.*", "", names(known)), keys, sep = "::")
     paths <- c(stats::setNames(known, qualified), stats::setNames(known, keys))
-    function(name, package) paths[[if (is.null(package)) name else paste(package, name, sep = "::")]]
+    # Classes returned by foreign constructors (e.g. utils::read.csv)
+    # retain the namespace of the class, such as base::data.frame.
+    first <- !duplicated(keys)
+    owners <- c(stats::setNames(sub("::.*", "", qualified[first]), keys[first]), lm = "stats")
+    function(name, package, visible = NULL) {
+        if (!is.null(visible)) {
+            owner <- unname(owners[name])
+            if (is.na(owner) || !owner %in% visible) return(NULL)
+            if (name == "lm") return("lm")
+            package <- owner
+        }
+        paths[[if (is.null(package)) name else paste(package, name, sep = "::")]]
+    }
 })
+
+s3_inherited_params <- function(hints, context) {
+    force(hints)
+    documented <- attr(hints, "roxygen_documented", exact = TRUE)
+    delayedAssign("params", roxygen_effective_params(hints, context$workspace, context$document, hint_wait = context$hint_wait))
+    function(name) if (name %in% documented) hints$params[[name]] else params[[name]]
+}
 
 # Keep each possible receiver's dispatch order separate. A union of classes
 # is not an S3 inheritance chain.
 s3_type_hint <- function(types, context, at = context$at, scope = NULL, source = NULL) {
     if (!roxygen_type_hints_enabled()) return(s3_unknown("unknown_type_hint"))
     document <- context$document
+    inherited <- if (is.list(types)) types
+    declared <- if (is.null(inherited)) types else inherited$types
+    if (length(attr(declared, "roxygen_class_links", exact = TRUE))) return(s3_unknown("advisory_type_hint"))
+    if (!is.null(inherited)) {
+        types <- inherited$types
+        document <- roxygen_hint_document(context$workspace, inherited$uri, document)
+        if (is.null(document)) {
+            if (!is.null(context$hint_wait)) s3_record_hint_wait(context$hint_wait, context$workspace, NULL, types, inherited$uri)
+            return(s3_unknown("unknown_type_hint"))
+        }
+        at <- c(inherited$row, inherited$col)
+    }
     if (!length(types) || length(types) > max_type_hint_alternatives) return(s3_unknown("unknown_type_hint"))
     if (is.null(source)) source <- context$hint_source
-    if (!is.null(source$uri) && !identical(source$uri, document$uri) && !is.null(context$workspace$documents)) {
+    if (is.null(inherited) && !is.null(source$uri) && !identical(source$uri, document$uri) && !is.null(context$workspace$documents)) {
         owner <- context$workspace$documents$get(source$uri, NULL)
         if (!is.null(owner) && identical(owner$version, owner$parse_data$version)) {
             document <- owner
             at <- source$start
         }
     }
-    if (!is.null(context$hint_wait) && s3_hint_worker_waiting(context$workspace, document, context$hint_wait$manager, types)) {
-        context$hint_wait$owners[[document$uri]] <- union(context$hint_wait$owners[[document$uri]], types)
-    }
+    if (is.null(inherited) && !is.null(context$hint_wait)) s3_record_hint_wait(context$hint_wait, context$workspace, document, types)
     index <- member_context_index(context$workspace, document$uri, document, at,
         referenced = member_type_dependencies(types))
     budget <- member_request_budget()
+    budget$explicit_hints_only <- TRUE
     bindings <- list(.__member_position__ = at)
-    values <- lapply(types, function(type) {
-        local <- if (is.environment(scope) && !grepl("::", type, fixed = TRUE)) get0(type, scope, inherits = TRUE)
-        if (!is.null(local)) {
-            generator <- member_local_value(local$hint_generator, index, budget)
-            if (!identical(generator$r6_role, "generator")) return(NULL)
-            return(generator$fields$new$result_shape)
-        }
-        member_hinted_value(type, index, bindings, budget)
-    })
+    class_links <- attr(types, "roxygen_class_links", exact = TRUE)
+    values <- if (!is.null(inherited)) {
+        budget$hint_wait <- context$hint_wait
+        list(member_inherited_hint_value(inherited, context$workspace, budget, index = index))
+    } else {
+        lapply(types, function(type) {
+            local <- if (is.environment(scope) && !grepl("::", type, fixed = TRUE)) get0(type, scope, inherits = TRUE)
+            if (!is.null(local)) {
+                generator <- member_local_value(local$hint_generator, index, budget)
+                if (!identical(generator$r6_role, "generator")) return(NULL)
+                return(generator$fields$new$result_shape)
+            }
+            member_hinted_value(type, index, bindings, budget, class_links)
+        })
+    }
     if (isTRUE(budget$exhausted)) context$exhausted <- TRUE
     paths <- unique(unname(lapply(member_hint_options(values), member_hint_dispatch_classes, index = index)))
     if (!length(paths) || any(!lengths(paths))) return(s3_unknown("unknown_type_hint"))
@@ -161,10 +197,44 @@ s3_type_hint <- function(types, context, at = context$at, scope = NULL, source =
 # Only an argument whose class is queried needs the member index. Capture
 # its lexical position before another source binding temporarily changes it.
 s3_bind_hinted_formal <- function(name, types, scope, context) {
+    force(name)
     force(types)
     at <- context$at
     enclosing <- parent.env(scope)
-    delayedAssign(name, s3_type_hint(types, context, at, enclosing), assign.env = scope)
+    delayedAssign(name, {
+        hint <- if (is.function(types)) types(name) else types
+        if (length(hint)) s3_type_hint(hint, context, at, enclosing) else s3_unknown("formal")
+    }, assign.env = scope)
+}
+
+# S3 has its own small value model. On an unresolved dispatch argument, ask
+# the member providers for the value in the same lexical scope. Accept their
+# answer only when reading a documented member contributed evidence.
+s3_class_member_input <- function(expr, scoped, context, method_call) {
+    reads <- member_syntax_names(expr)
+    if (!length(reads)) return(NULL)
+    operators <- intersect(reads, c("$", "[[", "@"))
+    if (any(vapply(operators, function(op) !is.null(s3_get_value(op, scoped$scope, context, source_only = TRUE)), logical(1L)))) return(NULL)
+    start <- scoped$start
+    names <- member_source_names(scoped$root, scoped$source, scoped$path, name = reads, accessor = NULL)
+    index <- member_context_index(context$workspace, context$document$uri, context$document, start,
+        referenced = union(reads, names))
+    budget <- member_request_budget()
+    budget$hint_wait <- context$hint_wait
+    budget$class_hint_probe <- TRUE
+    budget$explicit_hints_only <- TRUE
+    value <- member_cursor_value(scoped$root, ".__languageserver_dispatch__", index, list(.__member_position__ = start), budget,
+        accessor = NULL, path = scoped$path, source = scoped$source, dispatch_input = expr)
+    if (isTRUE(budget$exhausted) || isTRUE(budget$transient)) context$exhausted <- TRUE
+    documented <- if (method_call) budget$used_method_result else budget$used_member_hint
+    if (!isTRUE(documented) || isTRUE(context$exhausted)) return(NULL)
+    values <- if (identical(value$reason, "type_hint_union")) value$possible_returns else list(value)
+    paths <- unique(unname(lapply(values, member_hint_dispatch_classes, index = index)))
+    if (!length(paths) || any(!lengths(paths))) return(NULL)
+    if (length(paths) == 1L) return(s3_value(paths[[1L]]))
+    out <- s3_unknown("union_type_hint")
+    out$class_options <- paths
+    out
 }
 
 # R memoizes the argument promise. Multiple unknown exits can share a
@@ -690,13 +760,15 @@ s3_analyzer <- function(context, env = new.env(parent = emptyenv())) {
             return(s3_unknown("factory_effect"))
         }
         scope <- new.env(parent = if (is.environment(closure)) closure else env)
-        parameter_hint <- if (length(hints$params)) {
+        inherited <- if (isTRUE(attr(hints, "roxygen_inherits", exact = TRUE))) s3_inherited_params(hints, context)
+        parameter_hint <- if (length(hints$params) || !is.null(inherited)) {
             hint_at <- context$at
             hint_source <- source %s3_or% context$hint_source
             function(name, value) {
-                types <- hints$params[[name]]
-                if (!length(types)) return(value)
-                s3_apply_type_hint(value, s3_type_hint(types, context, at = hint_at, scope = closure, source = hint_source))
+                s3_apply_type_hint(value, {
+                    types <- if (is.null(inherited)) hints$params[[name]] else inherited(name)
+                    if (length(types)) s3_type_hint(types, context, at = hint_at, scope = closure, source = hint_source)
+                })
             }
         }
         scope <- s3_match_values(fn[[2]], actuals, scope, function(x, e) infer(x, e, depth + 1L), parameter_hint)

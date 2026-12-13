@@ -40,7 +40,7 @@ language_client_script <- function(lib_paths, log_path) {
     paste(script, collapse = "; ")
 }
 
-language_client <- function(working_dir = withr::local_tempdir(.local_envir = parent.frame()), workspace_folders = NULL, diagnostics = FALSE, capabilities = NULL, lib_paths = NULL) {
+language_client <- function(working_dir = withr::local_tempdir(.local_envir = parent.frame()), workspace_folders = NULL, diagnostics = FALSE, capabilities = NULL, lib_paths = NULL, client_info = NULL) {
     script <- language_client_script(lib_paths, Sys.getenv("R_LANGSVR_LOG"))
     client <- LanguageClient$new(
         file.path(R.home("bin"), "R"), c("--no-echo", "-e", script))
@@ -53,7 +53,8 @@ language_client <- function(working_dir = withr::local_tempdir(.local_envir = pa
         }
     )
 
-    client$start(working_dir = working_dir, workspace_folders = workspace_folders, capabilities = capabilities)
+    client$start(working_dir = working_dir, workspace_folders = workspace_folders,
+        capabilities = capabilities, client_info = client_info)
     client$catch_callback_error <- FALSE
     # initialize request
     data <- tryCatch(client$fetch(blocking = TRUE), error = function(e) {

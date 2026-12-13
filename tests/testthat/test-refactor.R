@@ -1084,3 +1084,43 @@ test_that("refactor selection matches XML-only snapshots and defers XML for a cu
     expect_null(parsed$xml_doc)
     expect_identical(lapply(selections, actions), expected)
 })
+
+test_that("all refactorings share the compact syntax tree and support XML-only snapshots", {
+    code <- c("f <- function(x) {", "  extracted_value <- 1",
+        "  `\U0001f600\u03b1` <- x + 1L", "  `\U0001f600\u03b1`", "}")
+    fixture <- provider_fixture(code)
+    parsed <- fixture$document$parse_data
+    xml <- parsed$xml_data
+    parsed$xml_doc <- parsed$xml_data <- NULL
+    parsed$xml_deferred <- TRUE
+    at <- function(row, col) list(row = row, col = col)
+    ranges <- list(refactor_test_range(code, 2L, "x + 1L"),
+        list(start = at(2L, 2L), end = at(3L, nchar(code[[4L]]))),
+        list(start = at(3L, 4L), end = at(3L, 4L)))
+    collect <- function() {
+        lapply(ranges, function(r) {
+            refactor_code_actions(fixture$uri, fixture$workspace, fixture$document, r, NULL)
+        })
+    }
+    indexed <- collect()
+    expect_identical(vapply(indexed[[1L]], `[[`, "", "title"),
+        c("Extract expression to variable", "Extract selection to function"))
+    expect_true(any(vapply(indexed[[2L]], `[[`, "", "title") == "Extract selection to function"))
+    expect_match(indexed[[3L]][[1L]]$title, "Inline local variable", fixed = TRUE)
+    expect_null(parsed$xml_doc)
+    expect_null(parsed$refactor_syntax)
+
+    parsed$xml_data <- xml
+    parsed$syntax_data <- NULL
+    expect_identical(collect(), indexed)
+    expect_true(length(parsed$refactor_syntax$terminals) > 0L)
+})
+
+test_that("extraction retains ordinary equals assignments inside selected statements", {
+    content <- c("f <- function(x) {", "  { value = x + 1; print(value) }", "}")
+    fixture <- provider_fixture(content)
+    selected <- refactor_test_range(content, 1L, "{ value = x + 1; print(value) }")
+    actions <- refactor_code_actions(fixture$uri, fixture$workspace, fixture$document,
+        selected, "refactor.extract")
+    expect_identical(vapply(actions, `[[`, "", "title"), "Extract selection to function")
+})

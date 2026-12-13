@@ -21,8 +21,15 @@ member_navigation_syntax <- function(parsed) {
         if (is.null(name) || !nzchar(name)) return()
         records$push(list(row = row, name = name, expr = expr, kind = kind, value = value))
     }
-    for (op in which(tok %in% c("'$'", "'@'", "'['", "LBB"))) {
-        expr <- s$parent_row[[op]]
+    access <- syntax_query_rows(s, r"(select(r_node(c("'$'","'@'","'['","LBB"),
+        .parent=r_node()@access)@op, op=row(op), expr=row(access)))")
+    if (is.null(access)) {
+        op <- s$order[tok[s$order] %in% c("'$'", "'@'", "'['", "LBB") & s$parent_row[s$order] > 0L]
+        access <- list(op = op, expr = s$parent_row[op])
+    }
+    for (i in seq_along(access$op)) {
+        op <- access$op[[i]]
+        expr <- access$expr[[i]]
         kids <- children(expr)
         if (tok[[op]] %in% c("'['", "LBB")) {
             args <- kids[-1L]
@@ -314,6 +321,11 @@ member_navigation_prefix_indices <- function(index, name) {
     member_navigation_indices(index, prefixes)
 }
 
+member_navigation_formal_tags <- function(index, name) {
+    candidates <- member_navigation_prefix_indices(index, name)
+    candidates[index$kind[candidates] == "tag"]
+}
+
 member_navigation_key <- function(loc) {
     if (is.null(loc)) return("")
     paste(loc$uri, loc$range$start$line, loc$range$start$character,
@@ -364,6 +376,9 @@ member_replacement_rhs <- function(s, row) {
 
 # Determine whether this tag declares a member or supplies a named argument to
 # a user function. A locally shadowed list constructor has ordinary formals.
+#' @inheritParams server-objects doc
+#' @inheritParams workspace-view
+#' @noRd
 member_navigation_field_tag <- function(workspace, doc, rec) {
     if (rec$kind == "field") return(TRUE)
     if (rec$kind != "tag") return(FALSE)
@@ -385,6 +400,9 @@ member_navigation_field_tag <- function(workspace, doc, rec) {
     name != "list2" || "rlang" %in% doc$loaded_packages
 }
 
+#' @inheritParams server-objects doc
+#' @inheritParams workspace-view
+#' @noRd
 member_navigation_access <- function(workspace, doc, rec, audit = NULL) {
     s <- doc$parse_data$syntax_data
     if (rec$kind == "property_alias") {
@@ -400,6 +418,8 @@ member_navigation_access <- function(workspace, doc, rec, audit = NULL) {
     member_definition_location(doc$uri, workspace, doc, point, audit = audit)$result
 }
 
+#' @inheritParams optional-server-objects
+#' @noRd
 member_navigation_accepted <- function(doc) {
     parsed <- doc$parse_data
     !is.null(doc$version) && is.environment(parsed) && identical(doc$version, parsed$version) &&
@@ -409,6 +429,8 @@ member_navigation_accepted <- function(doc) {
 # Only a real revisioned workspace can attest that an earlier per-site proof
 # still describes the same caller, source dependencies, packages and indexes.
 # Create this bounded store on a request; edits only advance existing epochs.
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_proof_cache <- function(workspace, doc, domain) {
     if (!member_navigation_accepted(doc) || !is.numeric(workspace$s3_revision) ||
             !is.numeric(workspace$index$revision) || !is.function(workspace$member_metadata$revision) ||
@@ -418,13 +440,15 @@ member_navigation_proof_cache <- function(workspace, doc, domain) {
         revision = workspace$s3_revision, index = workspace$index, index_revision = workspace$index$revision,
         topology = workspace$index$topology_revision, packages = workspace$index$package_revision,
         metadata = workspace$member_metadata$identity(), metadata_revision = workspace$member_metadata$revision(),
-        startup = workspace$startup_packages, imported = workspace$imported_packages, roxygen = roxygen_type_hints_enabled())
+        startup = workspace$startup_packages, imported = workspace$imported_packages, roxygen = roxygen_hint_mode())
     analysis_cache(doc, domain, context, max_bytes = 256L * 1024L, max_entries = 16L)
 }
 
 
 # Get the source function expression and its actual range, distinct from its
 # declaration's name token. This is also the item's body for call hierarchy.
+#' @inheritParams optional-server-objects
+#' @noRd
 member_navigation_function <- function(doc, definition) {
     if (is.null(doc) || is.null(definition)) return(0L)
     parsed <- doc$parse_data
@@ -461,6 +485,9 @@ member_navigation_masked_callee <- function(parsed, expr) {
     leaf > 0L && !is.null(data_mask_receiver(parsed$data_mask, leaf))
 }
 
+#' @inheritParams server-objects doc
+#' @inheritParams workspace-view
+#' @noRd
 member_navigation_formals <- function(workspace, doc, rec) {
     parsed <- doc$parse_data
     if (member_navigation_masked_callee(parsed, rec$expr)) return(NULL)
@@ -498,6 +525,8 @@ member_navigation_formals <- function(workspace, doc, rec) {
 # Proven mask functions have no lexical tags; an ambiguous call can still
 # use the caller's function. Likewise, a function stored in a named field
 # may supply the masked callee even though its declaration is elsewhere.
+#' @inheritParams server-objects
+#' @noRd
 member_masked_formal_conflict <- function(doc, owner, formal, old, new) {
     parsed <- doc$parse_data
     mask <- parsed$data_mask
@@ -545,6 +574,9 @@ member_masked_formal_conflict <- function(doc, owner, formal, old, new) {
     FALSE
 }
 
+#' @inheritParams server-objects doc
+#' @inheritParams workspace-view
+#' @noRd
 member_navigation_formal <- function(workspace, doc, rec) {
     info <- member_navigation_formals(workspace, doc, rec)
     if (is.null(info)) return(NULL)
@@ -577,6 +609,8 @@ member_navigation_tag_positions <- function(tags, formals) {
     mapping
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_formal_conflict <- function(workspace, uris, target, old, new) {
     for (uri in uris) {
         doc <- workspace$documents$get(uri, NULL)
@@ -605,6 +639,8 @@ member_navigation_formal_conflict <- function(workspace, uris, target, old, new)
 }
 
 
+#' @inheritParams workspace-view
+#' @noRd
 member_navigation_origin <- function(workspace, origin) {
     if (is.null(origin$uri) || is.null(origin$range)) return(NULL)
     target <- workspace$documents$get(origin$uri, NULL)
@@ -649,6 +685,9 @@ member_s7_update_receiver <- function(node, name, nested, index, env, budget) {
     if (isTRUE(object$s7) && is.null(object$s7_generator)) object
 }
 
+#' @inheritParams server-objects doc
+#' @inheritParams workspace-view
+#' @noRd
 member_navigation_constructor_tag <- function(workspace, doc, rec) {
     if (isTRUE(rec$update_call > 0L)) {
         parsed <- doc$parse_data
@@ -664,6 +703,9 @@ member_navigation_constructor_tag <- function(workspace, doc, rec) {
     member_navigation_origin(workspace, origin)
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 member_navigation_at <- function(workspace, document, point) {
     parsed <- document$parse_data
     if (!identical(parsed$version, document$version) && !is.null(parsed$version)) return(NULL)
@@ -702,129 +744,136 @@ member_navigation_at <- function(workspace, document, point) {
     list(name = rec$name, definition = def, range = rng, formal = formal, kind = rec$kind)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_format <- function(doc, row) {
     text <- doc$parse_data$syntax_data$text[[row]]
     if (startsWith(text, "'")) "'" else if (startsWith(text, '"') ||
             doc$parse_data$syntax_data$token[[row]] == "STR_CONST") '"' else ""
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_uris <- function(workspace, target, context_uri) {
     if (workspace$documents$size() == 1L) return(workspace$documents$keys())
     workspace_reference_document_uris(workspace, target$uri, context_uri)
 }
 
-# Every returned use must resolve to exactly the selected source declaration.
-# Keep its spelling on the server so rename can distinguish a key string from
-# an identifier, including a backtick name that needs escaping.
-member_navigation_occurrences <- function(workspace, owner, name, uris, formal = FALSE, declarations = TRUE, calls_only = FALSE) {
-    if (is.null(owner)) return(list())
-    property <- FALSE
-    if (!formal && !calls_only) {
-        source <- workspace$documents$get(owner$uri, NULL)
-        for (class in source$parse_data$class_data$declarations) {
-            if (!class$type %in% c("S4", "S7")) next
-            matches <- Filter(function(x) x$name == name && equal_range(x$selectionRange, owner$range), class$children)
-            if (length(matches)) property <- TRUE
-        }
-    }
-    files <- vector("list", length(uris))
-    for (f in seq_along(uris)) {
-        uri <- uris[[f]]
-        doc <- workspace$documents$get(uri, NULL)
-        if (is.null(doc)) next
-        parsed <- doc$parse_data
-        if (is.null(parsed) || (!is.null(parsed$version) && !identical(parsed$version, doc$version))) next
-        idx <- member_navigation_syntax(parsed)
-        if (calls_only) {
-            # R6 new() forwards to the source initializer. F12 verifies it.
-            names <- if (name == "initialize") c(name, "new") else name
-            candidates <- member_navigation_indices(idx, names)
-            candidates <- candidates[idx$kind[candidates] == "call"]
-            tags <- integer()
-        } else if (formal) {
-            candidates <- member_navigation_prefix_indices(idx, name)
-            candidates <- candidates[idx$kind[candidates] == "tag"]
-            tags <- integer()
-        } else {
-            hits <- member_navigation_indices(idx, name)
-            candidates <- hits[idx$kind[hits] %in% c("read", "write", "call", if (property) c("tag", "property_alias"))]
-            mask <- parsed$data_mask
-            if (length(mask$env) || length(mask$column)) {
-                candidates <- candidates[!idx$row[candidates] %in% c(mask$env, mask$column)]
-            }
-            tags <- if (declarations) hits[idx$kind[hits] %in% c("tag", "field")]
-        }
-        if (!length(candidates) && !length(tags)) next
+member_navigation_call_indices <- function(index, name) {
+    # R6 new() forwards to the source initializer. F12 verifies it.
+    names <- if (name == "initialize") c(name, "new") else name
+    candidates <- member_navigation_indices(index, names)
+    candidates[index$kind[candidates] == "call"]
+}
 
-        # Prove a group only once, including a failed proof. Ungrouped sites
-        # remain independent. Defer URI/range objects until the reaching
-        # definition graph selects the occurrences belonging to this owner.
-        group <- idx$group[candidates]
-        retained <- !nzchar(group) | !duplicated(group)
-        chosen <- candidates[retained]
-        # Opaque calls/expressions remain independent, even with identical
-        # spelling. Retain only completed positive proofs, keyed by their
-        # exact parser site for subsequent requests on this accepted snapshot.
-        # Cheap grouped and name-miss paths need no persistent store.
-        ungrouped <- !nzchar(group[retained]) & idx$kind[chosen] %in% c("read", "call", "write")
-        use_cache <- !formal && sum(ungrouped) >= 2L
-        cache <- if (use_cache) member_navigation_proof_cache(workspace, doc, "member-source-origins")
-        cache_key <- paste(if (calls_only) "calls" else "members", name, sep = ":")
-        cached <- if (!is.null(cache)) analysis_cache_get(cache, cache_key)$value
-        origins <- rep("", length(chosen))
-        fields <- vector("list", length(chosen))
-        hit <- logical(length(chosen))
-        if (length(cached$sites)) {
-            # A peer can be in the middle of a reparse or have been reopened
-            # at the same version. Check each target buffer once, including
-            # its content hash, before accepting its stored physical offsets.
-            current <- vapply(seq_along(cached$uris), function(j) {
-                target <- workspace$documents$get(cached$uris[[j]], NULL)
-                member_navigation_accepted(target) && identical(target$parse_data$content_hash, cached$hashes[[j]])
-            }, logical(1L))
-            found <- match(idx$row[chosen], cached$sites, nomatch = 0L)
-            hit <- found > 0L & c(FALSE, current[cached$owners])[found + 1L]
-            origins[hit] <- cached$origins[found[hit]]
-            if (length(cached$field_ids)) fields[hit] <- cached$fields[cached$field_ids[found[hit]]]
-        }
-        audit <- if (!formal) new.env(parent = emptyenv())
-        target_uris <- rep("", length(chosen))
-        literal_calls <- attr(idx, "literal_calls", exact = TRUE)
-        runs <- literal_calls[chosen]
-        arity <- attr(literal_calls, "arity", exact = TRUE)
-        certified <- 0L
-        representative <- 0L
-        for (j in which(!hit)) {
+# A client can cancel or edit a buffer between slices. The server validates
+# workspace dependencies before resuming, and this cursor belongs to one parse.
+#' @noRd
+member_lens_calls_step <- function(workspace, doc, definition, name, state, deadline) {
+    parsed <- doc$parse_data
+    if (is.null(definition) || is.null(parsed) ||
+            (!is.null(parsed$version) && !identical(parsed$version, doc$version))) return(list())
+    if (is.null(state$scan)) {
+        index <- member_navigation_syntax(parsed)
+        candidates <- member_navigation_call_indices(index, name)
+        if (!length(candidates)) return(list())
+        state$parsed <- parsed
+        state$scan <- member_navigation_file_proofs(workspace, doc, index, candidates, integer(), name, FALSE, TRUE)
+    } else if (!identical(parsed, state$parsed)) {
+        return(list())
+    }
+    file <- state$scan(deadline)
+    if (is.null(file)) return(NULL)
+    hits <- which(file$origins == member_navigation_key(definition))
+    if (!length(hits)) return(list())
+    rows <- file$index$row[file$candidates[hits]]
+    member_navigation_locations(doc, rows, rep("call", length(rows)), file$fields[hits])
+}
+
+# Each call advances the same set of per-site receiver proofs for one source.
+# Reference requests drain it in one turn; code lenses can yield between sites.
+#' @noRd
+member_navigation_file_proofs <- function(workspace, doc, idx, candidates, tags, name, formal, calls_only) {
+    # Prove a group only once, including a failed proof. Ungrouped sites
+    # remain independent. Defer URI/range objects until the reaching
+    # definition graph selects the occurrences belonging to this owner.
+    group <- idx$group[candidates]
+    retained <- !nzchar(group) | !duplicated(group)
+    chosen <- candidates[retained]
+    # Opaque calls/expressions remain independent, even with identical
+    # spelling. Retain only completed positive proofs, keyed by their
+    # exact parser site for subsequent requests on this accepted snapshot.
+    # Cheap grouped and name-miss paths need no persistent store.
+    ungrouped <- !nzchar(group[retained]) & idx$kind[chosen] %in% c("read", "call", "write")
+    use_cache <- !formal && sum(ungrouped) >= 2L
+    cache <- if (use_cache) member_navigation_proof_cache(workspace, doc, "member-source-origins")
+    cache_key <- paste(if (calls_only) "calls" else "members", name, sep = ":")
+    cached <- if (!is.null(cache)) analysis_cache_get(cache, cache_key)$value
+    origins <- rep("", length(chosen))
+    fields <- vector("list", length(chosen))
+    hit <- logical(length(chosen))
+    if (length(cached$sites)) {
+        # A peer can be in the middle of a reparse or have been reopened
+        # at the same version. Check each target buffer once, including
+        # its content hash, before accepting its stored physical offsets.
+        current <- vapply(seq_along(cached$uris), function(j) {
+            target <- workspace$documents$get(cached$uris[[j]], NULL)
+            member_navigation_accepted(target) && identical(target$parse_data$content_hash, cached$hashes[[j]])
+        }, logical(1L))
+        found <- match(idx$row[chosen], cached$sites, nomatch = 0L)
+        hit <- found > 0L & c(FALSE, current[cached$owners])[found + 1L]
+        origins[hit] <- cached$origins[found[hit]]
+        if (length(cached$field_ids)) fields[hit] <- cached$fields[cached$field_ids[found[hit]]]
+    }
+    audit <- if (!formal) new.env(parent = emptyenv())
+    if (calls_only) audit$call_locations <- TRUE
+    # The sites in this file share the same syntax and physical declaration
+    # ranges. Binding and receiver inference still run for each site.
+    if (!is.null(audit) && sum(!hit) > 1L) audit$declarations <- new.env(parent = emptyenv())
+    target_uris <- rep("", length(chosen))
+    literal_calls <- attr(idx, "literal_calls", exact = TRUE)
+    runs <- literal_calls[chosen]
+    arity <- attr(literal_calls, "arity", exact = TRUE)
+    certified <- 0L
+    representative <- 0L
+    pending <- which(!hit)
+    cursor <- 0L
+    function(deadline = Inf) {
+        timed <- deadline < Inf
+        while (cursor < length(pending)) {
+            cursor <<- cursor + 1L
+            j <- pending[[cursor]]
             i <- chosen[[j]]
             if (certified && runs[[j]] == certified) {
-                origins[[j]] <- origins[[representative]]
-                fields[j] <- fields[representative]
-                target_uris[[j]] <- target_uris[[representative]]
-                next
-            }
-            rec <- idx[i, , drop = FALSE]
-            if (!is.null(audit)) {
-                audit$source <- FALSE
-                audit$fields <- NULL
-                audit$literal_arity <- if (length(runs) && runs[[j]]) arity[[i]]
-                audit$inert <- FALSE
-            }
-            target <- if (formal) {
-                if (!member_navigation_field_tag(workspace, doc, rec)) member_navigation_formal(workspace, doc, rec)
-            } else if (rec$kind == "tag") {
-                member_navigation_constructor_tag(workspace, doc, rec)
+                origins[[j]] <<- origins[[representative]]
+                fields[j] <<- fields[representative]
+                target_uris[[j]] <<- target_uris[[representative]]
             } else {
-                member_navigation_access(workspace, doc, rec, audit)
-            }
-            origins[[j]] <- member_navigation_key(target)
-            if (isTRUE(audit$source) && !is.null(target)) {
-                if (!is.null(audit$fields)) fields[j] <- list(audit$fields)
-                if (ungrouped[[j]]) target_uris[[j]] <- target$uri
-                if (isTRUE(audit$inert)) {
-                    certified <- runs[[j]]
-                    representative <- j
+                rec <- idx[i, , drop = FALSE]
+                if (!is.null(audit)) {
+                    audit$source <- FALSE
+                    audit$fields <- NULL
+                    audit$literal_arity <- if (length(runs) && runs[[j]]) arity[[i]]
+                    audit$inert <- FALSE
+                }
+                target <- if (formal) {
+                    if (!member_navigation_field_tag(workspace, doc, rec)) member_navigation_formal(workspace, doc, rec)
+                } else if (rec$kind == "tag") {
+                    member_navigation_constructor_tag(workspace, doc, rec)
+                } else {
+                    member_navigation_access(workspace, doc, rec, audit)
+                }
+                origins[[j]] <<- member_navigation_key(target)
+                if (isTRUE(audit$source) && !is.null(target)) {
+                    if (!is.null(audit$fields)) fields[j] <<- list(audit$fields)
+                    if (ungrouped[[j]]) target_uris[[j]] <<- target$uri
+                    if (isTRUE(audit$inert)) {
+                        certified <<- runs[[j]]
+                        representative <<- j
+                    }
                 }
             }
+            if (timed && cursor < length(pending) && proc.time()[[3L]] >= deadline) return(NULL)
         }
         if (!is.null(cache) && any(nzchar(target_uris))) {
             if (any(hit)) target_uris[hit] <- cached$uris[cached$owners[found[hit]]]
@@ -865,7 +914,53 @@ member_navigation_occurrences <- function(workspace, owner, name, uris, formal =
         if (length(prefix)) {
             writes[prefix] <- member_navigation_site_keys(doc, idx$row[candidates[prefix]])
         }
-        files[[f]] <- list(doc = doc, index = idx, candidates = candidates, origins = origins, writes = writes, tags = tags, fields = fields)
+        list(doc = doc, index = idx, candidates = candidates, origins = origins, writes = writes, tags = tags, fields = fields)
+    }
+}
+
+# Every returned use must resolve to exactly the selected source declaration.
+# Keep its spelling on the server so rename can distinguish a key string from
+# an identifier, including a backtick name that needs escaping.
+#' @inheritParams server-objects
+#' @noRd
+member_navigation_occurrences <- function(workspace, owner, name, uris, formal = FALSE, declarations = TRUE, calls_only = FALSE) {
+    if (is.null(owner)) return(list())
+    property <- FALSE
+    if (!formal && !calls_only) {
+        source <- workspace$documents$get(owner$uri, NULL)
+        for (class in source$parse_data$class_data$declarations) {
+            if (!class$type %in% c("S4", "S7")) next
+            matches <- Filter(function(x) x$name == name && equal_range(x$selectionRange, owner$range), class$children)
+            if (length(matches)) property <- TRUE
+        }
+    }
+    files <- vector("list", length(uris))
+    for (f in seq_along(uris)) {
+        uri <- uris[[f]]
+        doc <- workspace$documents$get(uri, NULL)
+        if (is.null(doc)) next
+        parsed <- doc$parse_data
+        if (is.null(parsed) || (!is.null(parsed$version) && !identical(parsed$version, doc$version))) next
+        idx <- member_navigation_syntax(parsed)
+        if (calls_only) {
+            candidates <- member_navigation_call_indices(idx, name)
+            tags <- integer()
+        } else if (formal) {
+            candidates <- member_navigation_formal_tags(idx, name)
+            tags <- integer()
+        } else {
+            hits <- member_navigation_indices(idx, name)
+            candidates <- hits[idx$kind[hits] %in% c("read", "write", "call", if (property) c("tag", "property_alias"))]
+            mask <- parsed$data_mask
+            if (length(mask$env) || length(mask$column)) {
+                candidates <- candidates[!idx$row[candidates] %in% c(mask$env, mask$column)]
+            }
+            tags <- if (declarations) hits[idx$kind[hits] %in% c("tag", "field")]
+        }
+        if (!length(candidates) && !length(tags)) next
+
+        scan <- member_navigation_file_proofs(workspace, doc, idx, candidates, tags, name, formal, calls_only)
+        files[[f]] <- scan()
     }
     files <- Filter(Negate(is.null), files)
     origins <- unlist(lapply(files, `[[`, "origins"), use.names = FALSE)
@@ -919,6 +1014,8 @@ member_navigation_occurrences <- function(workspace, owner, name, uris, formal =
     c(rev(unlist(declaration_sites, recursive = FALSE)), unlist(result, recursive = FALSE), list())
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_columns <- function(doc, rows) {
     s <- doc$parse_data$syntax_data
     starts <- s$line1[rows]
@@ -938,12 +1035,16 @@ member_navigation_columns <- function(doc, rows) {
     list(start = cols[n], end = cols[length(rows) + n])
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_site_keys <- function(doc, rows) {
     s <- doc$parse_data$syntax_data
     cols <- member_navigation_columns(doc, rows)
     paste(doc$uri, s$line1[rows] - 1L, cols$start, s$line2[rows] - 1L, cols$end, sep = ":")
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_locations <- function(doc, rows, roles, fields = NULL) {
     s <- doc$parse_data$syntax_data
     cols <- member_navigation_columns(doc, rows)
@@ -968,11 +1069,61 @@ member_navigation_formal_owner <- function(parsed, uri, name, key) {
     if (length(rows) == 1L) indexed_reference_locations(index, uri, rows)[[1L]]
 }
 
+#' @inheritParams workspace-view
+#' @noRd
 member_navigation_writable <- function(workspace, target) {
     !is.null(target) && is.null(attr(target, "namespace", exact = TRUE)) &&
         !is.null(workspace$documents$get(target$uri, NULL))
 }
 
+# A typed field/slot/property description follows the member's name. Its
+# type spans can contain several alternatives which all share one label.
+#' @inheritParams server-objects
+#' @noRd
+roxygen_member_labels <- function(workspace, target, name, new_name) {
+    doc <- workspace$documents$get(target$uri, NULL)
+    parsed <- doc$parse_data
+    hints <- parsed$member_data$type_hints
+    if (!length(attr(hints, "classes", exact = TRUE))) return(NULL)
+    s <- parsed$syntax_data
+    row <- member_navigation_token(parsed, doc$from_lsp_position(target$range$start))
+    if (!row) return(NULL)
+    cls <- roxygen_class_target(s, row, row, inline = TRUE, lists = new.env(parent = emptyenv()))
+    if (!identical(cls$field, name)) return(NULL)
+    tags <- switch(cls$name, R6Class = "field", setClass = "slot", new_class = c("prop", "param"))
+    if (identical(cls$name, "new_class")) {
+        call <- syntax_call_arguments(s, cls$row)
+        args <- class_matched_arguments(call, c("name", "parent", "package", "properties", "abstract", "constructor", "validator"))
+        if (!is.null(args$constructor)) tags <- "prop"
+    }
+    sites <- attr(hints, "occurrences", exact = TRUE)
+    keep <- sites$directive %in% tags & sites$function_row == s$line1[[cls$row]] - 1L &
+        sites$function_col == s$col1[[cls$row]] - 1L
+    if (!any(keep)) return(NULL)
+    labels <- unique(sites[keep, c("directive", "parameter_row", "parameter_start"), drop = FALSE])
+    out <- list()
+    for (i in seq_len(nrow(labels))) {
+        line <- labels$parameter_row[[i]]
+        group <- rename_roxygen_names(doc$content[[line + 1L]], labels$parameter_start[[i]])
+        for (label in group) {
+            prefix <- if (labels$directive[[i]] == "prop") sub("[^@]*$", "", label$name) else ""
+            if (!identical(label$name, paste0(prefix, name))) next
+            loc <- location(doc$uri, range(doc$to_lsp_position(line, label$start), doc$to_lsp_position(line, label$end)))
+            if (!is.null(new_name)) {
+                text <- paste0(prefix, new_name)
+                if (length(group) > 1L && grepl("[[:space:],`]", text)) {
+                    return("The new name cannot be represented in this grouped roxygen tag")
+                }
+                attr(loc, "roxygen_label") <- if (grepl("[[:space:],`]", text)) quote_completion_name(text) else text
+            }
+            out[[length(out) + 1L]] <- loc
+        }
+    }
+    out
+}
+
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_references <- function(id, workspace, document, member, include_declaration, for_rename, new_name = NULL) {
     target <- member$definition
     if (is.null(target) || (for_rename && !member_navigation_writable(workspace, target))) {
@@ -1016,13 +1167,20 @@ member_navigation_references <- function(id, workspace, document, member, includ
     if (for_rename && length(result)) {
         conflict <- member_navigation_rename_conflict(workspace, uris, result, member$name, new_name)
         if (!is.null(conflict)) return(ResponseErrorMessage$new(id, "RequestFailed", conflict))
+        labels <- roxygen_member_labels(workspace, target, member$name, new_name)
+        if (is.character(labels)) return(ResponseErrorMessage$new(id, "RequestFailed", labels))
+        result <- c(result, labels)
         if (length(glue_uris)) return(glue_member_rename(id, workspace, member, glue_uris, result, new_name))
     } else if (!for_rename) {
+        result <- c(result, roxygen_member_labels(workspace, target, member$name, NULL))
         result <- lapply(result, function(x) location(x$uri, x$range))
     }
     Response$new(id, result = result)
 }
 
+#' @inheritParams server-objects workspace
+#' @inheritParams optional-server-objects doc
+#' @noRd
 member_navigation_methods <- function(workspace, doc) {
     if (is.null(doc)) return(list())
     parsed <- doc$parse_data
@@ -1048,6 +1206,8 @@ member_navigation_methods <- function(workspace, doc) {
     methods
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_method <- function(workspace, definition) {
     if (is.null(definition)) return(NULL)
     doc <- workspace$documents$get(definition$uri, NULL)
@@ -1064,11 +1224,16 @@ member_navigation_call_item <- function(method, context_uri) {
         data = list(definition = def, member = TRUE, contextUri = context_uri))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_calls <- function(workspace, definition, name, context_uri) {
     uris <- member_navigation_uris(workspace, definition, context_uri)
     member_navigation_occurrences(workspace, definition, name, uris, declarations = FALSE, calls_only = TRUE)
 }
 
+#' @inheritParams server-objects workspace
+#' @inheritParams optional-server-objects doc
+#' @noRd
 member_navigation_outgoing <- function(workspace, doc, item, nested = list()) {
     if (is.null(doc)) return(list())
     s <- doc$parse_data$syntax_data
@@ -1100,6 +1265,8 @@ member_navigation_outgoing <- function(workspace, doc, item, nested = list()) {
     unname(outgoing)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_navigation_rename_conflict <- function(workspace, uris, refs, old, new) {
     # Keep all reaching source locations, including assignments, so an alias
     # after a write receives the same protection as its original receiver.
@@ -1208,7 +1375,7 @@ member_navigation_rename_conflict <- function(workspace, uris, refs, old, new) {
             } else {
                 loc <- member_hover_location(doc, member_navigation_point(s, row))
                 if (is.null(loc)) next
-                receiver <- member_resolve_cursor(uri, workspace, doc, loc$point, loc$cursor)
+                receiver <- member_resolve_cursor(uri, workspace, doc, loc$point, loc$cursor, explicit_hints_only = TRUE)
                 if (!is.null(receiver) && new %in% names(member_members(receiver$value, receiver$index,
                             receiver$bindings, loc$cursor$accessor))) {
                     return("Another member of this object already has the new name")

@@ -1,5 +1,8 @@
 # Only the file argument of a direct base source call owns path completion.
 # The native quote scanner supplies physical offsets even in an unfinished string.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 source_path_context <- function(document, point, workspace) {
     if (!check_r_region(document, point)) return(NULL)
     line <- document$line0(point$row)
@@ -83,6 +86,9 @@ source_file_syntax <- function(syntax, row, call = syntax_call_arguments(syntax,
 }
 
 # Test the source-site scope before interpreting a bare helper as a base call.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 source_base_binding <- function(workspace, document, name, row, col, current = TRUE) {
     parsed <- document$parse_data
     if (current && length(navigation_definitions(parsed, row + 1L, col, name, last = TRUE))) return(FALSE)
@@ -104,6 +110,8 @@ source_base_binding <- function(workspace, document, name, row, col, current = T
 
 # Keep the real callee and enclosing pipe when replacing an unfinished literal.
 # Replacing only its argument list would also accept x $ source("...").
+#' @inheritParams server-objects
+#' @noRd
 source_path_partial_call <- function(document, call, key, quote_start, row, current) {
     bounds <- document_r_bounds(document, call$opening$row)
     first <- bounds[[1L]]
@@ -152,15 +160,65 @@ source_path_partial_call <- function(document, call, key, quote_start, row, curr
     args
 }
 
+source_path_item <- function(context, name, folder, detail) {
+    if (context$has_suffix && !folder) return(NULL)
+    label <- if (folder) paste0(name, "/") else name
+    inserted <- if (context$has_suffix) name else label
+    if (context$raw) {
+        if (grepl(paste0(context$raw_close, context$quote), inserted, fixed = TRUE)) return(NULL)
+    } else {
+        escaped <- encodeString(inserted, quote = context$quote)
+        inserted <- substr(escaped, 2L, nchar(escaped) - 1L)
+    }
+    list(label = label, kind = if (folder) CompletionItemKind$Folder else CompletionItemKind$File,
+        detail = as.character(detail), textEdit = text_edit(context$range, inserted))
+}
+
+# Without a mounted project tree, only open editor URIs establish that a file
+# or directory exists. Resolve relative to the requesting document's directory.
+#' @inheritParams workspace-view
+#' @noRd
+source_open_document_paths <- function(uri, workspace, context, limit) {
+    empty <- list(isIncomplete = FALSE, items = list())
+    base <- xml2::url_parse(uri)
+    if (!startsWith(base$path, "/") || grepl("^([/~]|[[:alpha:]]:/)", context$directory)) return(empty)
+    uris <- as.character(workspace$documents$keys())
+    parts <- xml2::url_parse(uris)
+    same_port <- if (is.na(base$port)) is.na(parts$port) else parts$port == base$port
+    same <- parts$scheme == base$scheme & parts$user == base$user & parts$server == base$server &
+        same_port & parts$query == base$query & !nzchar(parts$fragment)
+    directory <- fs::path_norm(fs::path(dirname(base$path), context$directory))
+    prefix <- paste0(sub("/$", "", directory), "/")
+    relative <- substring(parts$path[which(same & startsWith(parts$path, prefix))], nchar(prefix) + 1L)
+    names <- sub("/.*", "", relative)
+    folders <- relative != names
+    keep <- nzchar(names) & startsWith(names, context$prefix) & !duplicated(names)
+    if (!startsWith(context$prefix, ".")) keep <- keep & !startsWith(names, ".")
+    if (context$has_suffix) keep <- keep & folders
+    if (context$raw) keep <- keep & !grepl(paste0(context$raw_close, context$quote), names, fixed = TRUE)
+    selected <- which(keep)
+    selected <- selected[order(names[selected])]
+    items <- lapply(utils::head(selected, limit), function(i) {
+        source_path_item(context, names[[i]], folders[[i]], paste0(prefix, names[[i]]))
+    })
+    list(isIncomplete = length(selected) > limit, items = items)
+}
+
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 source_path_completion <- function(document, point, workspace, context = source_path_context(document, point, workspace)) {
     if (is.null(context)) return(NULL)
+    limit <- lsp_settings$get("max_completions")
+    limit <- if (length(limit) && is.finite(limit) && limit > 0L) min(limit, 256L) else 256L
+    if (isTRUE(workspace$open_documents_only)) {
+        return(source_open_document_paths(embedded_notebook_uri(document$uri), workspace, context, limit))
+    }
     root <- get_root_path_for_uri(document$uri, workspace$root)
     from <- path_from_uri(document$uri)
     bases <- unique(c(root, if (nzchar(from)) dirname(from)))
     fragment <- context$directory
     directories <- if (grepl("^([/~]|[[:alpha:]]:/)", fragment)) path.expand(fragment) else file.path(bases, fragment)
-    limit <- lsp_settings$get("max_completions")
-    limit <- if (length(limit) && is.finite(limit) && limit > 0L) min(limit, 256L) else 256L
     state <- new.env(parent = emptyenv())
     state$seen <- new.env(hash = TRUE, parent = emptyenv())
     state$scanned <- 0L
@@ -177,20 +235,11 @@ source_path_completion <- function(document, point, workspace, context = source_
             }
             name <- basename(path)
             if (!startsWith(name, context$prefix) || exists(name, state$seen, inherits = FALSE)) return(invisible(NULL))
-            folder <- dir.exists(path)
-            if (context$has_suffix && !folder) return(invisible(NULL))
-            label <- if (folder) paste0(name, "/") else name
-            inserted <- if (context$has_suffix) name else label
-            if (context$raw) {
-                if (grepl(paste0(context$raw_close, context$quote), inserted, fixed = TRUE)) return(invisible(NULL))
-            } else {
-                escaped <- encodeString(inserted, quote = context$quote)
-                inserted <- substr(escaped, 2L, nchar(escaped) - 1L)
+            item <- source_path_item(context, name, dir.exists(path), path)
+            if (!is.null(item)) {
+                state$seen[[name]] <- TRUE
+                state$items[[length(state$items) + 1L]] <- item
             }
-            state$seen[[name]] <- TRUE
-            state$items[[length(state$items) + 1L]] <- list(label = label,
-                kind = if (folder) CompletionItemKind$Folder else CompletionItemKind$File,
-                detail = as.character(path), textEdit = text_edit(context$range, inserted))
             invisible(NULL)
         }, all = startsWith(context$prefix, "."), fail = FALSE), end_directory = function() NULL)
         if (state$incomplete) break

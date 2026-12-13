@@ -1,3 +1,13 @@
+# Shared only with the owning workspace. Source-only readers need to notice
+# a peer edit before its parse arrives, without treating metadata as an edit.
+document_source_changed <- function(doc) {
+    doc$spec_structure <- NULL
+    doc$spec_model <- NULL
+    doc$spec_repaired <- NULL
+    clock <- doc$source_clock
+    if (!is.null(clock)) clock$revision <- clock$revision + 1
+}
+
 Document <- R6::R6Class(
     "Document",
     public = list(
@@ -7,15 +17,22 @@ Document <- R6::R6Class(
         is_open = FALSE,
         nline = 0,
         content = NULL,
+        tree_cache = NULL,
+        position_cache = NULL,
+        # An open version can reuse its accepted structure (TRUE), have fresh
+        # per-provider facts, or remember a declined foreground scan (FALSE).
+        structural_snapshot = NULL,
         call_scan_cache = NULL,
         signature_call_cache = NULL,
         parse_data = NULL,
+        source_clock = NULL,
         superseded_parse_data = NULL,
         completion_outline = NULL,
         parse_generation = 0L,
         parse_failure = NULL,
         parsed_content = NULL,
-        semantic_edit_line = NULL,
+        single_edit_line = NULL,
+        read_edit = NULL,
         glue_edit_line = NULL,
         pending_semantic_result = NULL,
         glue_semantic_cache = NULL,
@@ -35,6 +52,8 @@ Document <- R6::R6Class(
         member_source_cache = NULL,
         analysis_caches = NULL,
         spec_model = NULL,
+        spec_structure = NULL,
+        spec_repaired = NULL,
         s3_calls = NULL,
         s3_identity = NULL,
         s3_hint_worker = FALSE,
@@ -44,6 +63,7 @@ Document <- R6::R6Class(
         pending_diagnostics = FALSE,
         diagnostics_generation = NULL,
         index_content_hash = NULL,
+        disk_metadata = NULL,
         reference_tags = NULL,
         diagnostics_delay = 0,
 
@@ -60,28 +80,38 @@ Document <- R6::R6Class(
         },
 
         did_open = function() {
+            self$disk_metadata <- NULL
+            if (!self$is_open) document_source_changed(self)
             self$is_open <- TRUE
+            if (is.null(self$position_cache)) self$position_cache <- .Call("ls_position_cache", PACKAGE = "languageserver")
         },
 
         did_close = function() {
+            if (self$is_open) document_source_changed(self)
             self$is_open <- FALSE
+            if (identical(self$tree_cache$owner, self)) tree_sitter_release(self$tree_cache$trees)
+            self$tree_cache <- NULL
+            if (!is.null(self$position_cache)) .Call("ls_position_cache_clear", self$position_cache, PACKAGE = "languageserver")
+            self$position_cache <- NULL
+            self$structural_snapshot <- NULL
+            self$single_edit_line <- NULL
             self$pending_semantic_result <- NULL
             self$glue_semantic_cache <- NULL
             self$last_glue_semantic_result <- NULL
         },
 
-        set_content = function(version, content, change = NULL) {
+        set_content = function(version, content, change = NULL, tree_edit = NULL) {
+            self$disk_metadata <- NULL
+            self$read_edit <- NULL
             self$reference_tags <- NULL
-            # Track a single edited line at EOF until the worker finishes. A
-            # second line or a full replacement invalidates the shortcut.
+            # All other physical R lines still match the accepted snapshot. A
+            # second edited line or a full replacement invalidates that proof.
             row <- change$range$start$line
-            last <- length(content) - 1L
             snapshot_current <- !is.null(self$parse_data) && identical(self$version, self$parse_data$version)
             if (identical(version, self$version)) self$pending_semantic_result <- NULL
-            self$semantic_edit_line <- if (!self$is_rmarkdown && length(row) == 1L &&
-                    (snapshot_current || identical(self$semantic_edit_line, as.integer(row))) &&
-                    length(content) == length(self$content) && row == change$range$end$line &&
-                    (row == last || (row == last - 1L && !nzchar(content[[last + 1L]])))) as.integer(row)
+            self$single_edit_line <- if (!self$is_rmarkdown && length(row) == 1L &&
+                    (snapshot_current || identical(self$single_edit_line, as.integer(row))) &&
+                    length(content) == length(self$content) && row == change$range$end$line) as.integer(row)
             # Track only a single physically edited line since the accepted
             # parse. The completion provider must still verify the entire line.
             track_glue <- length(self$parse_data$glue_templates) || !is.null(self$glue_edit_line) ||
@@ -114,21 +144,29 @@ Document <- R6::R6Class(
                         grepl(pattern, content[[changed]])
                 }
             }
-            if (!identical(self$content, content)) {
+            text_changed <- !identical(self$content, content)
+            if (text_changed || !identical(self$version, version)) document_source_changed(self)
+            if (text_changed) {
+                self$structural_snapshot <- NULL
                 self$inlay_hint_data <- inlay_hint_apply_change(self$inlay_hint_data, change, self$content)
                 if (!is.null(self$parse_data) && identical(version, self$parse_data$version)) {
                     # didSave can replace text at the accepted version. Hide
                     # its old positions from providers until the worker replies.
                     self$superseded_parse_data <- self$parse_data
                     self$parse_data <- NULL
-                    self$semantic_edit_line <- NULL
+                    self$single_edit_line <- NULL
                     self$member_ordinary_edit <- FALSE
                 }
             }
             self$version <- version
             self$nline <- length(content)
+            previous_regions <- self$regions
             if (self$is_rmarkdown) {
                 self$regions <- update_literate_regions(self$regions, self$content, content, change$range)
+            }
+            if (text_changed && !is.null(self$tree_cache)) {
+                self$tree_cache <- document_update_trees(self, previous_regions, tree_edit,
+                    length(content) - length(self$content))
             }
             self$content <- content
         },
@@ -181,13 +219,20 @@ Document <- R6::R6Class(
                 } else {
                     character()
                 }
-                self$set_content(version, c(before, changed, after), change)
+                tree_edit <- if (!is.null(self$tree_cache)) list(
+                    start = tree_byte_point(start, start_line, self$position_cache),
+                    end = tree_byte_point(end, end_line, self$position_cache),
+                    text = paste(replacement, collapse = "\n"))
+                self$set_content(version, c(before, changed, after), change, tree_edit)
             }
         },
 
         update_parse_data = function(parse_data) {
+            if (!identical(self$parse_data, parse_data)) document_source_changed(self)
+            accept_read_edit_caches(self, parse_data)
+            self$read_edit <- NULL
             self$glue_semantic_cache <- NULL
-            self$semantic_edit_line <- NULL
+            self$single_edit_line <- NULL
             self$glue_edit_line <- NULL
             pending <- self$pending_semantic_result$result
             if (!is.null(pending) && identical(pending$resultId, semantic_result_id(parse_data)) &&
@@ -202,6 +247,7 @@ Document <- R6::R6Class(
             self$s3_calls$clear()
             self$member_ordinary_edit <- FALSE
             self$parse_data <- parse_data
+            self$structural_snapshot <- NULL
             self$superseded_parse_data <- NULL
             self$parsed_content <- self$content
             if (!isTRUE(parse_data$parse_error) && !isTRUE(parse_data$inlay_hint_incomplete)) {
@@ -227,6 +273,19 @@ Document <- R6::R6Class(
             # row and col are 0-indexed
             text <- self$line0(row)
             matches <- scan_token(text, col, forward)
+            if (!nzchar(matches$accessor) && grepl("::", text, fixed = TRUE)) {
+                # Spaces and quoted package names can separate the scanner word
+                # from its receiver. Keep the original spelling for source ranges.
+                start <- col + nchar(matches$right_token) - nchar(matches$full_token)
+                before <- substr(text, 1L, start)
+                pattern <- r"{(?<![[:alnum:]_.])(`(?:\\.|[^`\\])+`|[[:alpha:]][[:alnum:].]+)[[:blank:]]*(:::?)[[:blank:]]*$}"
+                spelling <- regmatches(before, regexec(pattern, before, perl = TRUE))[[1L]]
+                if (length(spelling)) {
+                    matches$package <- reference_symbol_names(spelling[[2L]])
+                    matches$accessor <- spelling[[3L]]
+                    matches$full_token <- paste0(spelling[[1L]], matches$full_token)
+                }
+            }
             return(list(
                 full_token = matches$full_token,
                 right_token = matches$right_token,
@@ -272,6 +331,8 @@ Document <- R6::R6Class(
             result <- self$find_token(call_row, call_col, forward = FALSE)
             if (result$token %in% c("if", "for", "while", "function")) {
                 result <- list(full_token = "", package = NULL, accessor = "", token = "")
+            } else if (!nzchar(result$token) && !is.null(callee) && substr(self$line0(call_row), call_col, call_col) == "`") {
+                result <- document_quoted_call_token(self, callee, result)
             }
             logger$info("call:", result)
 
@@ -288,6 +349,10 @@ Document <- R6::R6Class(
         detect_token = function(point, forward = TRUE) {
             row <- point$row
             col <- point$col
+            if (forward && grepl("`", self$line0(row), fixed = TRUE) && identical(self$parse_data$version, self$version)) {
+                quoted <- document_quoted_namespace_token(self, point)
+                if (!is.null(quoted)) return(quoted)
+            }
             result <- self$find_token(row, col, forward = forward)
 
             logger$info("token:", result)
@@ -312,7 +377,7 @@ Document <- R6::R6Class(
             text <- self$line0(position$line)
             list(
                 row = position$line,
-                col = code_point_from_unit(text, position$character)
+                col = code_point_from_unit(text, position$character, self$position_cache)
             )
         },
 
@@ -321,12 +386,81 @@ Document <- R6::R6Class(
             text <- self$line0(row)
             position(
                 line = row,
-                character = code_point_to_unit(text, col)
+                character = code_point_to_unit(text, col, self$position_cache)
             )
         }
     )
 )
 
+
+# The opening parenthesis establishes that the preceding backtick closes a name,
+# even while the argument list is incomplete and has no current parse data.
+#' @inheritParams server-objects
+#' @noRd
+document_quoted_call_token <- function(document, callee, result) {
+    row <- callee$row
+    prefix <- substr(document$line0(row), 1L, callee$col - 1L)
+    bounds <- document_r_bounds(document, row)
+    repeat {
+        # Mask escape pairs without shifting columns. The last remaining
+        # backtick is the opener, which can be on an earlier line.
+        name <- regexpr("`[^`]*$", gsub(r"(\\.)", "  ", prefix, perl = TRUE), perl = TRUE)[[1L]]
+        if (name > 0L) break
+        if (row == bounds[[1L]]) return(result)
+        row <- row - 1L
+        prefix <- document$line0(row)
+    }
+    spelling <- paste(get_range_text(document$content, row + 1L, name, callee$row + 1L, callee$col), collapse = "\n")
+    before <- document_call_callee(document, list(row = row, col = name - 1L))
+    if (!is.null(before)) {
+        prefix <- substr(document$line0(before$row), 1L, before$col)
+        if (endsWith(prefix, "$") || endsWith(prefix, "@")) return(result)
+        if (endsWith(prefix, "::")) {
+            namespace <- document$find_token(before$row, before$col, forward = FALSE)
+            if (is.null(namespace$package)) return(result)
+            result <- namespace
+        }
+    }
+    result$token <- reference_symbol_names(spelling)
+    result$full_token <- paste0(result$full_token, spelling)
+    result
+}
+
+
+# Backslash escapes can split a single quoted name into several scanner words.
+# Use the current parser token for both the lookup name and its source range.
+#' @inheritParams server-objects
+#' @noRd
+document_quoted_namespace_token <- function(document, point) {
+    parsed <- document$parse_data
+    row <- member_navigation_token(parsed, point)
+    s <- parsed$syntax_data
+    if (!row || !startsWith(s$text[[row]], "`")) return(NULL)
+    kind <- s$token[[row]]
+    accessor <- ""
+    package <- NULL
+    if (kind != "SYMBOL_PACKAGE") {
+        if (!kind %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL")) return(NULL)
+        siblings <- syntax_children(s, s$parent_row[[row]])
+        if (length(siblings) != 3L || siblings[[3L]] != row || s$token[[siblings[[1L]]]] != "SYMBOL_PACKAGE") return(NULL)
+        accessor <- s$text[[siblings[[2L]]]]
+        package <- reference_symbol_names(s$text[[siblings[[1L]]]])
+    }
+    spelling <- s$text[[row]]
+    list(range = list(start = list(row = s$line1[[row]] - 1L, col = s$col1[[row]]),
+            end = list(row = s$line2[[row]] - 1L, col = s$col2[[row]] - 1L)),
+        full_token = substr(spelling, 2L, nchar(spelling) - 1L), package = package, accessor = accessor,
+        token = reference_symbol_names(spelling))
+}
+
+#' @inheritParams server-objects
+#' @noRd
+document_tail_edit_line <- function(document) {
+    row <- document$single_edit_line
+    if (is.null(row)) return(NULL)
+    last <- document$nline - 1L
+    if (row == last || (row == last - 1L && !nzchar(document$line0(last)))) row
+}
 
 #' Search backwards in a document content for a specific character
 #' @noRd
@@ -337,6 +471,8 @@ find_unbalanced_bracket <- function(content, row, column, skip_empty_line = FALS
     )
 }
 
+#' @inheritParams server-objects
+#' @noRd
 document_open_bracket <- function(document, point, bounds) {
     if (is.null(document$signature_call_cache)) {
         document$signature_call_cache <- .Call("new_signature_call_cache_c", PACKAGE = "languageserver")
@@ -346,6 +482,7 @@ document_open_bracket <- function(document, point, bounds) {
 }
 
 #' check if a position is inside quotes
+#' @inheritParams server-objects
 #' @noRd
 enclosed_by_quotes <- function(document, point) {
     text <- document$line0(point$row)
@@ -565,6 +702,9 @@ parser_hooks <- list(
     }
 )
 
+# A project may install hooks that consult arbitrary external state.
+standard_parser_hooks <- parser_hooks
+
 parse_expr <- function(content, expr, env, srcref = attr(expr, "srcref")) {
     if (length(expr) == 0L || is.symbol(expr) || is.atomic(expr)) {
         return(env)
@@ -644,11 +784,7 @@ parse_expr <- function(content, expr, env, srcref = attr(expr, "srcref")) {
                             inherits = FALSE)) {
                             env$documentation_names$push(symbol)
                         }
-                        assign(
-                            symbol,
-                            analysis_documentation(NULL, comment),
-                            envir = env$documentation_store
-                        )
+                        assign(symbol, comment, envir = env$documentation_store)
                     }
 
                     if (type == "function") {
@@ -662,7 +798,7 @@ parse_expr <- function(content, expr, env, srcref = attr(expr, "srcref")) {
                         }
                         assign(symbol, utils::removeSource(fun), envir = env$functions_store)
                         assign(
-                            symbol, get_signature(symbol, value),
+                            symbol, get_signature(quote_completion_name(symbol), value),
                             envir = env$signatures_store)
                     } else {
                         env$nonfuncts$push(symbol)
@@ -717,7 +853,8 @@ parse_cache_content <- function(content, normalized = normalize_parse_content(co
 }
 
 parse_document <- function(uri, content, is_rmarkdown = FALSE,
-    content_hash = NULL, include_xml = TRUE, attachment_exclusions = NULL) {
+    content_hash = NULL, include_xml = TRUE, attachment_exclusions = NULL, tree_gap = NULL,
+    defer_documentation = FALSE, recovery_tree = tree_sitter_new, keep_package_candidates = FALSE) {
     # Provider indexes need R's token table even if the worker's startup
     # profile disabled parse data for ordinary user code.
     if (!isTRUE(getOption("keep.parse.data"))) {
@@ -762,7 +899,8 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
     }
     recovery <- NULL
     if (inherits(expr, "error")) {
-        recovery <- recover_partial_content(content, srcfile, expr)
+        recovery <- recover_partial_content(content, srcfile, expr,
+            verify_member_prefix = !is_rmarkdown && !env$has_line_directive)
         expr <- recovery$expr
         incomplete_lines <- sort(unique(c(incomplete_lines, recovery$incomplete_lines)))
         env$parse_error <- TRUE
@@ -820,10 +958,12 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
     env$nonfuncts <- names_vector(env$nonfuncts)
     env$definitions <- materialize(
         env$definitions_store, env$definition_names)
-    env$documentation <- materialize(
-        env$documentation_store,
-        env$documentation_names
-    )
+    comments <- materialize(env$documentation_store, env$documentation_names)
+    if (defer_documentation) {
+        env$documentation_comments <- comments
+    } else {
+        env$documentation <- lapply(comments, function(block) analysis_documentation(NULL, block))
+    }
     env$functions <- materialize(
         env$functions_store, env$function_names)
     env$signatures <- materialize(
@@ -846,6 +986,7 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
         "definition_names", "documentation_names", "function_names"
     ), envir = env)
 
+    if (keep_package_candidates) env$package_candidates <- env$packages
     env$packages <- basename(find.package(env$packages, quiet = TRUE))
     env$navigation_data <- navigation_parse_data(env$syntax_data)
     verified <- NULL
@@ -860,13 +1001,18 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
     }
     # Cursor recovery also tracks unfinished member accesses and their package
     # hints. Keep its original source and bounded recovery on a syntax error.
-    hints <- member_roxygen_type_index(content, env$syntax_data, value_source = value_source,
+    hints <- member_roxygen_type_index(content, env$syntax_data, uri = uri, value_source = value_source,
+        parsed = if (!is_rmarkdown && !env$parse_error && is.null(value_source)) expr,
         barriers = c(incomplete_lines + 1L, if (is_rmarkdown) vapply(regions$cells, `[[`, integer(1L), "start_line")))
+    hints <- member_type_hint_uri(member_merge_type_hints(if (is_rmarkdown) literate$type_hints else recovery$type_hints, hints), uri)
     env$member_data <- member_document_index(content, expr, data, recovery$incomplete_lines,
         defer_small_scopes = is_rmarkdown && length(incomplete_lines) > 0L, value_source = value_source,
-        verified = verified, type_hints = member_merge_type_hints(if (is_rmarkdown) literate$type_hints else recovery$type_hints, hints),
+        verified = verified, type_hints = hints,
         recovered_imports = if (!is.null(recovery)) member_projected_imports(expr, incomplete_lines, env$syntax_data),
-        wrapper_syntax = env$syntax_data)
+        wrapper_syntax = env$syntax_data,
+        verified_restart = if (identical(incomplete_lines, recovery$incomplete_lines)) recovery$member_restart,
+        reuse_projection = !is.null(recovery) && !is_rmarkdown && !env$has_line_directive &&
+            member_projection_reusable(content, recovery, expr, incomplete_lines, tree_gap, recovery_tree))
     env$member_data$hint_comments <- if (is_rmarkdown) literate$hint_comments else recovery$hint_comments
     env$member_data$damaged_type_blocks <- if (is_rmarkdown) literate$damaged_type_blocks else recovery$damaged_type_blocks
     if (is_rmarkdown && length(literate$member_packages)) {
@@ -874,7 +1020,7 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
         env$member_data$hint_only_packages <- setdiff(env$member_data$hint_only_packages, literate$member_packages)
     }
     hint_names <- if (isTRUE(env$member_data$has_type_hints)) {
-        types <- unique(unlist(env$member_data$type_hints, use.names = FALSE))
+        types <- roxygen_declared_types(env$member_data$type_hints)
         setdiff(types[!grepl("::", types, fixed = TRUE)], c(member_builtin_hint_types, names(env$member_data$bindings)))
     }
     use_hint_imports <- length(hint_names) > 0L
@@ -904,8 +1050,9 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
         (length(namespace_imports) > 0L || "S7" %in% env$member_data$packages || "S7" %in% env$packages)
     overlay <- !is.null(recovery) || (is_rmarkdown && length(literate$incomplete_lines) > 0L)
     class_imports <- if (use_hint_imports) member_namespace_imports(uri) else namespace_imports
+    class_index <- new.env(hash = TRUE, parent = emptyenv())
     classes <- class_source_declarations(env$syntax_data, content, uri, incomplete_lines, class_imports, attachment_exclusions,
-        navigation = env$navigation_data)
+        navigation = env$navigation_data, class_index = class_index)
     env$definitions <- class_binding_definitions(env$definitions, classes, env)
     env$semantic_data <- semantic_parse_data(data, content, env$syntax_data, assignments,
         encode = !overlay, classes = classes)
@@ -963,12 +1110,18 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
     if (include_xml) env$xml_data <- syntax_xml(env$syntax_data)
     xml <- function() if (is.null(env$xml_data)) syntax_xml(env$syntax_data) else env$xml_data
     env$class_data <- tryCatch(class_parse_data(uri, content, xml(),
-            env$syntax_data, env$definitions), error = function(e) NULL)
+            env$syntax_data, env$definitions, class_index), error = function(e) NULL)
     env$class_data$declarations <- classes
     if (isTRUE(env$member_data$has_type_hints)) {
         dependencies <- member_type_hint_packages(env)
         env$member_data$type_hint_dependencies <- dependencies
         env$member_data$type_hint_packages <- unique(unlist(dependencies, use.names = FALSE))
+        sites <- attr(hints, "occurrences", exact = TRUE)
+        if (any(sites$advisory)) {
+            explicit <- unique(sites$type[!sites$advisory_hint])
+            env$member_data$advisory_only_types <- setdiff(names(dependencies), explicit)
+            env$member_data$s3_hint_packages <- as.character(unique(unlist(dependencies[explicit], use.names = FALSE)))
+        }
     }
     if (length(classes) || length(attributes(classes))) env$class_data$bytes <- sum(env$class_data$bytes, as.numeric(utils::object.size(classes)))
     # These original-id lookup tables are used only while constructing
@@ -987,11 +1140,38 @@ normalize_package_request <- function(packages) {
     enc2utf8(unname(as.character(packages)))
 }
 
-member_package_request <- function(parse_data) {
-    namespaces <- parse_data$member_data$packages
-    if (length(parse_data$member_data$hint_only_packages) && !roxygen_type_hints_enabled()) {
-        namespaces <- setdiff(namespaces, parse_data$member_data$hint_only_packages)
+# With only S3 dispatch enabled, advisory links never need a class model.
+s3_document_hint_packages <- function(data) {
+    if (is.null(data$s3_hint_packages)) data$type_hint_packages else data$s3_hint_packages
+}
+
+# Only enabled providers need models from documentation. Executable code
+# always retains its namespaces, including packages also mentioned in prose.
+roxygen_document_hint_packages <- function(data, members = isTRUE(lsp_settings$get("member_completion"))) {
+    if (!roxygen_type_hints_enabled()) return(NULL)
+    if (members && (is.null(data$s3_hint_packages) || isTRUE(lsp_settings$get("roxygen_advisory_type_hints")))) {
+        return(data$type_hint_packages)
     }
+    if (members || isTRUE(lsp_settings$get("s3_dispatch"))) s3_document_hint_packages(data)
+}
+
+roxygen_type_dependency_packages <- function(data, types) {
+    if (length(data$advisory_only_types) && !isTRUE(lsp_settings$get("roxygen_advisory_type_hints"))) {
+        types <- setdiff(types, data$advisory_only_types)
+    }
+    unique(unlist(data$type_hint_dependencies[types], use.names = FALSE))
+}
+
+member_request_namespaces <- function(data, namespaces = data$packages) {
+    only <- data$hint_only_packages
+    if (length(only)) {
+        namespaces <- setdiff(namespaces, setdiff(only, roxygen_document_hint_packages(data)))
+    }
+    namespaces
+}
+
+member_package_request <- function(parse_data) {
+    namespaces <- member_request_namespaces(parse_data$member_data)
     list(
         packages = normalize_package_request(parse_data$packages),
         namespace_packages = normalize_package_request(unique(namespaces))
@@ -1014,6 +1194,7 @@ parse_callback <- function(self, uri, version, parse_data, source_content = NULL
         return(NULL)
     }
 
+    if (isTRUE(parse_data$closed_cache_hit)) logger$info("Closed parse restored from disk:", uri)
     parse_data$version <- version
     doc$parse_failure <- NULL
     old_parse_data <- doc$parse_data
@@ -1042,6 +1223,7 @@ parse_callback <- function(self, uri, version, parse_data, source_content = NULL
     # Cache parse results in the main process (child-process caches are not shared)
     if (cache && !is.null(parse_data$content_hash)) {
         cache_entry <- as.list(parse_data)
+        cache_entry$closed_cache_hit <- NULL
         cache_entry$xml_doc <- NULL
         if (!is.null(cache_entry$navigation_data)) {
             cache_entry$navigation_data$cache <- new.env(hash = TRUE, parent = emptyenv())
@@ -1072,8 +1254,8 @@ parse_callback <- function(self, uri, version, parse_data, source_content = NULL
     }
 
     detected_packages <- member_package_request(parse_data)
-    hint_packages_changed <- roxygen_type_hints_enabled() && !isTRUE(lsp_settings$get("member_completion")) && isTRUE(lsp_settings$get("s3_dispatch")) &&
-        !identical(old_parse_data$member_data$type_hint_packages, parse_data$member_data$type_hint_packages)
+    hint_packages_changed <- !isTRUE(lsp_settings$get("member_completion")) && isTRUE(lsp_settings$get("s3_dispatch")) &&
+        roxygen_type_hints_enabled() && !identical(s3_document_hint_packages(old_parse_data$member_data), s3_document_hint_packages(parse_data$member_data))
     if (!isTRUE(parse_data$parse_error)) {
         requested_packages <- detected_packages
         if (is.null(previous_packages) || isTRUE(doc$member_refresh) || hint_packages_changed ||
@@ -1142,6 +1324,10 @@ drain_pending_replies <- function(self, uri, version, max_replies = Inf, first =
         if (isTRUE(item$extension_parse_only) && !is.null(document)) {
             return(identical(document$version, document$parse_data$version))
         }
+        if (identical(method, "textDocument/documentHighlight") && identical(item$version, document$version) &&
+                !highlight_parse_current(document)) return(FALSE)
+        if (!is.null(item$selection_task) && identical(item$version, document$version) &&
+                !identical(document$version, document$parse_data$version)) return(FALSE)
         if (length(item$helpers) && identical(item$version, version)) {
             index <- self$get_workspace(uri)$index
             if (isTRUE(index$enabled) && index$helpers_pending(item$helpers)) return(FALSE)
@@ -1165,7 +1351,7 @@ drain_pending_replies <- function(self, uri, version, max_replies = Inf, first =
             point <- document$from_lsp_position(item$params$position)
             return(identical(document$version, document$parse_data$version) &&
                     !index_context_waiting(self, self$get_workspace(uri), document, point, hover = TRUE) &&
-                    !member_metadata_waiting(self, uri, document, point))
+                    !member_metadata_waiting(self, uri, document, point, request_id = item$id))
         }
         if (!is.null(document) && identical(item$version, document$version) &&
                 method %in% c("textDocument/completion", "textDocument/hover", "textDocument/signatureHelp")) {
@@ -1177,7 +1363,7 @@ drain_pending_replies <- function(self, uri, version, max_replies = Inf, first =
             }
             if (index_context_waiting(self, self$get_workspace(uri), document, point,
                     hover = identical(method, "textDocument/hover"), call = call)) return(FALSE)
-            if (!identical(method, "textDocument/hover") && member_metadata_waiting(self, uri, document, point,
+            if (member_metadata_waiting(self, uri, document, point, request_id = item$id, inherited_only = identical(method, "textDocument/hover"),
                     call = if (is.null(call)) document$detect_call(point) else call)) return(FALSE)
             if (s3_metadata_waiting(self, uri, document, point,
                     hover = identical(method, "textDocument/hover"), call = call, request_id = item$id)) return(FALSE)
@@ -1196,6 +1382,7 @@ drain_pending_replies <- function(self, uri, version, max_replies = Inf, first =
         after <- available[available >= first]
         selected <- if (length(after)) after[[1L]] else available[[1L]]
         item <- queues[[selected]]$pop()
+        if (!is.null(item$selection_task)) self$parse_task_manager$cancel(item$selection_task)
         s3_forget_hint_waiters(workspace, uri, item$id)
         first <- selected %% n + 1L
         if (inherits(readiness[[selected]], "error")) {
@@ -1204,8 +1391,18 @@ drain_pending_replies <- function(self, uri, version, max_replies = Inf, first =
             self$deliver(ResponseErrorMessage$new(item$id, "RequestCancelled",
                     "Request superseded by a newer parse result"))
         } else {
-            handler <- self$request_handlers[[names(queues)[[selected]]]]
-            tryCatchStack(handler(self, item$id, item$params), error = function(e) {
+            method <- names(queues)[[selected]]
+            tryCatchStack({
+                if (method %in% c("textDocument/completion", "textDocument/hover", "textDocument/signatureHelp", "textDocument/documentHighlight") &&
+                        isTRUE(workspace$index$package_documents %in% c("catalog", "loading")) &&
+                        is.function(self$handle_request)) {
+                    # The new parse may name a closed source (e.g. an R6
+                    # owner). Re-evaluate admission with this version.
+                    self$handle_request(Request$new(item$id, method, item$params))
+                } else {
+                    self$request_handlers[[method]](self, item$id, item$params)
+                }
+            }, error = function(e) {
                 self$deliver(ResponseErrorMessage$new(item$id, "InternalError", to_string(e)))
             })
         }
@@ -1214,6 +1411,11 @@ drain_pending_replies <- function(self, uri, version, max_replies = Inf, first =
     list(processed = processed, ready = any(ready), first = first)
 }
 
+#' Prepare a parse for the current document version
+#' @inheritParams server-objects
+#' @param self (`LanguageServer`) Server receiving the parse result.
+#' @returns (`Task | NULL`) The parse task, or `NULL` when an existing parse was reused.
+#' @noRd
 parse_task <- function(self, uri, document, delay = 0, retry = TRUE) {
     version <- document$version
     source_content <- document$content
@@ -1273,15 +1475,15 @@ parse_task <- function(self, uri, document, delay = 0, retry = TRUE) {
         }
     }
 
-    create_task(
-        target = package_call(parse_document),
-        args = list(
-            uri = uri,
-            content = content,
-            is_rmarkdown = document$is_rmarkdown,
-            content_hash = content_hash,
-            include_xml = FALSE, attachment_exclusions = document$attachment_exclusions
-        ),
+    args <- list(uri = uri, content = content, is_rmarkdown = document$is_rmarkdown,
+        content_hash = content_hash, include_xml = FALSE, attachment_exclusions = document$attachment_exclusions,
+        tree_gap = if (!document$is_rmarkdown && !is.null(document$tree_cache)) document_tree_edit_gap(document),
+        defer_documentation = !was_open)
+    cache_path <- closed_parse_cache_path(index, uri, was_open, document$is_rmarkdown)
+    if (!is.null(cache_path)) args$cache_path <- cache_path
+    task <- create_task(
+        target = if (is.null(cache_path)) package_call(parse_document) else package_call(parse_closed_document),
+        args = args,
         callback = function(result) parse_callback(self, uri, version, result, source_content),
         error = function(e) {
             logger$info("parse_task:", e)
@@ -1305,8 +1507,12 @@ parse_task <- function(self, uri, document, delay = 0, retry = TRUE) {
         },
         delay = delay
     )
+    if (inherits(task, "Task")) task$background_parse <- !isTRUE(was_open)
+    task
 }
 
+#' @inheritParams server-objects
+#' @noRd
 reply_parse_failure <- function(self, id, document) {
     failure <- document$parse_failure
     if (is.null(failure) || !identical(failure$version, document$version)) return(FALSE)
@@ -1324,10 +1530,12 @@ fail_pending_replies <- function(self, uri, version) {
             if (!is.null(item$version) && !is.null(version) && item$version > version) {
                 retained[[length(retained) + 1L]] <- item
             } else if (!is.null(item$version) && !is.null(version) && item$version < version) {
+                if (!is.null(item$selection_task)) self$parse_task_manager$cancel(item$selection_task)
                 s3_forget_hint_waiters(workspace, uri, item$id)
                 self$deliver(ResponseErrorMessage$new(item$id, "RequestCancelled",
                         "Request superseded by a newer parse result"))
             } else {
+                if (!is.null(item$selection_task)) self$parse_task_manager$cancel(item$selection_task)
                 s3_forget_hint_waiters(workspace, uri, item$id)
                 reply_parse_failure(self, item$id, document)
             }
@@ -1389,6 +1597,8 @@ resolve_callback <- function(self, uri, version, packages) {
     workspace$update_loaded_packages()
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_task_request <- function(workspace, document, packages, namespace_packages) {
     list(workspace = workspace, document = document,
         packages = normalize_package_request(packages),
@@ -1397,6 +1607,11 @@ member_task_request <- function(workspace, document, packages, namespace_package
         cache_dir = package_metadata_cache_root())
 }
 
+#' Prepare a worker task to load package member information for a document
+#' @inheritParams server-objects
+#' @param self (`LanguageServer`) Server managing the member lookup.
+#' @returns (`Task`) The member lookup task for the scheduler.
+#' @noRd
 resolve_member_task <- function(self, uri, document, packages, namespace_packages, force_refresh = FALSE,
     resolution_request = NULL, member_packages = NULL) {
     workspace <- self$get_workspace(uri)
@@ -1424,7 +1639,7 @@ resolve_member_task <- function(self, uri, document, packages, namespace_package
         manager <- self$member_task_manager
         active <- if (is.function(manager$get_task)) manager$get_task(uri) else NULL
         hinted <- length(member_packages) && roxygen_type_hints_enabled() && isTRUE(lsp_settings$get("s3_dispatch")) &&
-            identical(document$parse_data$member_data$type_hint_packages, member_packages)
+            identical(s3_document_hint_packages(document$parse_data$member_data), member_packages)
         (isTRUE(lsp_settings$get("member_completion")) || hinted) &&
             (!is.function(manager$get_task) || identical(active$context, state)) &&
             identical(.libPaths(), state$request$lib_paths) &&
@@ -1464,8 +1679,14 @@ resolve_member_task <- function(self, uri, document, packages, namespace_package
         target = package_call(member_resolve_packages),
         args = list(pkgs = packages, lib_paths = state$request$lib_paths, namespace_packages = namespace_packages,
             prepare = TRUE, prepare_s3 = FALSE, known_members = known, cache_dir = state$request$cache_dir,
-            member_packages = member_packages),
+            member_packages = member_packages,
+            report_cache = isTRUE(lsp_settings$get("debug")) || isTRUE(lsp_settings$get("trace"))),
         callback = function(result) {
+            if (!is.null(result$cache_observations)) {
+                # Log once per finished worker before sharing with subscribers.
+                logger$info("Member metadata cache outcomes:", result$cache_observations)
+                result$cache_observations <- NULL
+            }
             if (is.null(sharing)) callback(result) else sharing$complete(result)
         },
         error = function(e) {
@@ -1478,16 +1699,20 @@ resolve_member_task <- function(self, uri, document, packages, namespace_package
     task
 }
 
+#' Prepare a worker task to resolve a document's package information
+#' @inheritParams server-objects
+#' @param self (`LanguageServer`) Server managing package resolution.
+#' @returns (`Task | NULL`) The resolution task, or `NULL` when no package information needs resolving.
+#' @noRd
 resolve_task <- function(self, uri, document, packages, delay = 0, namespace_packages = character()) {
     split_members <- !is.null(self$member_task_manager)
     package_requests <- length(packages) > 0L || length(namespace_packages) > 0L
     prepare_s3 <- isTRUE(lsp_settings$get("s3_dispatch"))
     members_enabled <- isTRUE(lsp_settings$get("member_completion"))
-    hinted <- if (roxygen_type_hints_enabled()) document$parse_data$member_data$type_hint_packages
-    member_packages <- if (!members_enabled && prepare_s3) hinted
+    hinted <- roxygen_document_hint_packages(document$parse_data$member_data, members_enabled)
+    member_packages <- if (!members_enabled && prepare_s3 && roxygen_type_hints_enabled()) hinted
     prepare_members <- package_requests && (members_enabled || length(member_packages) > 0L)
-    hinted <- document$parse_data$member_data$type_hint_packages
-    if (prepare_s3 && prepare_members && length(hinted)) {
+    if (prepare_members && length(hinted)) {
         workspace <- self$get_workspace(uri)
         if (is.null(workspace$s3_hint_workers)) workspace$s3_hint_workers <- collections::dict()
         if (!workspace$s3_hint_workers$has(uri)) workspace$s3_hint_workers$set(uri, list())
@@ -1537,7 +1762,8 @@ resolve_task <- function(self, uri, document, packages, delay = 0, namespace_pac
             # Running work finishes once, then one fresh worker validates all
             # saves received during preparation without repeating that work.
             if (is.null(previous$execution_started_at)) {
-                if (is.function(manager$promote)) manager$promote(uri)
+                if (shared_members && isTRUE(document$member_refresh)) manager$promote(uri, refresh = TRUE)
+                else if (is.function(manager$promote)) manager$promote(uri)
             } else {
                 previous$context$refresh_pending <- TRUE
             }
@@ -1555,8 +1781,19 @@ resolve_task <- function(self, uri, document, packages, delay = 0, namespace_pac
             s3_wake_hint_dependents(self, self$get_workspace(uri), uri, forget = TRUE)
         }
     }
+    # S3 loads every startup namespace first, regardless of the attached
+    # search path. Explicit startup qualifiers cannot change its registry
+    # context. Member workers model the requested names themselves and keep
+    # their original request; preserve all attachment and other namespace order.
+    resolve_namespaces <- namespace_packages
+    if (shared_resolve && isTRUE(installations$complete) && prepare_s3 && (split_members || !prepare_members)) {
+        resolve_namespaces <- setdiff(namespace_packages, startup_packages)
+    }
     callback <- function(result) {
         on.exit(settle_combined(), add = TRUE)
+        if (!identical(resolve_namespaces, namespace_packages) && is.list(result) && is.list(result$requested)) {
+            result$requested$namespace_packages <- normalize_package_request(unique(namespace_packages))
+        }
         resolve_callback(self, uri, version, result)
     }
     error <- function(e) {
@@ -1568,12 +1805,12 @@ resolve_task <- function(self, uri, document, packages, delay = 0, namespace_pac
             list(schema = 1L, package = package, generation = "", functions = list(), objects = list(), methods = list(), dependencies = character(), error = conditionMessage(e)))
     }
     sharing <- if (shared_resolve) package_task_sharing(self, uri, document,
-        package_resolution_request(packages, namespace_packages, prepare_members && !split_members, prepare_s3,
+        package_resolution_request(packages, resolve_namespaces, prepare_members && !split_members, prepare_s3,
             installations = installations, member_packages = if (!split_members) member_packages),
         callback, error, refresh = isTRUE(document$member_refresh))
     task <- create_task(
         target = package_call(member_resolve_packages),
-        args = list(pkgs = packages, lib_paths = .libPaths(), namespace_packages = namespace_packages,
+        args = list(pkgs = packages, lib_paths = .libPaths(), namespace_packages = resolve_namespaces,
             prepare = prepare_members && !split_members,
             prepare_s3 = prepare_s3, cache_dir = package_metadata_cache_root(),
             member_packages = if (!split_members) member_packages),

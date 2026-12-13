@@ -52,6 +52,7 @@ indexed_calls_in_range <- function(index, item_range) {
 }
 
 #' Create a call-hierarchy item for calls made outside a function
+#' @inheritParams server-objects
 #' @noRd
 call_hierarchy_file_item <- function(workspace, uri, selection_range,
     context_uri = uri) {
@@ -79,18 +80,14 @@ call_hierarchy_file_item <- function(workspace, uri, selection_range,
 # Nested function declarations own the calls in their bodies. The lexical
 # binding table keeps them separate even when two enclosing functions use the
 # same helper name. Cache only syntax/ranges with the accepted parse.
+#' @inheritParams optional-server-objects
+#' @noRd
 call_hierarchy_nested_functions <- function(doc, parsed) {
     if (!is.null(parsed$hierarchy_nested_functions)) return(parsed$hierarchy_nested_functions)
     nav <- parsed$navigation_data
     s <- parsed$syntax_data
     which_fn <- which(nav[["function"]] > 0L)
-    ancestors <- s$parent_row[nav$node[which_fn]]
-    inside <- logical(length(which_fn))
-    while (any(ancestors > 0L)) {
-        active <- which(ancestors > 0L)
-        inside[active] <- s$function_close[ancestors[active]] > 0L
-        ancestors[active] <- ifelse(inside[active], 0L, s$parent_row[ancestors[active]])
-    }
+    inside <- rename_binding_scopes(s, nav$node[which_fn]) > 0L
     definitions <- lapply(which_fn[inside], function(i) {
         row <- nav$name[[i]]
         name <- reference_symbol_names(s$text[[row]])
@@ -103,6 +100,8 @@ call_hierarchy_nested_functions <- function(doc, parsed) {
     definitions
 }
 
+#' @inheritParams server-objects
+#' @noRd
 indexed_incoming_calls <- function(workspace, item) {
     target_key <- item$data$definitionKey
     if (is.null(target_key)) target_key <- paste0("global:", item$name)
@@ -208,6 +207,8 @@ indexed_incoming_calls <- function(workspace, item) {
     in_calls$values()
 }
 
+#' @inheritParams server-objects
+#' @noRd
 indexed_outgoing_calls <- function(workspace, item) {
     doc <- workspace$documents$get(item$uri, NULL)
     # Package definitions can point to a generated file the client has never
@@ -274,6 +275,7 @@ indexed_outgoing_calls <- function(workspace, item) {
     c(result, member_calls)
 }
 
+#' @inheritParams server-objects
 #' @noRd
 prepare_call_hierarchy_reply <- function(id, uri, workspace, document, point) {
 
@@ -288,7 +290,6 @@ prepare_call_hierarchy_reply <- function(id, uri, workspace, document, point) {
     }
     token <- document$detect_token(point)
     defn <- symbol_definition_reply(NULL, uri, workspace, document, point)$result
-    token_quote <- xml_single_quote(token$token)
 
     logger$info("prepare_call_hierarchy_reply: ", list(
         uri = uri,
@@ -328,6 +329,14 @@ prepare_call_hierarchy_reply <- function(id, uri, workspace, document, point) {
     )
 }
 
+# Compact columns for legacy snapshots without the normal call-site index.
+call_hierarchy_syntax_spans <- function(syntax, rows) {
+    data.frame(name = syntax$text[rows], l = syntax$line1[rows], c = syntax$col1[rows],
+        el = syntax$line2[rows], ec = syntax$col2[rows])
+}
+
+#' @inheritParams server-objects
+#' @noRd
 call_hierarchy_incoming_calls_reply <- function(id, workspace, item) {
     logger$info("call_hierarchy_incoming_calls_reply: ", item)
 
@@ -336,7 +345,6 @@ call_hierarchy_incoming_calls_reply <- function(id, workspace, item) {
         return(Response$new(id, result = indexed))
     }
 
-    token_quote <- xml_single_quote(item$name)
     result <- list()
 
     in_calls <- collections::dict()
@@ -347,9 +355,15 @@ call_hierarchy_incoming_calls_reply <- function(id, workspace, item) {
         workspace, item$uri, context_uri)
     for (doc_uri in doc_uris) {
         doc <- workspace$documents$get(doc_uri)
-        xdoc <- parse_data_xml(workspace$get_parse_data(doc_uri))
-        if (is.null(xdoc)) next
-
+        syntax <- refactor_syntax(workspace$get_parse_data(doc_uri))
+        if (is.null(syntax)) next
+        calls <- syntax_query_rows(syntax, "select(r_node('SYMBOL_FUNCTION_CALL')@fn,
+            l=line(fn), c=col(fn), el=end_line(fn), ec=end_col(fn), where=text(fn) == param('name'))",
+            list(name = item$name))
+        if (is.null(calls)) {
+            rows <- syntax$order[syntax$token[syntax$order] == "SYMBOL_FUNCTION_CALL" & syntax$text[syntax$order] == item$name]
+            calls <- call_hierarchy_syntax_spans(syntax, rows)
+        }
         defns <- workspace$get_definitions_for_uri(doc_uri)
 
         for (defn in defns) {
@@ -364,31 +378,12 @@ call_hierarchy_incoming_calls_reply <- function(id, workspace, item) {
             line2 <- end_point$row + 1
             col2 <- end_point$col
 
-            symbols <- xml_find_all_(xdoc,
-                glue("//SYMBOL_FUNCTION_CALL[
-          ((@line1 = {line1} and @col1 >= {col1}) or @line1 > {line1}) and
-          ((@line2 = {line2} and @col2 <= {col2}) or @line2 < {line2}) and
-          text() = '{token_quote}']",
-                    line1 = line1, col1 = col1, line2 = line2, col2 = col2,
-                    token_quote = token_quote
-                )
-            )
-
-            if (length(symbols) == 0) {
-                next
-            }
-
+            symbols <- calls[(calls$l > line1 | calls$l == line1 & calls$c >= col1) &
+                (calls$el < line2 | calls$el == line2 & calls$ec <= col2), , drop = FALSE]
+            if (!nrow(symbols)) next
             defn$uri <- doc_uri
-
-            symbol_names <- xml_name(symbols)
-            symbol_text <- xml_text(symbols)
-            symbol_line1 <- as.integer(xml_attr(symbols, "line1"))
-            symbol_col1 <- as.integer(xml_attr(symbols, "col1"))
-            symbol_line2 <- as.integer(xml_attr(symbols, "line2"))
-            symbol_col2 <- as.integer(xml_attr(symbols, "col2"))
-
-            for (i in seq_along(symbols)) {
-                symbol_point <- list(row = symbol_line1[[i]] - 1, col = symbol_col1[[i]])
+            for (i in seq_len(nrow(symbols))) {
+                symbol_point <- list(row = symbols$l[[i]] - 1, col = symbols$c[[i]])
                 symbol_defn <- symbol_definition_reply(
                     NULL, doc_uri, workspace, doc, symbol_point,
                     context_uri = context_uri)$result
@@ -423,12 +418,12 @@ call_hierarchy_incoming_calls_reply <- function(id, workspace, item) {
                     list(
                         range(
                             start = doc$to_lsp_position(
-                                row = symbol_line1[[i]] - 1,
-                                col = symbol_col1[[i]] - 1
+                                row = symbols$l[[i]] - 1,
+                                col = symbols$c[[i]] - 1
                             ),
                             end = doc$to_lsp_position(
-                                row = symbol_line2[[i]] - 1,
-                                col = symbol_col2[[i]]
+                                row = symbols$el[[i]] - 1,
+                                col = symbols$ec[[i]]
                             )
                         )
                     )
@@ -438,23 +433,16 @@ call_hierarchy_incoming_calls_reply <- function(id, workspace, item) {
             }
         }
 
-        symbols <- xml_find_all_(xdoc,
-            glue("//SYMBOL_FUNCTION_CALL[text() = '{token_quote}']",
-                token_quote = token_quote))
-        if (!length(symbols)) next
-        symbol_line1 <- as.integer(xml_attr(symbols, "line1"))
-        symbol_col1 <- as.integer(xml_attr(symbols, "col1"))
-        symbol_line2 <- as.integer(xml_attr(symbols, "line2"))
-        symbol_col2 <- as.integer(xml_attr(symbols, "col2"))
-        for (i in seq_along(symbols)) {
+        symbols <- calls
+        for (i in seq_len(nrow(symbols))) {
             call_range <- range(
                 start = doc$to_lsp_position(
-                    row = symbol_line1[[i]] - 1L,
-                    col = symbol_col1[[i]] - 1L
+                    row = symbols$l[[i]] - 1L,
+                    col = symbols$c[[i]] - 1L
                 ),
                 end = doc$to_lsp_position(
-                    row = symbol_line2[[i]] - 1L,
-                    col = symbol_col2[[i]]
+                    row = symbols$el[[i]] - 1L,
+                    col = symbols$ec[[i]]
                 )
             )
             contained <- any(vapply(defns, function(defn) {
@@ -470,8 +458,8 @@ call_hierarchy_incoming_calls_reply <- function(id, workspace, item) {
             }, logical(1L)))
             if (contained) next
             symbol_point <- list(
-                row = symbol_line1[[i]] - 1L,
-                col = symbol_col1[[i]]
+                row = symbols$l[[i]] - 1L,
+                col = symbols$c[[i]]
             )
             symbol_defn <- symbol_definition_reply(
                 NULL, doc_uri, workspace, doc, symbol_point,
@@ -498,6 +486,8 @@ call_hierarchy_incoming_calls_reply <- function(id, workspace, item) {
     Response$new(id, result = result)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 call_hierarchy_outgoing_calls_reply <- function(id, workspace, item) {
     logger$info("call_hierarchy_outgoing_calls_reply: ", item)
 
@@ -507,9 +497,9 @@ call_hierarchy_outgoing_calls_reply <- function(id, workspace, item) {
     }
 
     doc <- workspace$documents$get(item$uri)
-    xdoc <- parse_data_xml(workspace$get_parse_data(item$uri))
+    syntax <- refactor_syntax(workspace$get_parse_data(item$uri))
 
-    if (is.null(xdoc)) {
+    if (is.null(syntax)) {
         return(Response$new(id))
     }
 
@@ -523,25 +513,20 @@ call_hierarchy_outgoing_calls_reply <- function(id, workspace, item) {
     line2 <- end_point$row + 1
     col2 <- end_point$col
 
-    symbols <- xml_find_all_(xdoc,
-        glue("//SYMBOL_FUNCTION_CALL[
-        ((@line1 = {line1} and @col1 >= {col1}) or @line1 > {line1}) and
-        ((@line2 = {line2} and @col2 <= {col2}) or @line2 < {line2})]",
-            line1 = line1, col1 = col1, line2 = line2, col2 = col2
-        )
-    )
-
+    symbols <- syntax_query_rows(syntax, "select(r_node('SYMBOL_FUNCTION_CALL')@fn,
+        name=text(fn), l=line(fn), c=col(fn), el=end_line(fn), ec=end_col(fn),
+        where=(line(fn) > param('first') | (line(fn) == param('first') & col(fn) >= param('start'))) &
+            (end_line(fn) < param('last') | (end_line(fn) == param('last') & end_col(fn) <= param('end'))))",
+        list(first = line1, start = col1, last = line2, end = col2))
+    if (is.null(symbols)) {
+        rows <- syntax$order[syntax$token[syntax$order] == "SYMBOL_FUNCTION_CALL"]
+        rows <- rows[(syntax$line1[rows] > line1 | syntax$line1[rows] == line1 & syntax$col1[rows] >= col1) &
+                (syntax$line2[rows] < line2 | syntax$line2[rows] == line2 & syntax$col2[rows] <= col2)]
+        symbols <- call_hierarchy_syntax_spans(syntax, rows)
+    }
     out_calls <- collections::dict()
-
-    symbol_names <- xml_name(symbols)
-    symbol_text <- xml_text(symbols)
-    symbol_line1 <- as.integer(xml_attr(symbols, "line1"))
-    symbol_col1 <- as.integer(xml_attr(symbols, "col1"))
-    symbol_line2 <- as.integer(xml_attr(symbols, "line2"))
-    symbol_col2 <- as.integer(xml_attr(symbols, "col2"))
-
-    for (i in seq_along(symbols)) {
-        symbol_point <- list(row = symbol_line1[[i]] - 1, col = symbol_col1[[i]])
+    for (i in seq_len(nrow(symbols))) {
+        symbol_point <- list(row = symbols$l[[i]] - 1, col = symbols$c[[i]])
         symbol_defn <- symbol_definition_reply(
             NULL, item$uri, workspace, doc, symbol_point,
             context_uri = context_uri)$result
@@ -555,7 +540,7 @@ call_hierarchy_outgoing_calls_reply <- function(id, workspace, item) {
             detail <- if (!is.null(namespace)) sprintf("{%s}", namespace)
             out_calls$set(symbol_defn, list(
                 to = list(
-                    name = symbol_text[[i]],
+                    name = symbols$name[[i]],
                     kind = SymbolKind$Function,
                     uri = symbol_defn$uri,
                     detail = detail,
@@ -577,12 +562,12 @@ call_hierarchy_outgoing_calls_reply <- function(id, workspace, item) {
             list(
                 range(
                     start = doc$to_lsp_position(
-                        row = symbol_line1[[i]] - 1,
-                        col = symbol_col1[[i]] - 1
+                        row = symbols$l[[i]] - 1,
+                        col = symbols$c[[i]] - 1
                     ),
                     end = doc$to_lsp_position(
-                        row = symbol_line2[[i]] - 1,
-                        col = symbol_col2[[i]]
+                        row = symbols$el[[i]] - 1,
+                        col = symbols$ec[[i]]
                     )
                 )
             )

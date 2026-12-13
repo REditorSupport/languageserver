@@ -16,7 +16,7 @@ test_that("Completion item resolve works", {
     client %>% did_open(temp_file)
 
     result <- client %>% respond_completion(temp_file, c(0, 2))
-    items <- result$items %>% keep(~.$label == "base")
+    items <- result$items %>% keep(~.$label == "base::")
     # normally, we should do `expect_length(items, 1)`, but a bad interaction betwen
     # packrat and callr could result in two `base` namespaces
     # https://github.com/r-lib/callr/issues/131
@@ -217,7 +217,7 @@ test_that("Completion in Rmarkdown works", {
     expect_length(result$items %>% keep(~ .$label == ".Machine"), 1)
 
     result <- client %>% respond_completion(temp_file, c(8, 5))
-    expect_length(result$items %>% keep(~ .$label == "grDevices"), 1)
+    expect_length(result$items %>% keep(~ .$label == "grDevices::"), 1)
 
     result <- client %>% respond_completion(temp_file, c(9, 3))
     expect_length(result$items %>% keep(~ .$label == "TRUE"), 1)
@@ -272,7 +272,7 @@ test_that("Completion in Rmarkdown specified by languageId works", {
     expect_length(result$items %>% keep(~ .$label == ".Machine"), 1)
 
     result <- client %>% respond_completion(temp_file, c(8, 5))
-    expect_length(result$items %>% keep(~ .$label == "grDevices"), 1)
+    expect_length(result$items %>% keep(~ .$label == "grDevices::"), 1)
 
     result <- client %>% respond_completion(temp_file, c(9, 3))
     expect_length(result$items %>% keep(~ .$label == "TRUE"), 1)

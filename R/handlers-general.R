@@ -51,6 +51,7 @@ on_initialize <- function(self, id, params) {
     logger$info("workspaces initialized: ", self$workspaces$size())
 
     self$initializationOptions <- params$initializationOptions
+    self$ClientInfo <- params$clientInfo
     self$ClientCapabilities <- params$capabilities
     server_capabilities <- update_server_capabilities(
         ServerCapabilities, self$ClientCapabilities)
@@ -85,11 +86,13 @@ on_initialized <- function(self, params) {
 #' @noRd
 on_shutdown <- function(self, id, params) {
     self$shutdown_requested <- TRUE
-    if (is.function(self$end_workspace_progress)) {
-        for (workspace in self$workspaces$values()) self$end_workspace_progress(workspace, "Server stopped")
-    }
+    if (is.function(self$end_all_progress)) self$end_all_progress()
     if (!is.null(self$text_document_content)) self$text_document_content$clear()
     if (is.function(self$stop_task_managers)) self$stop_task_managers()
+    if (!is.null(self$workspaces)) for (workspace in self$workspaces$values()) {
+        index <- workspace$index
+        if (isTRUE(index$cache_dirty)) index$checkpoint_cache()
+    }
     self$deliver(Response$new(id = id, result = NULL))
 }
 
@@ -99,9 +102,7 @@ on_shutdown <- function(self, id, params) {
 #' Handler to the `exit` [Notification].
 #' @noRd
 on_exit <- function(self, params) {
-    if (is.function(self$end_workspace_progress)) {
-        for (workspace in self$workspaces$values()) self$end_workspace_progress(workspace, "Server stopped")
-    }
+    if (is.function(self$end_all_progress)) self$end_all_progress()
     if (!is.null(self$text_document_content)) self$text_document_content$clear()
     self$exit_flag <- TRUE
 }
@@ -118,8 +119,9 @@ cancel_request <- function(self, params) {
         check_implementation_requests(self, cancel_id = request_id)
     }
     if (!is.null(self$index_requests)) {
+        if (!is.null(self$editor_index_requests)) self$editor_index_requests$pop(request_key, NULL)
         request <- self$index_requests$pop(request_key, NULL)
-        if (!is.null(request$workspace)) request$workspace$index$prune_pending <- TRUE
+        if (!is.null(request$workspace) && is.null(request$lens_scan)) request$workspace$index$prune_pending <- TRUE
         if (!is.null(request)) self$deliver(ResponseErrorMessage$new(request$id, "RequestCancelled", "Request cancelled by client"))
     }
     for (uri in self$pending_replies$keys()) {
@@ -129,6 +131,7 @@ cancel_request <- function(self, params) {
             while (queue$size()) {
                 item <- queue$pop()
                 if (identical(request_id_key(item$id), request_key)) {
+                    if (!is.null(item$selection_task)) self$parse_task_manager$cancel(item$selection_task)
                     if (is.function(self$get_workspace)) s3_forget_hint_waiters(self$get_workspace(uri), uri, item$id)
                     self$deliver(ResponseErrorMessage$new(
                         item$id,

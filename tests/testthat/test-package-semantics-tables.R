@@ -31,3 +31,74 @@ test_that("strict invalid projections with known siblings cannot claim a resulti
     expect_length(result$schema$names, 0L)
     expect_false(result$schema$complete)
 })
+
+test_that("operator effects follow the resolved package manifest on either operand", {
+    models <- spec_example_manifests("polars")
+    schema <- function(model, before, query) {
+        code <- c("df <- polars::pl$DataFrame(x = 1L)", before, query)
+        case <- list(code = paste(code, collapse = "\n"), query = list(kind = "schema", at = query))
+        spec_fixture(case, spec_registry_build(model), tempdir())$schema
+    }
+    query <- 'df$select((2L + polars::pl$col("x"))$alias("after"))'
+    expect_identical(schema(models, character(), query)$names, "after")
+
+    masked <- schema(models, '`+.polars_expr` <- function(e1, e2) other()', query)
+    expect_false(isTRUE(masked$complete))
+    rules <- models$polars$rules
+    models$polars$rules <- Filter(function(r) r$id != "expr-add", rules)
+    expect_false(isTRUE(schema(models, character(), query)$complete))
+})
+
+test_that("dynamic dots conservatively decline splice, name injection and forwarding", {
+    registry <- spec_registry_build(spec_example_manifests("polars"))
+    query <- function(call) {
+        code <- c("df <- polars::pl$DataFrame(x = 1L)", call)
+        fixture <- spec_fixture(list(code = paste(code, collapse = "\n"), query = list(kind = "schema", at = call)),
+            registry, tempdir())
+        fixture$schema
+    }
+    for (dots in c("!!!items", "!!item", "...", '"{name}" := "x"')) {
+        result <- query(sprintf('df$select("x", %s)', dots))
+        expect_false(isTRUE(result$complete), info = dots)
+        expect_length(result$names, 0L)
+    }
+    expect_true(query('df$select(alias = "x")')$complete)
+})
+
+test_that("nested S3 operators share inferred operands across rule matching and effects", {
+    registry <- spec_registry_build(spec_example_manifests("polars"))
+    terms <- paste(c('polars::pl$col("x")', rep("1L", 20)), collapse = " + ")
+    query <- paste0('d$select((', terms, ')$alias("net"))')
+    case <- list(code = paste('d <- polars::pl$DataFrame(x = 8L)', query, sep = "\n"),
+        query = list(kind = "schema", at = query))
+    expect_identical(spec_fixture(case, registry, tempdir())$schema$names, "net")
+})
+
+test_that("only draft 0.1 column facts retain the legacy implicit operator width", {
+    models <- spec_example_manifests("polars")
+    ids <- c("construct-dataframe", "selector", "alias", "select")
+    models$polars$rules <- Filter(function(r) r$id %in% ids, models$polars$rules)
+    for (i in seq_along(models$polars$rules)) models$polars$rules[[i]]$dots <- NULL
+    run <- function(version) {
+        models$polars$version <- version
+        registry <- spec_registry_build(models)
+        code <- c('d <- polars::pl$DataFrame(x=1L)', 'p <- (2L * polars::pl$col("x"))$alias("net")', 'd$select(p)')
+        f <- spec_fixture(list(code = paste(code, collapse = "\n"), query = list(kind = "schema", at = code[[3L]])),
+            registry, tempdir())
+        f$schema$names
+    }
+    expect_identical(run("0.1"), "net")
+    expect_length(run("0.2"), 0L)
+})
+
+test_that("a known zero-argument member declines unexpected actuals", {
+    expect_identical(spec_match_args(list(args = list(list(name = "", node = 1L))), NULL)$dots[[1L]]$node, 1L)
+    registry <- spec_registry_build(spec_example_manifests("polars"))
+    run <- function(query) {
+        code <- c('df <- polars::pl$DataFrame(x = 1L)', query)
+        case <- list(code = paste(code, collapse = "\n"), query = list(kind = "schema", at = query))
+        spec_fixture(case, registry, tempdir())$schema
+    }
+    expect_identical(run("df$lazy()")$names, "x")
+    expect_false(isTRUE(run("df$lazy(123L)")$complete))
+})

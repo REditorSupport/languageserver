@@ -120,23 +120,19 @@ LanguageClient <- R6::R6Class("LanguageClient",
             paste0(self$process$read_error_lines(), collapse = "\n")
         },
 
-        welcome = function() {
+        welcome = function(client_info = NULL) {
+            params <- list(rootUri = self$rootUri, workspaceFolders = self$workspaceFolders,
+                capabilities = self$ClientCapabilities)
+            params$clientInfo <- client_info
             self$deliver(
-                self$request(
-                    "initialize",
-                    list(
-                        rootUri = self$rootUri,
-                        workspaceFolders = self$workspaceFolders,
-                        capabilities = self$ClientCapabilities
-                    )
-                ),
+                self$request("initialize", params),
                 callback = function(self, result) {
                     self$ServerCapabilities <- result$capabilities
                 }
             )
         },
 
-        start = function(working_dir = getwd(), workspace_folders = NULL, capabilities = NULL) {
+        start = function(working_dir = getwd(), workspace_folders = NULL, capabilities = NULL, client_info = NULL) {
             self$rootUri <- if (is.null(working_dir)) NULL else path_to_uri(working_dir)
             if (!is.null(workspace_folders)) {
                 self$workspaceFolders <- lapply(workspace_folders, function(dir) {
@@ -146,7 +142,7 @@ LanguageClient <- R6::R6Class("LanguageClient",
                 self$workspaceFolders <- NULL
             }
             self$ClientCapabilities <- capabilities
-            self$welcome()
+            self$welcome(client_info)
         },
 
         run = function() {

@@ -183,42 +183,81 @@ spec_table_literal_select <- function(node, input, ctx) {
     spec_table_selector(input, literal)
 }
 
-# Arithmetic can preserve single-output cardinality even when the resulting
-# implicit field name is unknown. An explicit alias can then establish it.
-spec_table_expression <- function(call, ctx) {
-    ops <- call$operands
-    empty <- list()
-    if (is.null(call) || !length(ops) || !ctx$is_base(call$name, call$node)) return(empty)
-    if (call$name == "(" && length(ops) == 1L) return(ctx$infer(ops[[1L]], role = ctx$role()))
-    arithmetic <- c("+", "-", "*", "/", "^", "%%", "%/%")
-    comparisons <- c(">", "<", ">=", "<=", "==", "!=", "&", "|", "&&", "||", "!")
-    if (!call$name %in% c(arithmetic, comparisons)) return(empty)
-    values <- lapply(ops, function(node) ctx$infer(node, role = ctx$role()))
-    is_expr <- vapply(values, function(value) !is.null(value$expression), logical(1L))
-    if (!any(is_expr)) return(empty)
-    if (any(!is_expr & !vapply(ops, function(n) spec_table_atom(ctx, n, c("NUM_CONST", "STR_CONST")) > 0L, logical(1L)))) {
-        return(empty)
+# The manifest certifies operator dispatch. Expression expansion broadcasts
+# scalar operands; the declared naming operand supplies names and provenance.
+spec_expression_scalar <- function(ctx, node) {
+    id <- ctx$structure$ids[[node]]
+    if (!id) return(FALSE)
+    kind <- ctx$structure$kinds[[id]]
+    kind %in% c("number", "string") ||
+        (kind == "constant" && ctx$structure$spellings[[id]] != "NULL")
+}
+
+spec_expression_effect <- function(effect, call, out, ctx) {
+    if (!identical(effect$op, "expressions.combine")) return(NULL)
+    values <- lapply(seq_along(call$operands), function(i) {
+        node <- call$operands[[i]]
+        value <- if (is.null(call$operand_values)) ctx$infer(node, role = ctx$role()) else call$operand_values[[i]]
+        if (!is.null(value$expression)) return(value)
+        if (spec_expression_scalar(ctx, node)) {
+            return(list(expression = spec_table_schema(effect$scalar_name, complete = TRUE),
+                recipe = list(kind = "literal", name = effect$scalar_name)))
+        }
+        list(expression = spec_table_schema())
+    })
+    out$expression <- spec_table_combined(values, effect$name_from)
+    if (is.null(ctx$role()) && all(vapply(values, function(v) !is.null(v$recipe), logical(1L)))) {
+        out$recipe <- list(kind = "combine", name_from = effect$name_from, args = lapply(values, `[[`, "recipe"))
     }
-    expressions <- values[is_expr]
-    tags <- unique(vapply(expressions, function(value) if (is.null(value$type)) "" else value$type, ""))
-    result <- spec_table_arithmetic(expressions)
-    if (length(tags) == 1L && nzchar(tags)) result$type <- tags
-    if (is.null(ctx$role()) && all(vapply(expressions, function(x) !is.null(x$recipe), logical(1L)))) {
-        result$recipe <- list(kind = "arithmetic", args = lapply(expressions, `[[`, "recipe"))
+    out
+}
+
+spec_table_combined <- function(values, name_from) {
+    unknown <- spec_table_schema()
+    if (any(vapply(values, function(v) isTRUE(v$expression$invalid), logical(1L)))) {
+        unknown$invalid <- TRUE
+        return(unknown)
     }
+    if (!length(values) || name_from > length(values) ||
+            !all(vapply(values, function(v) isTRUE(v$expression$complete), logical(1L)))) return(unknown)
+    widths <- vapply(values, function(v) length(v$expression$names), integer(1L))
+    if (any(widths == 0L)) return(if (all(widths <= 1L)) spec_table_schema(complete = TRUE) else unknown)
+    expanded <- unique(widths[widths > 1L])
+    if (length(expanded) > 1L || (length(expanded) && widths[[name_from]] == 1L)) return(unknown)
+    result <- values[[name_from]]$expression
+    result$numeric <- character()
     result
 }
 
-spec_table_arithmetic <- function(values) {
-    if (any(vapply(values, function(value) isTRUE(value$expression$invalid), logical(1L)))) {
-        result <- spec_table_schema()
+# Draft 0.1 guaranteed singleton cardinality for arithmetic on legacy column
+# facts. Preserve that narrow inference for an existing manifest's aliases.
+# Current manifests must declare their method and effect to obtain any output.
+spec_table_legacy_width <- function(values) {
+    result <- spec_table_schema()
+    if (any(vapply(values, function(v) isTRUE(v$expression$invalid), FALSE))) {
         result$invalid <- TRUE
         return(list(expression = result))
     }
-    single <- vapply(values, function(value) {
-        identical(value$width, 1L) || (isTRUE(value$expression$complete) && length(value$expression$names) == 1L)
-    }, logical(1L))
-    list(expression = spec_table_schema(), width = if (all(single)) 1L)
+    single <- vapply(values, function(v) identical(v$width, 1L) ||
+        (isTRUE(v$expression$complete) && length(v$expression$names) == 1L), FALSE)
+    list(expression = result, width = if (all(single)) 1L)
+}
+
+spec_table_legacy_operator <- function(call, receiver, ctx) {
+    operands <- call$operands
+    values <- if (length(call$operand_values)) call$operand_values else
+        c(list(receiver), lapply(operands[-1L], ctx$infer, role = ctx$role()))
+    legacy <- vapply(values, function(v) isTRUE(v$legacy_column), FALSE)
+    if (!any(legacy) || !all(vapply(operands[!legacy], function(n) spec_expression_scalar(ctx, n), FALSE))) return(NULL)
+    exprs <- values[legacy]
+    result <- spec_table_legacy_width(exprs)
+    types <- unique(vapply(exprs, function(v) v$type %s3_or% "", ""))
+    if (length(types) == 1L && nzchar(types)) result$type <- types
+    result$legacy_column <- TRUE
+    if (is.null(ctx$role()) && all(vapply(exprs, function(v) !is.null(v$recipe), FALSE))) {
+        result$recipe <- list(kind = "legacy_width", args = lapply(exprs, `[[`, "recipe"))
+    }
+    result
 }
 
 # Captured expressions retain selector literals and declaration locations.
@@ -232,7 +271,9 @@ spec_table_expand <- function(recipe, input) {
         switch(expr$kind,
             column = list(expression = spec_table_selector(input, expr$name)),
             alias = list(expression = spec_table_alias(walk(expr$arg, depth + 1L), expr$name, expr$origin)),
-            arithmetic = spec_table_arithmetic(lapply(expr$args, walk, depth = depth + 1L)),
+            legacy_width = spec_table_legacy_width(lapply(expr$args, walk, depth = depth + 1L)),
+            literal = list(expression = spec_table_schema(expr$name, complete = TRUE)),
+            combine = list(expression = spec_table_combined(lapply(expr$args, walk, depth = depth + 1L), expr$name_from)),
             list(expression = spec_table_schema()))
     }
     walk(recipe, 0L)
@@ -403,6 +444,9 @@ spec_table_effect <- function(effect, call, out, ctx) {
         } else if (effect$op == "table.assign") {
             out <- utils::modifyList(out, spec_table_assign(input, call, effect, ctx))
         }
+    }
+    if (effect$op %in% c("table.column", "table.alias") && identical(call$spec_version, "0.1")) {
+        out$legacy_column <- TRUE
     }
     if ((effect$op == "table.construct" && identical(effect$identity, "fresh")) || effect$op == "table.copy") {
         out$identity <- paste(ctx$origin(call$node)$uri, call$node, sep = "#")

@@ -1,5 +1,7 @@
 # Go to Definition can return several candidates. Providers that need one
 # binding identity (notably References and Rename) keep their lexical lookup.
+#' @inheritParams workspace-view
+#' @noRd
 project_helper_definition <- function(id, workspace, uri, symbol, package_callee = FALSE) {
     index <- workspace$index
     paths <- project_helper_paths(index$helper_rules, index$root, uri)

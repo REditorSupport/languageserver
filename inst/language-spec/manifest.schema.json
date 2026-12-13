@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://r-editor-support.example/language-spec/0.1/manifest.schema.json",
-  "title": "R package semantics manifest, draft 0.1",
+  "$id": "https://r-editor-support.example/language-spec/0.2/manifest.schema.json",
+  "title": "R package semantics manifest, draft 0.2",
   "type": "object",
   "properties": {
     "$schema": {"type": "string", "minLength": 1},
     "format": {"const": "r-package-semantics"},
-    "version": {"const": "0.1"},
+    "version": {"enum": ["0.1", "0.2"]},
     "description": {"type": "string", "minLength": 1},
     "package": {
       "type": "object",
@@ -25,9 +25,20 @@
   },
   "required": ["format", "version", "package", "rules"],
   "additionalProperties": false,
+  "allOf": [{
+    "if": {"properties": {"version": {"const": "0.1"}}},
+    "then": {"properties": {"rules": {"items": {"properties": {
+      "syntax": false, "dots": false, "match": {"properties": {"receiver_operand": false}}
+    }}}}}
+  }],
   "$defs": {
     "source": {
       "oneOf": [
+        {
+          "type": "object",
+          "properties": {"ref": {"const": "capture"}, "name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$"}},
+          "required": ["ref", "name"], "additionalProperties": false
+        },
         {
           "type": "object",
           "properties": {"ref": {"enum": ["receiver", "callee", "dots", "result"]}},
@@ -119,6 +130,7 @@
           "type": "object",
           "properties": {
             "kind": {"const": "operator"},
+            "receiver_operand": {"const": "either"},
             "name": {"type": "string", "minLength": 1},
             "receiver_type": {
               "type": "string",
@@ -210,6 +222,8 @@
           "uniqueItems": true
         },
         "match": {"$ref": "#/$defs/match"},
+        "syntax": {"type": "string", "minLength": 1, "maxLength": 8192},
+        "dots": {"enum": ["ordinary", "dynamic"]},
         "formals": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
         "when": {"type": "array", "items": {"$ref": "#/$defs/guard"}, "minItems": 1},
         "effects": {"type": "array", "items": {"$ref": "#/$defs/effect"}, "minItems": 1}
@@ -217,6 +231,24 @@
       "required": ["id", "requires", "match", "effects"],
       "additionalProperties": false,
       "allOf": [
+        {
+          "if": {"required": ["syntax"]},
+          "then": {"properties": {"requires": {"contains": {"const": "syntax@1"}}}}
+        },
+        {
+          "if": {"required": ["dots"]},
+          "then": {"required": ["formals"], "properties": {"formals": {"contains": {"const": "..."}}}}
+        },
+        {
+          "if": {"properties": {"match": {"required": ["receiver_operand"]}}},
+          "then": {"properties": {"match": {"required": ["dispatch"]}}}
+        },
+        {
+          "if": {"properties": {"requires": {"contains": {"const": "expressions@1"}}}},
+          "then": {"properties": {"requires": {"contains": {"const": "table@1"}},
+            "effects": {"items": {"if": {"properties": {"op": {"pattern": "^expressions[.]"}}},
+              "then": {"$ref": "profiles/expressions.schema.json#/$defs/effect"}}}}}
+        },
         {
           "if": {"properties": {"requires": {"contains": {"const": "table@1"}}}},
           "then": {

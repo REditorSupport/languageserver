@@ -47,9 +47,31 @@ glue_highlight_lines <- function(fragments, lines) {
     structure(fragments[i], rows = rows[i])
 }
 
+# Bare native glue calls can be masked by a function declared in a closed
+# package peer. Its certified catalog record supplies this fact even when
+# semantic providers have never requested its full document.
+glue_highlight_owner <- function(workspace, document, name) {
+    if (!is.null(document$glue_semantic_cache)) document$glue_semantic_cache$uses_workspace <- TRUE
+    owner <- if (is.function(workspace$guess_namespace)) workspace$guess_namespace(name, isf = TRUE, uri = document$uri)
+    index <- workspace$index
+    if (identical(owner, WORKSPACE) || !isTRUE(index$enabled) || !is.function(index$package_root_for_uri) ||
+            !is.function(index$has_definition) ||
+            !index$has_definition(name, document$uri)) return(owner)
+    root <- index$package_root_for_uri(document$uri)
+    if (!is.null(root)) for (def in index$definitions_for_query(name, exact = TRUE)) {
+        if (identical(def$type, "function") && is.null(def$kind) && !workspace$documents$has(def$uri) &&
+                identical(index$package_root_for_uri(def$uri), root) && !index$editor_owns(def$uri) &&
+                isTRUE(index$summaries$get(def$uri, NULL)$catalog_declarations)) return(WORKSPACE)
+    }
+    owner
+}
+
 # Map each native fragment to its exact call spelling. Whole-document calls
 # already passed the parser's grammar checks; the first/last children of the
 # callee give its package/name without reconstructing its argument list.
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @noRd
 glue_highlight_native <- function(workspace, document, parsed, config, lines) {
     fragments <- glue_highlight_lines(parsed$glue_templates, lines)
     if (!length(fragments)) return(NULL)
@@ -80,7 +102,7 @@ glue_highlight_native <- function(workspace, document, parsed, config, lines) {
     bare <- which(keep & !qualified)
     for (indices in split(bare, name[bare])) {
         nm <- name[[indices[[1L]]]]
-        owner <- if (is.function(workspace$guess_namespace)) workspace$guess_namespace(nm, isf = TRUE, uri = document$uri)
+        owner <- glue_highlight_owner(workspace, document, nm)
         index <- parsed$reference_index
         defined <- any(index$is_definition[reference_indices(index, nm)])
         if (defined) {
@@ -101,21 +123,13 @@ glue_registered_template_calls <- function(syntax, config, lines) {
     # A backticked syntactic callee has the same R name as its unquoted form.
     spellings <- c(config$callees, paste0("`", config$callees, "`"))
     symbols <- which(syntax$token == "SYMBOL_FUNCTION_CALL" & syntax$text %in% spellings)
-    heads <- syntax$parent_row[symbols]
-    heads <- heads[heads > 0L]
-    rows <- syntax$parent_row[heads]
-    valid <- which(rows > 0L)
-    if (!is.null(lines)) valid <- valid[syntax$line1[rows[valid]] <= lines[[2L]] + 1L & syntax$line2[rows[valid]] >= lines[[1L]] + 1L]
-    calls <- lapply(valid, function(i) {
-        head <- heads[[i]]
-        row <- rows[[i]]
+    sites <- glue_call_sites(syntax, symbols)
+    rows <- sites$site
+    if (!is.null(lines)) rows <- rows[syntax$line1[rows] <= lines[[2L]] + 1L & syntax$line2[rows] >= lines[[1L]] + 1L]
+    calls <- lapply(rows, function(row) {
         call <- syntax_call_arguments(syntax, row)
         if (is.null(call)) return(NULL)
-        key <- call$name
-        if (!is.null(call$package)) {
-            if (!"NS_GET" %in% syntax$token[syntax_children(syntax, head)]) return(NULL)
-            key <- paste(call$package, key, sep = "::")
-        }
+        key <- if (is.null(call$package)) call$name else paste(call$package, call$name, sep = "::")
         selector <- config$functions[[key]]
         if (is.null(selector) || identical(selector, FALSE)) return(NULL)
         values <- syntax_pipe_arguments(syntax, row, call)$values
@@ -135,6 +149,9 @@ glue_registered_template_calls <- function(syntax, config, lines) {
     Filter(Negate(is.null), calls)
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams optional-server-objects workspace
+#' @noRd
 glue_highlight_fragments <- function(workspace, document, parsed, config = glue_highlight_config(), lines = NULL) {
     if (!config$enabled) return(NULL)
     native <- glue_highlight_native(workspace, document, parsed, config, lines)

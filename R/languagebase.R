@@ -36,6 +36,9 @@ LanguageBase <- R6::R6Class("LanguageBase",
             )
         },
 
+        #' @param message (`Message | NULL`) Outgoing JSON-RPC request, notification or response.
+        #'   Passing `NULL` skips delivery.
+        #' @param callback (`function | NULL`) Function to call when a reply arrives for an outgoing request.
         deliver = function(message, callback = NULL) {
             if (is.null(message)) {
                 return(NULL)

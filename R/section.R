@@ -18,7 +18,9 @@ section_level_regex <- paste0(
 get_r_document_sections_and_blocks <- function(content, xdoc, symbol = FALSE, outline = NULL) {
     block_lines_list <- if (is.null(outline)) extract_document_block_lines(xdoc) else outline$blocks
     index <- if (is.null(outline)) outline_block_index(block_lines_list) else outline$block_index
-    sections_and_binary_ranges <- if (!is.null(index)) {
+    sections_and_binary_ranges <- if (isTRUE(outline$plain_ranges)) {
+        list()
+    } else if (!is.null(index)) {
         outline_document_ranges(content, index, symbol)
     } else {
         get_r_document_ranges_rec(
@@ -238,25 +240,10 @@ merge_intervals <- function(start, end) {
 
 #' @noRd
 extract_document_block_lines <- function(xdoc) {
-    if (is.null(xdoc)) {
-        return(NULL)
-    }
-    block_start <- xml_find_all_(xdoc, "(//OP-LEFT-PAREN | //OP-LEFT-BRACKET | //OP-LEFT-BRACE | //LBB)[parent::expr and
-        @line1 < (following-sibling::OP-RIGHT-PAREN | following-sibling::OP-RIGHT-BRACKET[last()] | following-sibling::OP-RIGHT-BRACE)/@line1]")
-    if (!length(block_start)) { # prevent floating point comparision
-        return(NULL)
-    }
-
-    block_end <- xml_find_first_(block_start, "following-sibling::OP-RIGHT-PAREN | following-sibling::OP-RIGHT-BRACKET[last()] | following-sibling::OP-RIGHT-BRACE")
-
-    block_start_line <- as.integer(xml_attr(block_start, "line1"))
-    block_end_line <- as.integer(xml_attr(block_end, "line1"))
-
-    block_lines <- unique(cbind(
-        block_start_line,
-        block_end_line - 1L
-    ))
-    lapply(1:2, function(i) block_lines[, i, drop = TRUE])
+    blocks <- outline_from_xml(xdoc)$blocks
+    if (!length(blocks[[1L]])) return(NULL)
+    keep <- !duplicated(data.frame(start = blocks[[1L]], end = blocks[[2L]]))
+    lapply(blocks, `[`, keep)
 }
 
 extract_lines_out_blocks <- function(line_seq, block_lines_list) {

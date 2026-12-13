@@ -123,6 +123,8 @@ glue_semantic_project <- function(fragment, inner) {
 # means there are no named, data-mask, or preceding interpolation bindings.
 # Registered wrappers have no native fragment record. Recovered calls and
 # shadowed names always go through the normal binding checks.
+#' @inheritParams server-objects
+#' @noRd
 glue_semantic_native_calls <- function(workspace, document, row) {
     parsed <- document$parse_data
     native <- parsed$glue_templates
@@ -139,7 +141,7 @@ glue_semantic_native_calls <- function(workspace, document, row) {
     bare <- keep & s$child_start[head] == s$child_end[head]
     for (nm in unique(name[bare])) {
         index <- parsed$reference_index
-        owner <- if (is.function(workspace$guess_namespace)) workspace$guess_namespace(nm, isf = TRUE, uri = document$uri)
+        owner <- glue_highlight_owner(workspace, document, nm)
         if (any(index$is_definition[reference_indices(index, nm)]) ||
                 (length(owner) && !identical(owner, glue_template_packages[[nm]]))) keep[bare & name == nm] <- FALSE
     }
@@ -149,6 +151,8 @@ glue_semantic_native_calls <- function(workspace, document, row) {
 # Restrict resolution to free value reads that could be host parameters. The
 # reference index checks the glue data mask, named arguments, assignments and
 # nested R scopes. Its locations are already in physical UTF-16 units.
+#' @inheritParams optional-server-objects
+#' @noRd
 glue_semantic_parameters <- function(mapped, workspace, document, fragments, key, sources, classified) {
     parsed <- document$parse_data
     formals <- parsed$completion_data$formals
@@ -215,6 +219,7 @@ glue_semantic_parameters <- function(mapped, workspace, document, fragments, key
         }
         calls <- unique(row[ids])
         if (!length(calls)) next
+        if (!is.null(document$glue_semantic_cache)) document$glue_semantic_cache$uses_workspace <- TRUE
         sites <- glue_reference_occurrences(workspace, document, nm, calls)
         selected <- Filter(function(site) {
             !is.null(site$fragment) && !isTRUE(site$definition) && !isTRUE(site$function_position) && !isTRUE(site$argument_tag) &&
@@ -233,6 +238,8 @@ glue_semantic_parameters <- function(mapped, workspace, document, fragments, key
     mapped
 }
 
+#' @inheritParams optional-server-objects
+#' @noRd
 semantic_glue_overlay <- function(tokens, fragments, content, workspace = NULL, document = NULL) {
     if (!length(fragments) || !length(tokens$lines)) return(tokens)
     strings <- which(tokens$types == SemanticTokenTypes$string)

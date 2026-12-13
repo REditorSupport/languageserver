@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://r-editor-support.example/language-spec/0.1/profiles/modules.schema.json",
+  "$id": "https://r-editor-support.example/language-spec/0.2/profiles/modules.schema.json",
   "title": "modules@1 effect vocabulary",
   "$defs": {
     "effect": {

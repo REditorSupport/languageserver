@@ -171,6 +171,58 @@ test_that("R6 construction calls count for the actual source initializer", {
     expect_null(owner_reply(f, rename_reply, 3L, "new", "start")$result)
 })
 
+test_that("a member call scan annotates a declaration once across independent receivers", {
+    f <- provider_fixture(c(
+        'A <- R6::R6Class("A", public = list(get = function(x) x))',
+        'B <- R6::R6Class("B", public = list(get = function(x) x))',
+        "obj <- A$new()", "obj$get(1)", "obj$get(2)",
+        "obj <- B$new()", "obj$get(3)", "obj <- A$new()", "obj$get(4)"
+    ))
+    methods <- Filter(function(x) identical(x$name, "get"), member_navigation_methods(f$workspace, f$document))
+    owner <- methods[[1L]]$memberDefinition
+    annotations <- 0L
+    proofs <- 0L
+    original <- member_source_origins
+    access <- member_navigation_access
+    testthat::local_mocked_bindings(
+        member_source_origins = function(parsed, ...) {
+            node <- parsed[[1L]]
+            if (member_head(node, "<-") && identical(node[[2L]], quote(A))) annotations <<- annotations + 1L
+            original(parsed, ...)
+        },
+        member_navigation_access = function(...) {
+            proofs <<- proofs + 1L
+            access(...)
+        }
+    )
+    state <- new.env(parent = emptyenv())
+    for (i in seq_len(4L)) {
+        calls <- member_lens_calls_step(f$workspace, f$document, owner, "get", state, -Inf)
+        expect_identical(proofs, i)
+        if (i < 4L) expect_null(calls)
+    }
+    expect_identical(vapply(calls, function(x) x$range$start$line, integer(1L)), c(3L, 4L, 8L))
+    expect_identical(annotations, 1L)
+    expect_identical(calls, member_navigation_calls(f$workspace, owner, "get", f$uri))
+})
+
+test_that("a sliced member lens follows the source initializer and drops a changed parse", {
+    f <- provider_fixture(c(
+        'A <- R6::R6Class("A", public = list(initialize = function(x) NULL))',
+        'B <- R6::R6Class("B", inherit = A)', "A$new(1)", "B$new(2)"
+    ))
+    owner <- member_navigation_methods(f$workspace, f$document)[[1L]]$memberDefinition
+    expected <- member_navigation_calls(f$workspace, owner, "initialize", f$uri)
+    state <- new.env(parent = emptyenv())
+    expect_null(member_lens_calls_step(f$workspace, f$document, owner, "initialize", state, -Inf))
+    expect_identical(member_lens_calls_step(f$workspace, f$document, owner, "initialize", state, Inf), expected)
+    expect_length(expected, 2L)
+    state <- new.env(parent = emptyenv())
+    expect_null(member_lens_calls_step(f$workspace, f$document, owner, "initialize", state, -Inf))
+    f$document$set_content(2L, c("unrelated <- 1"))
+    expect_identical(member_lens_calls_step(f$workspace, f$document, owner, "initialize", state, Inf), list())
+})
+
 test_that("two slot helpers with the same key still resolve their individual receivers", {
     f <- provider_fixture(c('setClass("First", slots = c(value="numeric"))',
             'setClass("Second", slots = c(value="numeric"))', 'a <- new("First")', 'b <- new("Second")',

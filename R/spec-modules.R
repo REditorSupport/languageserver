@@ -25,48 +25,45 @@ spec_module_symbol <- function(s, node) {
     if (token) class_token_text(s$text[[token]])
 }
 
-spec_module_path <- function(s, node, operator, depth = 0L) {
+# The query adapter has already grouped bracket arguments and named tags.
+# The profile only interprets their meaning in a module import.
+spec_module_path <- function(node, operator, ctx, depth = 0L) {
     if (depth > 32L) return(NULL)
-    name <- spec_module_symbol(s, node)
+    name <- spec_module_symbol(ctx$s, node)
     if (!is.null(name)) return(name)
-    parts <- syntax_children(s, node)
-    if (length(parts) != 3L || s$text[[parts[[2L]]]] != operator) return(NULL)
-    left <- spec_module_path(s, parts[[1L]], operator, depth + 1L)
-    right <- spec_module_symbol(s, parts[[3L]])
+    call <- ctx$call(node)
+    if (!identical(call$name, operator) || length(call$operands) != 2L) return(NULL)
+    left <- spec_module_path(call$operands[[1L]], operator, ctx, depth + 1L)
+    right <- spec_module_symbol(ctx$s, call$operands[[2L]])
     if (length(left) && length(right)) c(left, right)
 }
 
-spec_module_import_spec <- function(effect, arg, s) {
+spec_module_import_spec <- function(effect, arg, ctx) {
     if (!length(arg$node) || !arg$node) return(NULL)
     node <- arg$node
-    # Slash has lower precedence than the attachment bracket. In "./io[x]",
-    # the parse tree is "./(io[x])". Split the terminal segment from its prefix.
+    # In "./io[x]", the attachment applies to the final path segment.
     segments <- character()
-    parts <- syntax_children(s, node)
-    if (length(parts) == 3L && s$text[[parts[[2L]]]] == effect$path_operator) {
-        segments <- spec_module_path(s, parts[[1L]], effect$path_operator)
+    call <- ctx$call(node)
+    if (identical(call$name, effect$path_operator) && length(call$operands) == 2L) {
+        segments <- spec_module_path(call$operands[[1L]], effect$path_operator, ctx)
         if (!length(segments)) return(NULL)
-        node <- parts[[3L]]
-        parts <- syntax_children(s, node)
+        node <- call$operands[[2L]]
+        call <- ctx$call(node)
     }
-    bracket <- length(parts) >= 3L && s$text[[parts[[2L]]]] == effect$attach_operator
-    leaf <- spec_module_symbol(s, if (bracket) parts[[1L]] else node)
+    bracket <- identical(call$name, effect$attach_operator)
+    leaf <- spec_module_symbol(ctx$s, if (bracket) call$receiver else node)
     if (!length(leaf) || leaf %in% c(".", "..")) return(NULL)
     path <- c(segments, leaf)
     if (any(!nzchar(path) | grepl("[/\\\\:]", path))) return(NULL)
     attach <- character()
     if (bracket) {
-        if (s$text[[parts[[length(parts)]]]] != "]") return(NULL)
-        items <- parts[-c(1L, 2L, length(parts))]
-        items <- items[s$token[items] != "COMMENT"]
-        group <- cumsum(s$text[items] == ",")
-        groups <- split(items[s$text[items] != ","], group[s$text[items] != ","])
-        for (entry in groups) {
-            target <- spec_module_symbol(s, entry[[length(entry)]])
+        for (entry in call$args[-1L]) {
+            # box::use(./io[]) is valid R syntax but establishes no namespace alias.
+            if (!entry$node) return(NULL)
+            target <- spec_module_symbol(ctx$s, entry$node)
             if (!length(target)) return(NULL)
-            alias <- if (length(entry) == 1L) target else if (length(entry) == 3L &&
-                    s$token[[entry[[2L]]]] == "EQ_SUB") class_token_text(s$text[[entry[[1L]]]])
-            if (!length(alias) || alias %in% names(attach)) return(NULL)
+            alias <- if (nzchar(entry$name)) entry$name else target
+            if (alias %in% names(attach)) return(NULL)
             attach[alias] <- target
         }
     }
@@ -79,7 +76,7 @@ spec_module_export_calls <- function(rules) {
     for (r in rules) {
         if (!identical(r$match$kind, "call")) next
         key <- paste(r$package, r$match$export, sep = "::")
-        supported <- !length(r$when) && !length(r$match$dispatch) && length(r$effects) == 1L && identical(r$effects[[1L]]$op, "modules.exports") &&
+        supported <- is.null(r$syntax) && !length(r$when) && !length(r$match$dispatch) && length(r$effects) == 1L && identical(r$effects[[1L]]$op, "modules.exports") &&
             identical(r$effects[[1L]]$names$ref, "dots")
         calls[[key]] <- is.null(calls[[key]]) && supported
     }
@@ -89,26 +86,44 @@ spec_module_export_calls <- function(rules) {
 spec_module_exports <- function(doc, effect, rules) {
     content <- doc$content
     if (sum(nchar(content, type = "bytes")) > 256L * 1024L) return(NULL)
-    s <- if (identical(doc$parse_data$version, doc$version) && !isTRUE(doc$parse_data$parse_error)) doc$parse_data$syntax_data
-    if (is.null(s)) {
-        expr <- tryCatch(parse(text = content, keep.source = TRUE), error = function(e) NULL)
+    parsed <- doc$parse_data
+    if (!is.null(parsed) && identical(parsed$version, doc$version)) {
+        if (isTRUE(parsed$parse_error) || length(parsed$partial_incomplete_lines)) return(NULL)
+    } else {
+        expr <- tryCatch(parse(text = normalize_parse_content(content), keep.source = TRUE), error = function(e) NULL)
         if (is.null(expr)) return(NULL)
-        s <- syntax_parse_data(utils::getParseData(expr))
+        parsed <- list(syntax_data = syntax_parse_data(utils::getParseData(expr)), extension_source = content)
     }
+    s <- parsed$syntax_data
     if (length(s$token) > 32000L) return(NULL)
+    tree <- spec_query_structure(doc, parsed)
+    if (is.null(tree)) return(NULL)
+    # Recognize only top-level local assignments of inert values and export
+    # calls. An unmatched statement can change bindings, so withhold exports.
+    assigns <- syntax_query_execute(syntax_query_plan(
+        "select(program(body=assignment(c('<-', '=', '->'), target=identifier()@key,
+            value=node()@value)@site), site, key, value_kind=kind(value))"), tree$index)
+    calls <- syntax_query_execute(syntax_query_plan(
+        "select(program(body=call(callee=namespace('::', package=identifier()@pkg,
+            name=identifier()@fun))@site), site, pkg=text(pkg), fun=text(fun))"), tree$index)
+    if (assigns$status != "complete" || calls$status != "complete") return(NULL)
+    roots <- s$roots[s$token[s$roots] %in% c("expr", "expr_or_assign_or_help")]
+    defs <- assigns$rows
+    allowed <- defs$value_kind %in% c("function_def", "string", "number", "identifier", "constant")
+    defs <- defs[allowed, , drop = FALSE]
+    decl <- match(roots, tree$rows[defs$site], nomatch = 0L)
+    ops <- calls$rows
+    invokes <- match(roots, tree$rows[ops$site], nomatch = 0L)
+    if (any(!decl & !invokes)) return(NULL)
     exports <- tagged <- character()
     has_explicit <- FALSE
     declared <- list()
     operations <- spec_module_export_calls(rules)
-    for (row in s$roots[s$token[s$roots] %in% c("expr", "expr_or_assign_or_help")]) {
-        parts <- syntax_children(s, row)
-        if (length(parts) == 3L && s$token[[parts[[2L]]]] %in% c("LEFT_ASSIGN", "EQ_ASSIGN", "RIGHT_ASSIGN")) {
-            key <- if (s$token[[parts[[2L]]]] == "RIGHT_ASSIGN") parts[[3L]] else parts[[1L]]
-            id <- class_literal_row(s, key, "SYMBOL")
+    for (i in seq_along(roots)) {
+        row <- roots[[i]]
+        if (decl[[i]]) {
+            id <- spec_atom(s, tree$rows[[defs$key[[decl[[i]]]]]])
             if (!id) return(NULL)
-            rhs <- if (s$token[[parts[[2L]]]] == "RIGHT_ASSIGN") parts[[1L]] else parts[[3L]]
-            if (!s$function_close[[rhs]] &&
-                    !class_literal_row(s, rhs, c("STR_CONST", "NUM_CONST", "SYMBOL", "NULL_CONST"))) return(NULL)
             name <- class_token_text(s$text[[id]])
             declared[[name]] <- location(doc$uri, navigation_range(doc, s, id))
             line <- s$line1[[row]] - 1L
@@ -122,15 +137,15 @@ spec_module_exports <- function(doc, effect, rules) {
                 line <- line - 1L
             }
         } else {
-            call <- syntax_call_arguments(s, row)
-            key <- if (!is.null(call$package)) paste(call$package, call$name, sep = "::")
-            head <- if (!is.null(call)) syntax_children(s, parts[[1L]])
-            if (!length(key) || !isTRUE(operations[[key]]) || length(head) != 3L ||
-                    s$token[[head[[2L]]]] != "NS_GET" || "::" %in% names(declared)) return(NULL)
+            k <- invokes[[i]]
+            key <- paste(class_token_text(ops$pkg[[k]]), class_token_text(ops$fun[[k]]), sep = "::")
+            if (!isTRUE(operations[[key]]) || "::" %in% names(declared)) return(NULL)
+            call <- spec_call(tree, row)
+            if (is.null(call)) return(NULL)
             has_explicit <- TRUE
-            if (any(nzchar(names(call$values)))) return(NULL)
-            for (arg in call$values) {
-                name <- spec_module_symbol(s, arg)
+            for (arg in call$args) {
+                if (nzchar(arg$name) || !arg$node) return(NULL)
+                name <- spec_module_symbol(s, arg$node)
                 if (!length(name)) return(NULL)
                 exports <- c(exports, name)
             }
@@ -231,7 +246,7 @@ spec_modules_effect <- function(effect, call, out, ctx) {
     if (effect$op == "modules.exports") return(out)
     if (effect$op != "modules.import") return(list())
     for (arg in ctx$source(effect$declarations, call)) {
-        spec <- spec_module_import_spec(effect, arg, ctx$s)
+        spec <- spec_module_import_spec(effect, arg, ctx)
         if (is.null(spec)) next
         schema <- spec_module_lookup(spec, effect, ctx, call$owner)
         if (is.null(schema)) next

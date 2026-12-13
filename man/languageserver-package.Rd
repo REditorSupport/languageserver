@@ -9,11 +9,19 @@
 An implementation of the Language Server Protocol for R. The Language Server protocol is used by an editor client to integrate features like auto completion. See \url{https://microsoft.github.io/language-server-protocol/} for details.
 }
 \details{
-An implementation of the Language Server Protocol for R
+To try the editor features, open the installed walkthrough with
+\code{vignette("quick-start", package = "languageserver")}.
+Use \code{\link[=run]{run()}} for an editor that launches an R process, or \code{\link[=run_embedded]{run_embedded()}}
+for an editor host that exchanges messages in a dedicated R runtime.
+Use the help topics on
+\link[=languageserver-settings]{server settings},
+\link[=languageserver-backends]{diagnostics and formatting backends}, and
+\link[=languageserver-capabilities]{editor features} to configure your editor.
 }
 \seealso{
 Useful links:
 \itemize{
+  \item \url{https://reditorsupport.github.io/languageserver/}
   \item \url{https://github.com/REditorSupport/languageserver/}
 }
 

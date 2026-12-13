@@ -84,6 +84,72 @@
       "code": "x <- polars::pl$DataFrame(cost = 1L)\nx$select(polars::pl$col(\"^missing$\"))",
       "query": {"kind": "diagnostic", "at": "\"^missing$\"", "offset": 3},
       "expect": {"code": "unknown-column", "present": false}
+    },
+    {
+      "id": "collect-on-dataframe",
+      "code": "df <- polars::pl$DataFrame(cost = 1L)\ndf$collect()",
+      "query": {"kind": "schema", "at": "df$collect()"},
+      "expect": {"knowledge": "unknown", "names": []}
+    },
+    {
+      "id": "lazy-on-lazyframe",
+      "code": "df <- polars::pl$DataFrame(cost = 1L)\ndf$lazy()$lazy()",
+      "query": {"kind": "schema", "at": "df$lazy()$lazy()"},
+      "expect": {"knowledge": "unknown", "names": []}
+    },
+    {
+      "id": "filtered-lazy-collect",
+      "code": "df <- polars::pl$DataFrame(cost = 1L)\ndf$lazy()$filter(polars::pl$col(\"cost\") > 0L)$collect()",
+      "query": {"kind": "schema", "at": "df$lazy()$filter(polars::pl$col(\"cost\") > 0L)$collect()"},
+      "expect": {"knowledge": "complete", "names": ["cost"]}
+    },
+    {
+      "id": "left-operand-names-output",
+      "code": "df <- polars::pl$DataFrame(cost = 1L)\ndf$select(polars::pl$col(\"cost\") + 1L)",
+      "query": {"kind": "schema", "at": "df$select(polars::pl$col(\"cost\") + 1L)"},
+      "expect": {"knowledge": "complete", "names": ["cost"]}
+    },
+    {
+      "id": "right-hand-method-dispatch",
+      "code": "df <- polars::pl$DataFrame(cost = 1L)\ndf$select((2L - polars::pl$col(\"cost\"))$alias(\"net\"))",
+      "query": {"kind": "schema", "at": "df$select((2L - polars::pl$col(\"cost\"))$alias(\"net\"))"},
+      "expect": {"knowledge": "complete", "names": ["net"]}
+    },
+    {
+      "id": "scalar-left-names-output",
+      "code": "df <- polars::pl$DataFrame(cost = 1L)\ndf$select(2L - polars::pl$col(\"cost\"))",
+      "query": {"kind": "schema", "at": "df$select(2L - polars::pl$col(\"cost\"))"},
+      "expect": {"knowledge": "complete", "names": ["literal"]}
+    },
+    {
+      "id": "unary-logical-dispatch",
+      "code": "df <- polars::pl$DataFrame(cost = 1L)\ndf$select(!polars::pl$col(\"cost\"))",
+      "query": {"kind": "schema", "at": "df$select(!polars::pl$col(\"cost\"))"},
+      "expect": {"knowledge": "complete", "names": ["cost"]}
+    },
+    {
+      "id": "unsupported-short-circuit",
+      "code": "df <- polars::pl$DataFrame(cost = 1L)\ndf$select((polars::pl$col(\"cost\") && TRUE)$alias(\"stale\"))",
+      "query": {"kind": "schema", "at": "df$select((polars::pl$col(\"cost\") && TRUE)$alias(\"stale\"))"},
+      "expect": {"knowledge": "unknown", "names": []}
+    },
+    {
+      "id": "unknown-competing-class",
+      "code": "df <- polars::pl$DataFrame(cost = 1L)\nother <- custom()\ndf$select((polars::pl$col(\"cost\") + other)$alias(\"stale\"))",
+      "query": {"kind": "schema", "at": "df$select((polars::pl$col(\"cost\") + other)$alias(\"stale\"))"},
+      "expect": {"knowledge": "unknown", "names": []}
+    },
+    {
+      "id": "dynamic-spliced-dots",
+      "code": "df <- polars::pl$DataFrame(cost = 1L)\ninputs <- make_selectors()\ndf$select(\"cost\", !!!inputs)",
+      "query": {"kind": "schema", "at": "df$select(\"cost\", !!!inputs)"},
+      "expect": {"knowledge": "unknown", "names": []}
+    },
+    {
+      "id": "dynamic-name-injection",
+      "code": "df <- polars::pl$DataFrame(cost = 1L)\nkey <- \"fee\"\ndf$select(\"cost\", \"{key}\" := polars::pl$col(\"cost\"))",
+      "query": {"kind": "schema", "at": "df$select(\"cost\", \"{key}\" := polars::pl$col(\"cost\"))"},
+      "expect": {"knowledge": "unknown", "names": []}
     }
   ]
 }

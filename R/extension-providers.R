@@ -21,7 +21,8 @@ extension_completion_request <- function(self, id, params, workspace, document, 
     if (!check_r_region(document, point) || !enclosed_by_quotes(document, point)) return(FALSE)
     providers <- lsp_settings$extension_providers
     if (!identical(document$version, document$parse_data$version)) {
-        if (!extension_pending_selector(document, point, providers)) return(FALSE)
+        claimed <- extension_cursor_claims(extension_cursor_structure(document, point), providers = providers)
+        if (identical(claimed, FALSE) || (is.null(claimed) && !extension_pending_selector(document, point, providers))) return(FALSE)
         enqueue_latest_reply(self, document$uri, "textDocument/completion",
             list(id = id, version = document$version, params = params, extension_parse_only = TRUE))
         return(TRUE)

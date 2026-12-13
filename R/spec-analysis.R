@@ -1,7 +1,7 @@
 # Source operands are never evaluated. Traverse an accepted syntax snapshot in
 # execution order and retain only inferred facts and references for editor requests.
 spec_runtime_registry <- function(workspace, document) {
-    if (isFALSE(lsp_settings$get("package_semantics"))) return(NULL)
+    if (isTRUE(workspace$open_documents_only) || isFALSE(lsp_settings$get("package_semantics"))) return(NULL)
     p <- document$parse_data
     pkgs <- unique(c(p$member_data$packages, p$packages, workspace$imported_packages))
     if (!length(pkgs)) return(NULL)
@@ -14,7 +14,9 @@ spec_analyze <- function(workspace, document, registry) {
     parsed <- document$parse_data
     s <- parsed$syntax_data
     count <- length(s$token)
-    if (!count || count > 200000L) return(NULL)
+    if (!count) return(NULL)
+    tree <- spec_query_structure(document, parsed)
+    if (is.null(tree)) return(NULL)
     by_node <- function() new.env(hash = TRUE, parent = emptyenv())
     cache_calls <- by_node()
     states <- by_node()
@@ -117,7 +119,7 @@ spec_analyze <- function(workspace, document, registry) {
     get_call <- function(node) {
         if (!length(node) || !node) return(NULL)
         key <- as.character(node)
-        if (!exists(key, cache_calls, inherits = FALSE)) cache_calls[[key]] <- spec_call(s, node)
+        if (!exists(key, cache_calls, inherits = FALSE)) cache_calls[[key]] <- spec_call(tree, node)
         cache_calls[[key]]
     }
     active_package <- function(package, name, node) {
@@ -149,7 +151,7 @@ spec_analyze <- function(workspace, document, registry) {
         if (is.numeric(literal) && is.numeric(g$value)) return(isTRUE(literal == g$value))
         identical(literal, g$value)
     }
-    ctx <- list(s = s, rules = registry$rules, document = document, workspace = workspace, call = get_call,
+    ctx <- list(s = s, structure = tree, rules = registry$rules, document = document, workspace = workspace, call = get_call,
         scope = scope_at, name = function(node) spec_name(s, node), text = text_at, is_base = is_base,
         literal = function(node) {
             a <- spec_atom(s, node)
@@ -181,10 +183,12 @@ spec_analyze <- function(workspace, document, registry) {
         kind <- call$kind
         if (kind == "call" && !is.null(callable$type)) kind <- "invoke"
         rules <- spec_candidates(registry, kind, name = call$name,
-            type = if (kind == "invoke") callable$type else object$type)
+            type = if (kind == "invoke") callable$type else if (kind != "operator") object$type)
         selected <- NULL
         for (rule in rules) {
             m <- rule$match
+            either <- identical(m$receiver_operand, "either")
+            dispatch_operand <- call$receiver
             if (kind == "call") {
                 owner <- call$package %s3_or% callable$export_package
                 name <- callable$export_name %s3_or% call$name
@@ -196,26 +200,47 @@ spec_analyze <- function(workspace, document, registry) {
                 if (!(identical(object$export_package, rule$package) && identical(object$export_name, m$root)) &&
                         !(is.null(object$export_package) && identical(ctx$name(call$receiver), m$root) &&
                             active_package(rule$package, m$root, call$node))) next
+            } else if (either) {
+                # S3 Ops considers both operands. A different class can select
+                # a competing method even when one operand has the modeled tag.
+                ops <- call$operands
+                if (!length(ops) || length(ops) > 2L) next
+                matches <- vapply(call$operand_values, function(fact) identical(fact$type, m$receiver_type), logical(1L))
+                if (!any(matches) || any(!vapply(ops[!matches], function(n) spec_expression_scalar(ctx, n), logical(1L)))) next
+                dispatch_operand <- ops[[match(TRUE, matches)]]
             } else if (!identical(m$receiver_type, object$type)) next
             candidate <- call
             candidate$owner <- rule$package
+            candidate$spec_version <- rule$spec_version
             candidate$formals <- rule$formals
             candidate$matched <- spec_match_args(call, rule$formals)
-            if (is.null(candidate$matched) || !all(vapply(rule$when, guard, FALSE, call = candidate))) next
+            if (is.null(candidate$matched) || !spec_dots_known(rule$dots, candidate$matched$dots, ctx)) next
             if (!is.null(m$dispatch)) {
                 # Only the class proved by the dispatch operand can select a
                 # class-specific implementation. Unknown receivers can have
                 # arbitrary S3 methods, including for a qualified generic.
-                arg <- if (kind == "operator") candidate$receiver else {
+                arg <- if (kind == "operator") dispatch_operand else {
                     formal <- utils::head(rule$formals, 1L)
                     if (length(formal)) candidate$matched$named[[formal]]$node
                 }
-                runtime <- infer(arg)$r_classes
+                runtime <- if (kind == "operator" && !is.null(call$operand_values)) {
+                    call$operand_values[[match(arg, call$operands)]]$r_classes
+                } else infer(arg, role = role)$r_classes
                 if (!length(runtime)) next
                 choices <- paste(call$name, c(runtime, "default"), sep = ".")
+                if (either && any(vapply(paste("Ops", runtime, sep = "."), function(method) {
+                    dispatch_changed("Ops", method, call$node)
+                }, logical(1L)))) next
                 if (!m$dispatch$s3_method %in% choices || any(vapply(choices[seq_len(match(m$dispatch$s3_method, choices))],
                         function(method) dispatch_changed(call$name, method, call$node), logical(1L)))) next
             }
+            if (!is.null(rule$syntax)) {
+                hit <- spec_rule_syntax_matches(rule, tree, call$node)
+                if (is.na(hit)) return(NULL)
+                if (!hit) next
+                candidate$captures <- spec_rule_captures(rule, tree, call$node)
+            }
+            if (!all(vapply(rule$when, guard, FALSE, call = candidate))) next
             if (!is.null(selected)) return(NULL)
             selected <- list(rule = rule, call = candidate)
         }
@@ -243,21 +268,22 @@ spec_analyze <- function(workspace, document, registry) {
     # An opaque conditional may write through a local name or an alias. Widen
     # the reachable identities and bindings without executing either branch.
     uncertain_writes <- function(node) {
-        nodes <- node
+        nodes <- tree$ids[[node]]
         while (length(nodes)) {
             remaining <<- remaining - length(nodes)
             if (remaining <= 0L) stop("package semantic analysis budget exhausted")
             next_nodes <- integer()
-            for (n in nodes) {
-                if (s$function_close[[n]]) next
-                children <- ctx$children(n)
-                if (s$token[[n]] == "forcond") {
-                    iter <- children[s$token[children] == "SYMBOL"]
-                    if (length(iter)) bind(ctx$name(iter[[1L]]), list(), scope_at(n), n)
+            for (id in nodes) {
+                n <- tree$rows[[id]]
+                kind <- tree$kinds[[id]]
+                if (kind == "function_def") next
+                parts <- spec_children(tree, id)
+                if (kind == "for_loop") {
+                    variable <- tree$rows[parts[tree$roles[parts] == "variable"]]
+                    bind(ctx$name(variable), list(), scope_at(n), n)
                 }
-                if (length(children) == 3L && s$token[[children[[2L]]]] %in% c("LEFT_ASSIGN", "RIGHT_ASSIGN", "EQ_ASSIGN") &&
-                        s$text[[children[[2L]]]] != ":=") {
-                    lhs <- children[[if (s$token[[children[[2L]]]] == "RIGHT_ASSIGN") 3L else 1L]]
+                if (kind == "assignment") {
+                    lhs <- tree$rows[parts[tree$roles[parts] == "target"]]
                     name <- ctx$name(lhs)
                     if (length(name)) bind(name, list(), scope_at(n), n)
                     else {
@@ -282,7 +308,7 @@ spec_analyze <- function(workspace, document, registry) {
                         if (length(name)) invalidate(lookup(name, scope_at(n), n)$fact)
                     }
                 }
-                next_nodes <- c(next_nodes, children[!s$terminal[children]])
+                next_nodes <- c(next_nodes, parts)
             }
             nodes <- next_nodes
         }
@@ -294,8 +320,11 @@ spec_analyze <- function(workspace, document, registry) {
         }
     }
     evaluate <- function(node) {
-        parts <- ctx$children(node)
-        atom <- spec_atom(s, node)
+        id <- tree$ids[[node]]
+        if (!id) return(list())
+        kind <- tree$kinds[[id]]
+        parts <- spec_children(tree, id)
+        atom <- if (kind %in% c("identifier", "string", "number", "constant", "placeholder")) tree$tokens[[id]] else 0L
         if (atom) {
             if (s$token[[atom]] %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL")) {
                 name <- ctx$name(node)
@@ -307,20 +336,17 @@ spec_analyze <- function(workspace, document, registry) {
             }
             return(list())
         }
-        if (!length(parts)) return(list())
-        if (s$function_close[[node]]) {
+        if (kind == "function_def") {
             pending <<- c(pending, node)
             return(list())
         }
-        if (length(parts) == 3L && s$token[[parts[[2L]]]] %in% c("LEFT_ASSIGN", "EQ_ASSIGN", "RIGHT_ASSIGN") &&
-                s$text[[parts[[2L]]]] != ":=") {
-            right <- s$token[[parts[[2L]]]] == "RIGHT_ASSIGN"
-            lhs <- parts[[if (right) 3L else 1L]]
-            rhs <- parts[[if (right) 1L else 3L]]
+        if (kind == "assignment") {
+            lhs <- tree$rows[parts[tree$roles[parts] == "target"]]
+            rhs <- tree$rows[parts[tree$roles[parts] == "value"]]
             name <- ctx$name(lhs)
             val <- infer(rhs)
             if (!is.null(name)) {
-                if (s$text[[parts[[2L]]]] %in% c("<<-", "->>")) {
+                if (tree$spellings[[id]] %in% c("<<-", "->>")) {
                     invalidate(lookup(name, scope_at(node), node)$fact)
                     bind(name, list(), scope = 0L, at = node)
                 } else {
@@ -339,11 +365,9 @@ spec_analyze <- function(workspace, document, registry) {
             }
             return(val)
         }
-        first <- s$token[[parts[[1L]]]]
-        if (first == "IF") {
-            expressions <- parts[s$token[parts] %in% c("expr", "expr_or_assign_or_help")]
-            if (length(expressions)) infer(expressions[[1L]])
-            branches <- expressions[-1L]
+        if (kind == "conditional") {
+            infer(tree$rows[[parts[[1L]]]])
+            branches <- tree$rows[parts[-1L]]
             # Only combine pure reads. A conditional write cannot be committed
             # as an unconditional lexical binding or object mutation.
             vals <- lapply(branches, function(n) {
@@ -358,13 +382,13 @@ spec_analyze <- function(workspace, document, registry) {
             }
             return(list())
         }
-        if (first %in% c("FOR", "WHILE", "REPEAT")) {
+        if (kind %in% c("for_loop", "while_loop", "repeat_loop")) {
             uncertain_writes(node)
             return(list())
         }
-        if (first == "'{'") {
+        if (kind == "block") {
             val <- list()
-            for (n in parts[s$token[parts] %in% c("expr", "expr_or_assign_or_help")]) val <- infer(n)
+            for (n in tree$rows[parts]) val <- infer(n)
             return(val)
         }
         call <- get_call(node)
@@ -386,13 +410,24 @@ spec_analyze <- function(workspace, document, registry) {
             right <- get_call(call$operands[[2L]])
             if (is.null(right) || !right$kind %in% c("call","member")) return(list())
             if (any(vapply(right$args, function(a) identical(ctx$text(a$node), "_"), logical(1L)))) return(list())
-            right$args <- c(spec_args(s, call$operands[[1L]]), right$args)
+            right$args <- c(spec_args(call$operands[[1L]]), right$args)
             return(apply_call(right))
         }
         apply_call(call)
     }
     apply_call <- function(call) {
         object <- if (length(call$receiver)) infer(call$receiver, role = role) else list()
+        if (call$kind == "operator" && length(call$operands) <= 2L) {
+            # Match and combine must share these facts. Re-inferring the left
+            # subtree at each phase makes a nested expression exponential.
+            candidates <- spec_candidates(registry, "operator", name = call$name)
+            for (candidate in candidates) {
+                if (identical(candidate$match$receiver_operand, "either")) {
+                    call$operand_values <- c(list(object), lapply(call$operands[-1L], infer, role = role))
+                    break
+                }
+            }
+        }
         callable <- if (call$kind == "call" && is.null(call$package)) reference(call$callee, call$name) else list()
         if (call$kind == "call" && !is.null(callable$export_name)) {
             call$package <- callable$export_package
@@ -410,6 +445,7 @@ spec_analyze <- function(workspace, document, registry) {
                         out
                     },
                     table = spec_table_effect(effect, selected$call, out, ctx),
+                    expressions = spec_expression_effect(effect, selected$call, out, ctx),
                     context = spec_context_effect(effect, selected$call, out, ctx),
                     modules = spec_modules_effect(effect, selected$call, out, ctx),
                     classes = spec_classes_effect(effect, selected$call, out, ctx))
@@ -417,8 +453,11 @@ spec_analyze <- function(workspace, document, registry) {
             }
             return(out)
         }
-        if (call$kind == "operator" && call$name %in% c("(", extension_infix, "!")) {
-            return(spec_table_expression(call, ctx))
+        if (call$kind == "operator" && call$name == "(" && length(call$operands) == 1L) return(object)
+        if (call$kind == "operator" && call$name %in% c(extension_infix, "!") &&
+                (isTRUE(object$legacy_column) || (length(call$operands) == 2L && spec_expression_scalar(ctx, call$receiver)))) {
+            legacy <- spec_table_legacy_operator(call, object, ctx)
+            if (!is.null(legacy)) return(legacy)
         }
         if (call$kind == "member") {
             # The member access in obj$method() is also a navigable operator.
@@ -454,7 +493,7 @@ spec_analyze <- function(workspace, document, registry) {
     }
     set_role <- function(x) role <<- x
     ctx$infer <- infer
-    roots <- s$roots[s$token[s$roots] %in% c("expr", "expr_or_assign_or_help")]
+    roots <- tree$rows[spec_children(tree, 1L)]
     # Discard unrelated top-level scalar declarations using the existing
     # reference index. Keep every name with a read, including masking bindings.
     nav <- parsed$navigation_data
@@ -487,11 +526,13 @@ spec_analyze <- function(workspace, document, registry) {
             outer_invalid <- invalid
             identities <- list2env(as.list(outer_ids), parent = emptyenv())
             invalid <- list2env(as.list(outer_invalid), parent = emptyenv())
-            children <- ctx$children(fn)
-            for (tag in children[s$token[children] == "SYMBOL_FORMALS"]) {
+            parts <- spec_children(tree, tree$ids[[fn]])
+            params <- parts[tree$roles[parts] == "parameter"]
+            for (param in params) {
+                tag <- tree$rows[[spec_children(tree, param)[[1L]]]]
                 bind(ctx$name(tag), list(binding_origin = origin(tag)), fn, tag)
             }
-            body <- utils::tail(children[s$token[children] %in% c("expr", "expr_or_assign_or_help")], 1L)
+            body <- tree$rows[parts[tree$roles[parts] == "body"]]
             if (length(body)) infer(body)
             identities <- outer_ids
             invalid <- outer_invalid

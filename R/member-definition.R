@@ -2,35 +2,50 @@
 # those declarations to their parser tokens. The resulting attributes travel
 # with inferred fields without retaining a srcfile or parse tree.
 member_origin_tree <- function(data, syntax = NULL) {
-    token <- data$token
-    callees <- which(token == "SYMBOL_FUNCTION_CALL")
-    names <- reference_symbol_names(data$text[callees])
-    classes <- callees[names %in% c("R6Class", "setClass", "setRefClass", "new_class", "deprecated_class")]
-    properties <- callees[names %in% names(class_s7_property_formals)]
-    lists <- callees[names %in% c("list", "list2", "data.frame", "c", "representation")]
-    operators <- which(token %in% c("'$'", "LBB"))
-    if (!length(lists) && !length(classes) && !length(properties) && !length(operators)) return(list())
+    if (!length(data$token)) return(list())
     if (is.null(syntax)) syntax <- syntax_parse_data(data)
+    token <- syntax$token
+    callees <- syntax_query_rows(syntax, "
+        select(r_node('SYMBOL_FUNCTION_CALL', .parent=r_node(.parent=r_node()@site)@head)@callee,
+            name=text(callee), token=row(callee), head=row(head), site=row(site))")
     parent <- syntax$parent_row
-    calls <- intersect(parent[parent[lists]], parent[token == "EQ_SUB"])
-    # A member access on the RHS can have the same parent assignment. Its tag is
-    # harmless and never consumed: mutation inference reads only the LHS.
-    assignments <- parent[token %in% c("LEFT_ASSIGN", "EQ_ASSIGN", "RIGHT_ASSIGN")]
-    accesses <- parent[operators]
-    writes <- accesses[parent[accesses] %in% assignments]
-    class_calls <- parent[parent[classes]]
-    # A literal R6 registration owns its name token. Confirm the receiver
-    # and argument match on the AST before consuming the candidate below.
-    control_calls <- parent[intersect(parent[callees[names == "set"]], accesses)]
-    if (any(token[operators] == "LBB")) {
-        strings <- which(token == "STR_CONST")
-        set_strings <- strings[data$text[strings] %in% c('"set"', "'set'")]
-        if (length(set_strings)) {
-            access <- intersect(parent[parent[set_strings]], accesses)
-            control_calls <- unique(c(control_calls, parent[access]))
-        }
+    if (is.null(callees)) {
+        rows <- syntax$order[token[syntax$order] == "SYMBOL_FUNCTION_CALL" & parent[syntax$order] > 0L]
+        rows <- rows[parent[parent[rows]] > 0L]
+        callees <- list(name = syntax$text[rows], token = rows, head = parent[rows], site = parent[parent[rows]])
     }
-    property_calls <- parent[parent[properties]]
+    names <- reference_symbol_names(callees$name)
+    classes <- names %in% c("R6Class", "setClass", "setRefClass", "new_class", "deprecated_class")
+    class_calls <- callees$site[classes]
+    property_calls <- callees$site[names %in% names(class_s7_property_formals)]
+    containers <- callees$site[names %in% c("list", "list2", "data.frame", "c", "representation")]
+    calls <- if (length(containers)) syntax_query_rows(syntax, "
+        select(r_node(.child=r_node('EQ_SUB'))@call, site=row(call))", roots = containers)$site
+
+    accesses <- syntax_query_rows(syntax, r"(select(r_node(c("'$'","LBB"), .parent=r_node()@access),
+        site=row(access)))")$site
+    if (length(containers) && is.null(calls)) calls <- intersect(containers, parent[token == "EQ_SUB"])
+    if (is.null(accesses)) accesses <- unique(parent[token %in% c("'$'", "LBB") & parent > 0L])
+    writes <- control_calls <- integer()
+    if (length(accesses)) {
+        writes <- syntax_query_rows(syntax, "
+            select(r_node(.parent=r_node(.child=r_node(c('LEFT_ASSIGN','RIGHT_ASSIGN','EQ_ASSIGN'))))@access,
+                site=row(access))", roots = accesses)$site
+        if (is.null(writes)) {
+            assignments <- parent[token %in% c("LEFT_ASSIGN", "RIGHT_ASSIGN", "EQ_ASSIGN")]
+            writes <- accesses[parent[accesses] %in% assignments]
+        }
+        set_calls <- callees$site[names == "set" & callees$head %in% accesses]
+        subscript_calls <- syntax_query_rows(syntax, r"(select(
+            r_node(.child=r_node('STR_CONST', .text=c('"set"',"'set'")),
+                .parent=r_node(.child=r_node('LBB'), .parent=r_node()@call)), site=row(call)))")$site
+        if (is.null(subscript_calls)) {
+            literal <- which(token == "STR_CONST" & syntax$text %in% c('"set"', "'set'") & parent > 0L)
+            access <- intersect(parent[parent[literal]], parent[token == "LBB"])
+            subscript_calls <- parent[access[access > 0L]]
+        }
+        control_calls <- unique(c(set_calls, subscript_calls))
+    }
     property_name <- if (length(property_calls)) {
         positions <- integer(length(token))
         for (row in property_calls) {
@@ -40,29 +55,31 @@ member_origin_tree <- function(data, syntax = NULL) {
         }
         positions
     }
-    class_token <- if (length(classes)) {
+    class_token <- if (any(classes)) {
         positions <- integer(length(token))
-        positions[class_calls] <- classes
+        positions[class_calls] <- callees$token[classes]
         positions
     }
     targets <- unique(c(calls, writes, class_calls, control_calls, which(property_name > 0L)))
     targets <- targets[targets > 0L]
     if (!length(targets)) return(list())
+    ancestors <- syntax_query_rows(syntax, "
+        select(r_node(.ancestor=r_node()@outer), site=row(outer))", roots = targets)$site
     needed <- logical(length(token))
-    current <- targets
-    while (length(current)) {
-        needed[current] <- TRUE
-        current <- unique(parent[current])
-        current <- current[current > 0L]
-        current <- current[!needed[current]]
+    needed[c(targets, ancestors)] <- TRUE
+    if (is.null(ancestors)) {
+        # Visit each marked row once in reverse preorder, marking its parent.
+        for (row in rev(syntax$order)) if (needed[[row]] && parent[[row]]) needed[[parent[[row]]]] <- TRUE
     }
     named <- write <- logical(length(token))
     named[calls] <- TRUE
     write[writes] <- TRUE
     controls <- if (length(control_calls)) seq_along(token) %in% control_calls
+    placeholders <- syntax_query_rows(syntax,
+        "select(r_node('PLACEHOLDER', .parent=r_node()@value), site=row(value))")$site
+    if (is.null(placeholders)) placeholders <- unique(parent[token == "PLACEHOLDER" & parent > 0L])
     list(syntax = syntax, needed = needed, named = named, write = write, class_token = class_token, controls = controls,
-        property_name = property_name,
-        placeholders = parent[token == "PLACEHOLDER"],
+        property_name = property_name, placeholders = placeholders,
         roots = syntax$roots[token[syntax$roots] %in% c("expr", "expr_or_assign_or_help")])
 }
 
@@ -192,6 +209,8 @@ member_source_origins <- function(parsed, data, uri, row_offset = 0L, col_offset
 # Only the originating statement needs coordinates. Reuse its accepted syntax
 # tree or reparse the known-good statement from an otherwise incomplete file.
 # Keep this memo on the definition request, bounded by the inference budget.
+#' @inheritParams server-objects
+#' @noRd
 member_declaration_expr <- function(document, i, budget) {
     item <- document$parse_data$member_data$items[[i]]
     node <- item$expr
@@ -266,8 +285,10 @@ member_parse_recovered <- function(lines, uri, row, col = 0L, edit = NULL, type_
     positioned <- assignments && imports && any(grepl("library|require", lines))
     # A bounded fragment may begin inside a multiline literal. Only comments
     # actually seen by the document's lexer can add types during repair.
-    local_hints <- length(hint_comments) > 0L && roxygen_has_type_span(lines)
-    typed <- (length(type_hints) || local_hints) && any(grepl("function|\\\\", lines))
+    local_hints <- length(hint_comments) > 0L && (roxygen_has_type_span(lines) || roxygen_has_inheritance(lines))
+    typed <- ((length(type_hints) || local_hints) && any(grepl("function|\\\\", lines))) ||
+        ((length(attr(type_hints, "classes", exact = TRUE)) || local_hints) &&
+                any(grepl("R6Class|setClass|new_class|new_generic", lines)))
     if (!origins && !positioned && !typed) return(str2expression(lines))
     parsed <- parse(text = normalize_parse_content(lines), keep.source = TRUE)
     if (typed) {
@@ -275,9 +296,18 @@ member_parse_recovered <- function(lines, uri, row, col = 0L, edit = NULL, type_
         # A fragment can recover a declaration omitted from the document's
         # partial syntax. Its own comment tokens and srcrefs use local offsets.
         if (local_hints) {
-            local <- member_roxygen_type_index(attr(parsed, "srcfile")$lines, utils::getParseData(parsed),
-                allowed_comments = hint_comments - row)
-            parsed <- member_attach_type_hints(parsed, local)
+            local <- member_roxygen_type_index(attr(parsed, "srcfile")$lines, utils::getParseData(parsed), row,
+                allowed_comments = hint_comments - row, uri = attr(type_hints, "uri", exact = TRUE), col_offset = col)
+            # The verified document index can lack a function whose body has
+            # not closed yet. Its recovered header supplies its own local tags;
+            # donor topics still come from the document/workspace index.
+            missing <- setdiff(names(local), names(attr(type_hints, "topics", exact = TRUE)))
+            for (key in missing) {
+                if (isTRUE(attr(local[[key]], "roxygen_inherits"))) {
+                    attr(local[[key]], "roxygen_record") <- attr(local, "topics", exact = TRUE)[[key]]
+                }
+            }
+            parsed <- member_attach_type_hints(parsed, local, row, col)
         }
     }
     if (positioned) parsed <- member_mark_statement_positions(parsed, row, col)
@@ -288,6 +318,8 @@ member_parse_recovered <- function(lines, uri, row, col = 0L, edit = NULL, type_
 # Recover only the lexical prefix of a documented function. Its own unfinished
 # body cannot affect the enclosing binding. Start at a verified top-level or
 # cell boundary; skipping an uncertain outer scope could select the wrong class.
+#' @inheritParams server-objects
+#' @noRd
 roxygen_partial_type_scope <- function(document, site, complete, items, i) {
     point <- c(site$function_row, site$function_col)
     before <- complete[complete < i]
@@ -316,13 +348,24 @@ roxygen_partial_type_scope <- function(document, site, complete, items, i) {
 # Resolve a class spelling at the owning function, before its formals shadow
 # the enclosing scope. Classification needs only ordinary source ASTs. Share
 # the memo across one request to reuse paths and stable generator bindings.
+#' @inheritParams server-objects
+#' @noRd
 roxygen_type_generator_at <- function(workspace, document, site, name, declarations = new.env(parent = emptyenv())) {
     parsed <- document$parse_data
     data <- parsed$member_data
     unknown <- member_value(reason = "incomplete_type_hint")
-    if (!length(data$type_hints) || !identical(document$version, parsed$version) ||
+    if (is.null(data$type_hints) || !identical(document$version, parsed$version) ||
             !identical(document$content, document$parsed_content)) return(unknown)
     point <- c(site$function_row, site$function_col)
+    if (isTRUE(site$doc_only)) {
+        budget <- member_request_budget()
+        index <- member_context_index(workspace, document$uri, document, point, referenced = member_type_dependencies(site$type))
+        parts <- strsplit(site$type, "::", fixed = TRUE)[[1L]]
+        value <- member_type_generator(name, if (length(parts) == 2L) parts[[1L]], index, list(.__member_position__ = point), budget)
+        if (isTRUE(budget$exhausted) || isTRUE(budget$transient) ||
+                identical(value$reason, "binding_recursion")) return(member_value(reason = "type_hint_budget"))
+        return(value)
+    }
     i <- member_history_position(data$items, point) + 1L
     item <- if (i <= length(data$items)) data$items[[i]]
     valid <- length(item) && member_before(item$start, point)
@@ -349,7 +392,12 @@ roxygen_type_generator_at <- function(workspace, document, site, name, declarati
         }
         item_key <- paste0("hint-paths:", i)
         paths <- memo[[item_key]]
-        if (is.null(paths)) {
+        class <- attr(data$type_hints, "classes", exact = TRUE)[[paste(point + 1L, collapse = ":")]]
+        if (!is.null(class)) {
+            anchor <- paste(item$start + 1L, collapse = ":")
+            if (!anchor %in% names(class$anchors)) return(unknown)
+            path <- c(1L, class$anchors[[anchor]])
+        } else if (is.null(paths)) {
             hints <- data$type_hints
             offset <- if (is.null(item$hint_row_offset)) 0L else item$hint_row_offset
             plan <- .Call("member_hint_paths_c", expr, attr(hints, "rows"), attr(hints, "cols"),
@@ -368,7 +416,7 @@ roxygen_type_generator_at <- function(workspace, document, site, name, declarati
             names(paths) <- names(hints)[plan[hits, 3L]]
             memo[[item_key]] <- paths
         }
-        path <- paths[[paste(point + 1L, collapse = ":")]]
+        if (is.null(class)) path <- paths[[paste(point + 1L, collapse = ":")]]
         if (!length(path)) return(unknown)
         start <- item$start
     }
@@ -398,8 +446,7 @@ roxygen_type_generator_at <- function(workspace, document, site, name, declarati
     index <- member_context_index(workspace, document$uri, document, start, referenced = referenced)
     parts <- strsplit(site$type, "::", fixed = TRUE)[[1L]]
     if (length(parts) == 2L) {
-        value <- if (identical(parts[[1L]], index$document_package)) member_project_type_generator(name, index, budget)
-        else member_lookup(member_lookup(index$namespace_indices, parts[[1L]])$roots, name)
+        value <- member_type_generator(name, parts[[1L]], index, list(), budget)
     } else {
         value <- member_cursor_value(expr, sentinel, index, list(.__member_position__ = start), budget,
             name = name, accessor = NULL, path = path, source = source, before_formals = valid)
@@ -411,6 +458,9 @@ roxygen_type_generator_at <- function(workspace, document, site, name, declarati
     value
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 member_definition_location <- function(uri, workspace, document, point, audit = NULL) {
     location <- member_hover_location(document, point)
     if (is.null(location)) return(NULL)
@@ -516,6 +566,8 @@ member_function_origin <- function(fn) {
         source_text = digest::digest(enc2utf8(lines[seq.int(bounds[[1L]], bounds[[2L]])]), algo = "xxhash64"))
 }
 
+#' @inheritParams workspace-view
+#' @noRd
 member_file_definition <- function(origin, workspace) {
     start <- origin$range$start$line + 1L
     end <- origin$source_end

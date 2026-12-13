@@ -41,6 +41,7 @@ test_that("superseded parses discard results and reuse a finishing worker", {
     manager$run_tasks()
     expect_true(private$running_tasks$has("doc"))
     expect_equal(private$pending_tasks$size(), 1L)
+    expect_identical(manager$work_counts(), c(queued = 1L, running = 0L))
     state$ready <- TRUE
     manager$check_tasks()
     expect_length(state$delivered, 0L)
@@ -79,12 +80,17 @@ test_that("obsolete workers are retired after the bounded cancellation grace", {
     manager$run_tasks()
     manager$add_task("doc", create_task(function() TRUE, list()))
     deadline <- private$superseded_tasks$get("doc")
+    # Progress can drop an obsolete parse immediately. Scheduling capacity
+    # must still include its worker throughout the cancellation grace period.
+    expect_equal(manager$work_counts()[["running"]], 0L)
+    expect_equal(running_workers(manager), 1L)
     manager$add_task("doc", create_task(function() TRUE, list()))
     expect_equal(private$superseded_tasks$get("doc"), deadline)
     private$superseded_tasks$set("doc", -Inf)
     manager$check_tasks()
     expect_true(state$killed)
     expect_false(private$running_tasks$has("doc"))
+    expect_equal(running_workers(manager), 0L)
     expect_true(private$pending_tasks$has("doc"))
     expect_length(private$sessions, 0L)
     expect_equal(private$superseded_tasks$size(), 0L)

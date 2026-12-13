@@ -1,5 +1,7 @@
 # Bare named arguments already have compact call facts in the host reference
 # index. Quoted argument labels and pipes need the original physical tree.
+#' @inheritParams server-objects
+#' @noRd
 glue_rename_tagged_calls <- function(document, fact, old, new) {
     lines <- fact$fragment$content
     if (!any(grepl("=", lines, fixed = TRUE))) return(list())
@@ -31,6 +33,8 @@ glue_rename_tagged_calls <- function(document, fact, old, new) {
 # A runtime value may be callable or may let R continue into a lower frame.
 # Check the known lower functions by declaration identity. Their tag spelling
 # cannot be edited because the runtime value may accept different formals.
+#' @inheritParams server-objects
+#' @noRd
 glue_rename_possible_callee <- function(workspace, document, fragment, name, owner_uri, function_row) {
     if (!isTRUE(fragment$call_row > 0L)) return(FALSE)
     layers <- glue_call_bindings(workspace, document, fragment)
@@ -53,6 +57,8 @@ glue_rename_possible_callee <- function(workspace, document, fragment, name, own
 # Compare R's argument matching before and after the exact tag edits the
 # provider can make. A partial tag may stay as written if it still matches
 # the same parameter. A tag collected by ... must also keep that position.
+#' @inheritParams server-objects
+#' @noRd
 glue_rename_formal_problem <- function(workspace, document, formal, old, new) {
     fragments <- document$parse_data$glue_templates
     if (is.null(new) || identical(old, new) || !length(fragments) || is.null(formal$range)) return(NULL)

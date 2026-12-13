@@ -5,11 +5,79 @@ definition_xpath <- paste(
     "forcond/SYMBOL[text() = '{token_quote}' and @line1 <= {row}]",
     sep = "|")
 
-#' Get the location of a specified function definition
+# A current, plain read can select a declaration from the accepted version
+# when the edits changed no binding or scope. Check only the cursor's name;
+# never publish the old navigation index as the current semantic snapshot.
+#' @inheritParams server-objects
+#' @noRd
+pending_local_definition <- function(id, workspace, document, point) {
+    parsed <- document$parse_data
+    row <- document$single_edit_line
+    nav <- parsed$navigation_data
+    if (is.null(row) || !identical(as.integer(point$row), row) || !isTRUE(document$is_open) || document$is_rmarkdown ||
+            isTRUE(parsed$parse_error) || isTRUE(parsed$has_line_directive) || !is.null(document$superseded_parse_data) ||
+            !isTRUE(attr(nav, "simple_bindings", exact = TRUE)) || length(parsed$class_data$declarations)) return(NULL)
+    old <- document$parsed_content[[row + 1L]]
+    scope <- semantic_read_scope(parsed, old, row)
+    if (is.null(scope)) return(NULL)
+    text <- document$line0(row)
+    spans <- tree_read_fragment(text, scope)
+    if (is.null(spans)) return(NULL)
+    col <- code_point_to_unit(text, point$col)
+    starts <- spans[1L, ]
+    ends <- starts + spans[2L, ]
+    identifiers <- spans[3L, ] <= 1L
+    i <- which(identifiers & starts <= col & col < ends)
+    if (!length(i)) {
+        # Immediately after an identifier the accepted provider can instead
+        # choose an adjacent operator. Defer those shared boundaries.
+        if (col %in% starts) return(NULL)
+        i <- which(identifiers & ends == col)
+    }
+    if (length(i) != 1L) return(NULL)
+    name <- substr(text, code_point_from_unit(text, starts[[i]]) + 1L, code_point_from_unit(text, ends[[i]]))
+
+    assignments <- get0(name, nav$by_name, inherits = FALSE)
+    formal <- spans[3L, i] == 1L
+    if (formal && length(assignments)) return(NULL)
+    s <- parsed$syntax_data
+    if (!formal) {
+        # A single preceding unconditional scalar assignment is independent
+        # of attachment order. Competing writes or other documents may
+        # introduce a different binding or an S4 registration.
+        if (length(assignments) != 1L) return(NULL)
+        node <- nav$node[[assignments]]
+        if (s$parent_row[[node]] || s$line2[[node]] > row ||
+                !identical(s$text[[nav$name[[assignments]]]], name)) return(NULL)
+        if (!class_literal_row(s, nav$value[[assignments]])) return(NULL)
+        if (!is.null(workspace$documents) && workspace$documents$size() != 1L) return(NULL)
+        index <- workspace$index
+        if (isTRUE(index$enabled) && (index$discovering || index$files$size() != 1L ||
+                !index$files$has(index_canonical_uri(document$uri)) || !is.null(index$package_root_for_uri(document$uri)))) {
+            return(NULL)
+        }
+    }
+    # All columns in the old isolated read share a lexical scope. Probe its
+    # first token to reuse the normal shadowing and formal-parameter rules.
+    anchor <- as.integer(regexpr("[^[:blank:]]", old))
+    token <- navigation_token(parsed, row + 1L, anchor, prefer_start = TRUE)
+    found <- navigation_definitions(parsed, row + 1L, anchor, name, token = token, last = TRUE)
+    if (length(found) != 1L || (formal && (s$token[[found]] != "SYMBOL_FORMALS" ||
+            !identical(s$text[[found]], name))) || (!formal && found != node)) return(NULL)
+    Response$new(id, result = list(uri = document$uri, range = navigation_range(document, s, found)))
+}
+
+#' Find definition locations for the symbol at the cursor
 #'
 #' If the function is not found in a file but is found in a loaded package,
 #' returns a generated read-only document when supported by the client,
 #' otherwise writes the function definition to a temporary file.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @param text_document_content (`TextDocumentContent | NULL`) Store for generated package sources
+#'   when the client supports reading them as virtual documents.
+#' @returns A `Response` with the definition locations, or a list with `waiting_helpers`
+#'   giving the helper URIs whose index entries are pending.
 #' @noRd
 definition_reply <- function(id, uri, workspace, document, point,
     rootPath = get_root_path_for_uri(uri, workspace$root),
@@ -73,6 +141,8 @@ definition_reply <- function(id, uri, workspace, document, point,
 }
 
 # Older parse snapshots have XML instead of the compact navigation index.
+#' @inheritParams server-objects
+#' @noRd
 xml_argument_definition <- function(document, parsed, point) {
     xdoc <- parse_data_xml(parsed)
     if (is.null(xdoc)) return(NULL)
@@ -95,6 +165,9 @@ s4_definition_operators <- c("SPECIAL", "'+'", "'-'", "'*'", "'/'", "'^'", "':'"
 
 # An S4 call may have several source definitions. Only Go to Definition takes
 # this path: providers that identify a lexical binding need a single location.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 s4_definition_at <- function(uri, workspace, document, point) {
     parsed <- workspace$get_parse_data(uri)
     syntax <- parsed$syntax_data
@@ -113,8 +186,7 @@ s4_definition_at <- function(uri, workspace, document, point) {
         name <- syntax$text[[token]]
         if (kind %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL")) {
             # Qualified names, slots and member calls belong to their receiver.
-            parent <- syntax$parent_row[[token]]
-            if (length(syntax_children(syntax, parent)) != 1L) return(NULL)
+            if (!navigation_bare_symbol(syntax, token)) return(NULL)
             name <- reference_symbol_names(name)
         } else if (!kind %in% s4_definition_operators) {
             return(NULL)
@@ -139,8 +211,16 @@ s4_definition_at <- function(uri, workspace, document, point) {
     if (length(targets) == 1L) targets[[1L]] else targets
 }
 
-# Reference, rename and call-hierarchy indexes track lexical symbols separately
-# from member declarations. Keep their existing identity resolution.
+#' Find a lexical symbol's definition for navigation, references, rename, and call hierarchy
+#' References, rename, and call hierarchy use this lookup to track lexical bindings separately
+#' from member declarations.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @param context_uri URI used for package and project lookup when following a symbol into another file.
+#' @param text_document_content (`TextDocumentContent | NULL`) Store for generated package sources.
+#' @returns A `Response` with the lexical definition, or a list with `waiting_helpers` when
+#'   project helper lookup must wait for indexing.
+#' @noRd
 symbol_definition_reply <- function(id, uri, workspace, document, point,
     rootPath = get_root_path_for_uri(uri, workspace$root),
     context_uri = uri, text_document_content = NULL, project_helpers = FALSE, mask = data_mask_site(parse_data, point)) {
@@ -175,7 +255,7 @@ symbol_definition_reply <- function(id, uri, workspace, document, point,
                 if (first == syntax$line2[[token]]) {
                     text <- substr(document$content[[first]], syntax$col1[[token]], syntax$col2[[token]])
                     text <- tryCatch(as.character(str2lang(text)), error = function(e) NULL)
-                    if (is.character(text) && with_wd(rootPath,
+                    if (!is.null(rootPath) && is.character(text) && with_wd(rootPath,
                             file.exists(text) && !dir.exists(text) && is_text_file(text))) {
                         result <- list(uri = path_to_uri(fs::path_abs(text, rootPath)),
                             range = range(position(0, 0), position(0, 0)))
@@ -233,7 +313,7 @@ symbol_definition_reply <- function(id, uri, workspace, document, point,
                     str_expr <- substr(document$content[str_line1], str_col1, str_col2)
                     str_text <- tryCatch(as.character(str2lang(str_expr)),
                         error = function(e) NULL)
-                    if (is.character(str_text)) {
+                    if (!is.null(rootPath) && is.character(str_text)) {
                         if (with_wd(rootPath, file.exists(str_text) && !dir.exists(str_text) && is_text_file(str_text))) {
                             path <- fs::path_abs(str_text, rootPath)
                             result <- list(
@@ -257,7 +337,7 @@ symbol_definition_reply <- function(id, uri, workspace, document, point,
         if (project_helpers && length(workspace$index$helper_rules) &&
                 identical(token_result$accessor, "") && length(token_name) &&
                 token_name %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL")) {
-            bare <- if (!is.null(syntax)) length(syntax_children(syntax, syntax$parent_row[[token]])) == 1L else
+            bare <- if (!is.null(syntax)) navigation_bare_symbol(syntax, token) else
                 xml_find_lgl_(token, "count(../*) = 1")
             if (bare || isTRUE(mask$env)) {
                 reply <- project_helper_definition(id, workspace, context_uri, token_result$token)

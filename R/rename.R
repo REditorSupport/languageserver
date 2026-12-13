@@ -1,3 +1,12 @@
+# Report the same first blocker when several independent documents prevent a
+# rename. Catalog promotion can populate the document store in a different
+# order from full indexing. URI byte order also works across locales.
+rename_ordered_uris <- function(uris) {
+    sort(unlist(uris, use.names = FALSE), method = "radix")
+}
+
+#' @inheritParams optional-server-objects
+#' @noRd
 rename_document_complete <- function(doc, uri, token, definition_key) {
     data <- doc$parse_data
     if (is.null(data) || !identical(doc$content, doc$parsed_content) ||
@@ -26,13 +35,34 @@ rename_document_complete <- function(doc, uri, token, definition_key) {
 # The enclosing function is the lexical scope for assignments, formals and
 # loop variables. Row zero denotes the document/workspace's outer bindings.
 rename_binding_scopes <- function(syntax, rows) {
-    scopes <- syntax$parent_row[rows]
-    repeat {
-        pending <- which(scopes > 0L)
-        pending <- pending[syntax$function_close[scopes[pending]] == 0L]
-        if (!length(pending)) return(scopes)
-        scopes[pending] <- syntax$parent_row[scopes[pending]]
+    if (!length(rows)) return(integer())
+    # The accepted parse already indexes the nearest function for every row.
+    # During recovery that function may lack a closing parenthesis.
+    if (is.null(syntax$function_scope)) {
+        scopes <- integer(length(rows))
+        pending <- seq_along(rows)
+    } else {
+        scopes <- syntax$function_scope[rows]
+        pending <- which(scopes > 0L & c(0L, syntax$function_close)[scopes + 1L] == 0L)
     }
+    if (!length(pending)) return(scopes)
+    hits <- syntax_query_rows(syntax, "select(r_node(.ancestor=r_node()@scope)@site,
+        site=row(site), scope=row(scope))", roots = rows[pending])
+    if (is.null(hits)) {
+        # Reconstruct the nearest complete enclosing function in one preorder
+        # pass, even when the requested rows share long ancestor chains.
+        enclosing <- integer(length(syntax$parent_row))
+        for (row in syntax$order) {
+            parent <- syntax$parent_row[[row]]
+            if (parent) enclosing[[row]] <- if (syntax$function_close[[parent]] > 0L) parent else enclosing[[parent]]
+        }
+        scopes[pending] <- enclosing[rows[pending]]
+        return(scopes)
+    }
+    valid <- hits[syntax$function_close[hits$scope] > 0L, , drop = FALSE]
+    valid <- valid[order(syntax$order_rank[valid$scope], decreasing = TRUE), , drop = FALSE]
+    scopes[pending] <- c(0L, valid$scope)[match(rows[pending], valid$site, nomatch = 0L) + 1L]
+    scopes
 }
 
 rename_target_scope <- function(parsed, name, key) {
@@ -50,6 +80,8 @@ rename_target_scope <- function(parsed, name, key) {
 # Detect collisions in both directions. A changed use must not resolve to an
 # inner binding, and existing free uses of the new name must not become bound
 # by the renamed declaration. Only the two indexed spellings are inspected.
+#' @inheritParams server-objects
+#' @noRd
 rename_lexical_conflict <- function(workspace, doc, selected, new, owner_uri, owner_scope, indexed_new) {
     if (is.null(owner_scope) || (owner_scope && !identical(doc$uri, owner_uri))) return(FALSE)
     parsed <- doc$parse_data
@@ -120,6 +152,8 @@ data_column_rename_error <- function(id) {
 
 # A data.frame field can also be selected through its constructor tag or $.
 # Protect those entry points when the member edit would miss a masked read.
+#' @inheritParams server-objects
+#' @noRd
 data_column_member_conflict <- function(workspace, owner, target, row, name, uris) {
     syntax <- owner$parse_data$syntax_data
     if (!row || !syntax$token[[row]] %in% c("SYMBOL_SUB", "STR_CONST")) return(FALSE)
@@ -172,6 +206,11 @@ data_mask_capture_rows <- function(mask, name) {
     }), use.names = FALSE)
 }
 
+#' Check whether lexical rename can account for all uses in a document
+#' @inheritParams optional-server-objects
+#' @returns (`Response | NULL`) An error response describing the conflicting or incomplete
+#'   lookup, or `NULL` when the document passes these checks.
+#' @noRd
 rename_lexical_document_error <- function(id, doc, uri, token, key, new_name = NULL) {
     if (!rename_document_complete(doc, uri, token, key)) return(rename_incomplete_error(id))
     syntax <- doc$parse_data$syntax_data
@@ -207,6 +246,11 @@ rename_lexical_document_error <- function(id, doc, uri, token, key, new_name = N
     NULL
 }
 
+#' Locate the source range that a rename request can replace
+#' @inheritParams server-objects
+#' @param point Zero-based row and code-point column of the target.
+#' @returns (`Response`) The range to rename, or an error response if the target cannot be renamed.
+#' @noRd
 prepare_rename_reply <- function(id, uri, workspace, document, point) {
     if (!check_r_region(document, point)) {
         return(ResponseErrorMessage$new(
@@ -321,6 +365,8 @@ rename_roxygen_names <- function(text, offset) {
 }
 
 #' Rename attached @param tags only for formal declarations selected by Rename
+#' @inheritParams server-objects
+#' @returns A list of text edits, possibly empty, or `NULL` if a grouped tag cannot represent the new name.
 #' @noRd
 rename_roxygen_edits <- function(document, formal, new_name) {
     parsed <- document$parse_data
@@ -403,6 +449,10 @@ rename_roxygen_edits <- function(document, formal, new_name) {
     edits
 }
 
+#' Build a workspace edit for a renamed symbol
+#' @inheritParams server-objects
+#' @returns (`Response`) The workspace edit, an empty response when there are no edits,
+#'   or an error response if the rename cannot proceed.
 #' @noRd
 rename_reply <- function(id, uri, workspace, document, point, newName) {
     if (!is.character(newName) || length(newName) != 1L || is.na(newName) || !nzchar(newName)) {
@@ -419,20 +469,29 @@ rename_reply <- function(id, uri, workspace, document, point, newName) {
         refs <- references_reply(id, uri, workspace, document, point, for_rename = TRUE, new_name = newName)
     }
     if (!is.null(refs$error)) return(refs)
+    formal <- attr(refs$result, "rename_formal", exact = TRUE)
+    topic <- attr(refs$result, "rename_topic", exact = TRUE)
+    if (!is.null(formal) || !is.null(topic)) {
+        owner_uri <- if (is.null(topic)) formal$uri else topic$uri
+        owner <- workspace$documents$get(owner_uri, NULL)
+        extra <- roxygen_topic_rename(workspace, owner, topic$name, newName, if (is.null(topic)) formal, owner_uri)
+        if (!is.null(extra$problem)) return(ResponseErrorMessage$new(id, "RequestFailed", extra$problem))
+        if (length(extra$locations)) refs$result <- c(refs$result, extra$locations)
+    }
     uris <- vapply(refs$result, function(ref) ref$uri, character(1L))
     groups <- split(seq_along(uris), factor(uris, levels = unique(uris)))
     replacement <- quote_completion_name(newName)
     result <- lapply(groups, function(indices) {
         lapply(refs$result[indices], function(ref) {
             quote <- attr(ref, "spelling", exact = TRUE)
-            text <- if (isTRUE(attr(ref, "roxygen_type", exact = TRUE))) newName else
+            roxygen_label <- attr(ref, "roxygen_label", exact = TRUE)
+            text <- if (!is.null(roxygen_label)) roxygen_label else if (isTRUE(attr(ref, "roxygen_type", exact = TRUE))) newName else
                 if (length(quote) && nzchar(quote)) encodeString(newName, quote = quote) else replacement
             fragment <- attr(ref, "fragment", exact = TRUE)
             if (!is.null(fragment)) text <- glue_encode_text(fragment, text)
             text_edit(range = ref$range, new_text = text)
         })
     })
-    formal <- attr(refs$result, "rename_formal", exact = TRUE)
     if (!is.null(formal)) {
         doc <- workspace$documents$get(formal$uri, NULL)
         if (!is.null(doc)) {

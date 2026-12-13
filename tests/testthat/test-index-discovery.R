@@ -35,6 +35,20 @@ test_that("discovery preserves custom filtering, reserved filenames, and metadat
     }
 })
 
+test_that("discovery indexes files under a non-ASCII workspace path", {
+    directory <- "\u6d4b\u8bd5"
+    skip_if(is.na(iconv(directory, to = "")), "Path is unavailable in this locale")
+    discovery_settings()
+    root <- file.path(index_normalize_path(withr::local_tempdir()), directory)
+    dir.create(root)
+    paths <- file.path(root, c("a.R", "b.R"))
+    file.create(rev(paths))
+
+    index <- WorkspaceIndex$new(root)
+    index$discover()
+    expect_identical(vapply(index$files$values(), `[[`, "", "path"), paths)
+})
+
 test_that("discovery assigns the nearest package and prioritizes root package files", {
     discovery_settings()
     root <- index_normalize_path(withr::local_tempdir())

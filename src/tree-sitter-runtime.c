@@ -1,0 +1,13 @@
+/* The native parser and tree API share private functions in this compilation unit. */
+#include "tree-sitter-alloc.h"
+#include "vendor/tree-sitter/get_changed_ranges.c"
+#include "vendor/tree-sitter/language.c"
+#include "vendor/tree-sitter/lexer.c"
+#include "vendor/tree-sitter/node.c"
+#include "vendor/tree-sitter/parser.c"
+#include "vendor/tree-sitter/point.c"
+#include "vendor/tree-sitter/stack.c"
+#include "vendor/tree-sitter/subtree.c"
+#include "vendor/tree-sitter/tree.c"
+#include "vendor/tree-sitter/tree_cursor.c"
+#include "vendor/tree-sitter/wasm_store.c"

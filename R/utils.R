@@ -241,6 +241,7 @@ is_rmarkdown <- function(uri, language = NULL) {
 }
 
 #' Check if a point is in an R region
+#' @inheritParams server-objects
 #' @noRd
 check_r_region <- function(document, point) {
     !document$is_rmarkdown ||
@@ -253,6 +254,7 @@ check_r_region <- function(document, point) {
 #' in the text. This function will return `FALSE` if the token is in the text
 #' and `TRUE` if it is in a code block. For any other files, it always returns `TRUE`.
 #'
+#' @inheritParams server-objects
 #' @noRd
 check_scope <- function(uri, document, point) {
     check_r_region(document, point) && !enclosed_by_quotes(document, point)
@@ -325,7 +327,7 @@ extract_blocks <- function(content) {
 get_signature <- function(symbol, expr) {
     signature <- format(expr[1:2])
     signature <- paste0(trimws(signature, which = "left"), collapse = "")
-    signature <- gsub("^function\\s*", symbol, signature)
+    signature <- paste0(symbol, sub("^function\\s*", "", signature))
     signature <- gsub("\\s*NULL$", "", signature)
     signature
 }
@@ -351,13 +353,11 @@ ncodeunit <- function(s) {
 #' @param units 0-indexed UTF-16 code units
 #'
 #' @noRd
-code_point_from_unit <- function(line, units) {
-    if (any(is.infinite(units))) {
+code_point_from_unit <- function(line, units, cache = NULL) {
+    if (is.double(units) && any(is.infinite(units))) {
         units[is.infinite(units)] <- NA_integer_
     }
-    # Performance: Use C implementation for fast UTF-16 conversions
-    # This is called on every keystroke (completion, hover, signature help)
-    .Call("code_point_from_unit_c", PACKAGE = "languageserver", line, as.integer(units))
+    .Call("ls_position_columns", line, as.integer(units), 1L, cache, PACKAGE = "languageserver")
 }
 
 #' Determine code units given code points
@@ -366,14 +366,12 @@ code_point_from_unit <- function(line, units) {
 #' @param pts 0-indexed code points
 #'
 #' @noRd
-code_point_to_unit <- function(line, pts) {
-    if (any(is.infinite(pts))) {
+code_point_to_unit <- function(line, pts, cache = NULL) {
+    if (is.double(pts) && any(is.infinite(pts))) {
         pts[is.infinite(pts)] <- NA_integer_
     }
-    pts[pts < 0] <- 0
-    # Performance: Use C implementation for fast UTF-16 conversions
-    # This is called for every position in handlers and diagnostics
-    .Call("code_point_to_unit_c", PACKAGE = "languageserver", line, as.integer(pts))
+    if (is.double(pts)) pts[pts < 0] <- 0
+    .Call("ls_position_columns", line, as.integer(pts), 0L, cache, PACKAGE = "languageserver")
 }
 
 
@@ -573,6 +571,8 @@ format_roxy_text <- function(text) {
     gsub("\n", "  \n", text, fixed = TRUE)
 }
 
+#' @param doc (`Rd`) Parsed help topic containing the tagged Rd section.
+#' @noRd
 find_doc_item <- function(doc, tag) {
     for (item in doc) {
         if (attr(item, "Rd_tag") == tag) {
@@ -628,6 +628,8 @@ get_help <- function(hfile, format = c("html", "text")) {
     result
 }
 
+#' @param doc Rd content to render, including nested lists and tagged text fragments.
+#' @noRd
 convert_doc_to_markdown <- function(doc) {
     unlist(lapply(doc, function(item) {
         tag <- attr(item, "Rd_tag")
@@ -651,6 +653,8 @@ convert_doc_to_markdown <- function(doc) {
     }))
 }
 
+#' @param doc Rd content to render, which can be a list, a text fragment or a missing section.
+#' @noRd
 convert_doc_string <- function(doc) {
     paste0(convert_doc_to_markdown(doc), collapse = " ")
 }

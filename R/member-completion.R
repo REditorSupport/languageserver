@@ -294,13 +294,15 @@ member_index_bindings <- function(items) {
 # Start bounded member recovery at the first uncertain top-level statement.
 # Earlier expressions came from the original text. Retain the recovery
 # window's line/byte limits and never cut a semicolon-separated source line.
-member_recovery_start <- function(content, data, incomplete_lines, verified_blocks = FALSE) {
+member_recovery_start <- function(content, data, incomplete_lines, verified_blocks = FALSE, verified_restart = NULL) {
     if (!length(incomplete_lines) || !length(data$id)) return(1L)
     roots <- which(data$parent == 0L & data$token %in% c("expr", "expr_or_assign_or_help"))
     begin <- data$line1[roots]
     end <- data$line2[roots]
     stop_line <- incomplete_lines[[1L]] + 1L
     if (stop_line <= 1L) return(1L)
+    # Resume at the certified boundary; it may precede the edited line.
+    if (!is.null(verified_restart)) return(verified_restart)
     prefix <- which(begin < stop_line)
     bytes <- c(0, cumsum(as.double(nchar(content, type = "bytes"))))
     oversized <- end[prefix] - begin[prefix] > 128L | bytes[end[prefix] + 1L] - bytes[begin[prefix]] > 65536
@@ -387,13 +389,14 @@ member_merge_imports <- function(imports, recovered) {
 member_document_index <- function(content, parsed = NULL, syntax = NULL, incomplete_lines = NULL,
     defer_small_scopes = FALSE, value_source = NULL, verified = NULL,
     type_hints = member_roxygen_type_index(content, if (is.null(syntax)) utils::getParseData(parsed) else syntax),
-    recovered_imports = NULL, wrapper_syntax = syntax_parse_data(syntax)) {
+    recovered_imports = NULL, wrapper_syntax = syntax_parse_data(syntax), reuse_projection = FALSE, verified_restart = NULL) {
     parsed <- member_attach_type_hints(parsed, type_hints)
     verified <- member_attach_type_hints(verified, type_hints)
     complete <- !is.null(parsed) && is.null(incomplete_lines)
     recovery_start <- 1L
     if (!complete && !is.null(parsed)) {
-        recovery_start <- member_recovery_start(content, syntax, incomplete_lines, length(verified) > 0L)
+        recovery_start <- if (reuse_projection) length(content) + 1L else
+            member_recovery_start(content, syntax, incomplete_lines, length(verified) > 0L, verified_restart)
         if (recovery_start > 1L && length(verified)) {
             refs <- attr(verified, "srcref")
             later <- vapply(refs, `[[`, integer(1L), 8L) >= recovery_start
@@ -504,7 +507,7 @@ member_document_index <- function(content, parsed = NULL, syntax = NULL, incompl
     imports <- list()
     sources <- list()
     effects <- list()
-    type_names <- unique(unlist(type_hints, use.names = FALSE))
+    type_names <- roxygen_declared_types(type_hints)
     qualified <- type_names[grepl("::", type_names, fixed = TRUE)]
     hint_packages <- sub("::.*", "", qualified)
     packages <- recovered_packages
@@ -512,7 +515,7 @@ member_document_index <- function(content, parsed = NULL, syntax = NULL, incompl
     accessor_registrations <- FALSE
     refclasses <- initializers <- list()
     symbol_scope <- length(type_hints) > 0L
-    parts <- if (complete) member_function_parts(if (is.null(syntax)) utils::getParseData(parsed) else syntax) else NULL
+    parts <- if (complete) member_function_parts(if (is.null(syntax)) utils::getParseData(parsed) else wrapper_syntax) else NULL
     # Small scopes in recovered literate documents can be built when visited.
     # Bound foreground work by both source bytes and AST size, including dense
     # one-line functions. The complete function-part table is already shared.
@@ -534,10 +537,14 @@ member_document_index <- function(content, parsed = NULL, syntax = NULL, incompl
         syntax_names <- member_syntax_names(expr)
         check_accessors <- !accessor_registrations && ("registerS3method" %in% syntax_names ||
                 any(c("method", "method<-") %in% syntax_names) && any(c("$", "$<-", "[[", "[[<-") %in% syntax_names))
+        has_qualified <- any(c("::", ":::") %in% syntax_names)
+        has_member_write <- !symbol_scope && any(c("$", "@", "[[") %in% syntax_names) &&
+            any(c("<-", "=") %in% syntax_names)
+        if (check_accessors || has_qualified || has_member_write) language_index <- syntax_language_index(expr)
         if (check_accessors) {
             # A common method formal or a $ read in a method body is not a
             # registration. Inspect just the matching calls, including nested ones.
-            for (call in .Call("member_accessor_registrations_c", expr, PACKAGE = "languageserver")) {
+            for (call in member_accessor_calls(language_index)) {
                 if (member_s7_accessor_registration(call)) {
                     accessor_registrations <- TRUE
                     break
@@ -558,23 +565,18 @@ member_document_index <- function(content, parsed = NULL, syntax = NULL, incompl
         }
         class_scope <- class_scope || "R6Class" %in% syntax_names
         symbol_scope <- symbol_scope || any(syntax_names %in% c("R6Class", "setClass", "setRefClass", member_s7_intrinsics))
-        # The syntax names already cover nested calls. Walk the expression
-        # only when it could contain a qualified name or a member assignment.
-        if (any(c("::", ":::") %in% syntax_names) ||
-                (!symbol_scope && any(c("$", "@", "[[") %in% syntax_names) &&
-                        any(c("<-", "=") %in% syntax_names))) {
-            member_walk(expr, function(node) {
-                if (!is.call(node)) return()
-                if (!symbol_scope && (member_head(node, "<-") || member_head(node, "=")) &&
-                        is.symbol(node[[2L]]) && is.call(node[[3L]]) &&
-                        (member_head(node[[3L]], "$") || member_head(node[[3L]], "@") || member_head(node[[3L]], "[["))) {
-                    symbol_scope <<- TRUE
-                }
-                if (member_head(node, "::") || member_head(node, ":::")) {
-                    package <- member_name(node[[2L]])
-                    if (!is.null(package)) packages <<- union(packages, package)
-                }
-            })
+        if (has_qualified) {
+            namespaces <- syntax_language_rows(language_index, "
+                select(r_node('call', .text=c('::',':::'), .child=r_node(c('symbol','string'))@pkg,
+                    .ancestor=absent(r_node('pairlist'))), package=text(pkg), where=ordinal(pkg) == 2)")
+            packages <- union(packages, namespaces$package)
+        }
+        if (has_member_write && !symbol_scope) {
+            aliases <- syntax_language_rows(language_index, "
+                select(r_node('call', .text=c('<-','='), .child=r_node('symbol')@name,
+                    .child=r_node('call', .text=c('$','@','[['))@rhs, .ancestor=absent(r_node('pairlist')))@write,
+                    item=row(write), where=ordinal(name)==2 & ordinal(rhs)==3)")
+            symbol_scope <- nrow(aliases) > 0L
         }
         declaration <- if (member_head(expr, "<-") || member_head(expr, "=")) expr[[3L]] else expr
         if (is.call(declaration)) {
@@ -617,7 +619,7 @@ member_document_index <- function(content, parsed = NULL, syntax = NULL, incompl
     imports <- member_merge_imports(imports, recovered_imports)
     list(items = items, has_blocks = has_blocks, bindings = member_index_bindings(items), imports = imports, sources = sources, effects = effects, s4 = s4, refclasses = refclasses, initializers = initializers,
         recovered_imports = recovered_imports,
-        has_type_hints = length(type_hints) > 0L, type_hints = type_hints,
+        has_type_hints = length(type_names) > 0L || isTRUE(attr(type_hints, "has_inheritance")), type_hints = type_hints,
         content_key = digest::digest(fingerprint_source, algo = "xxhash64"),
         source_bytes = source_bytes, deferred_parts = if (defer_small_scopes) parts,
         packages = union(union(recovered_packages, hint_packages), packages),
@@ -629,6 +631,9 @@ member_document_index <- function(content, parsed = NULL, syntax = NULL, incompl
 # Complete valid ordinary scopes from their source index. Class analysis is
 # needed only when source syntax or package metadata could supply R6 values;
 # incomplete scopes still use recovery to discover newly typed local bindings.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 member_scope_required <- function(workspace, document, point = NULL) {
     data <- document$parse_data
     if ((!identical(document$version, data$version) && !member_ordinary_request(workspace, document)) ||
@@ -655,6 +660,8 @@ member_before <- function(a, b) {
 
 # Locate a single quoted key in x[["key"]]. The cursor can be inside the
 # literal or at either quote. Recovery verifies the receiver in the R syntax.
+#' @inheritParams server-objects
+#' @noRd
 member_bracket_cursor <- function(document, point, bounds = document_r_bounds(document, point$row),
     line = document$line0(point$row)) {
     if (is.null(bounds) || (!grepl("[[", line, fixed = TRUE) && !grepl("^[ \t]*[rR]?['\"]", line))) return(NULL)
@@ -714,12 +721,25 @@ member_bracket_cursor <- function(document, point, bounds = document_r_bounds(do
 
 member_key_formals <- c(slot = "name", prop = "name", prop_exists = "name", props = "names")
 
+#' Locate the member access being edited
+#' @inheritParams server-objects
+#' @param point Cursor position as a zero-based row and code-point column.
+#' @noRd
 member_cursor <- function(document, point) {
     bounds <- document_r_bounds(document, point$row)
     if (is.null(bounds)) {
         return(NULL)
     }
     line <- document$line0(point$row)
+    if (isTRUE(document$is_open) &&
+            grepl("[$@][[:blank:]]*[[:alnum:]_.]*$", substr(line, 1L, point$col))) {
+        access <- document_tree_access(document, point)
+        if (isTRUE(access$operator %in% c("$", "@"))) {
+            return(list(operator = access$operator_col + 1L, operator_row = point$row,
+                    start = access$name_start, end = access$name_end, token = access$prefix,
+                    accessor = access$operator, before = substr(line, 1L, access$name_start), quoted = FALSE))
+        }
+    }
     bracket <- member_bracket_cursor(document, point, bounds, line)
     if (!is.null(bracket)) return(bracket)
     if (grepl("['\"]", line)) {
@@ -768,6 +788,8 @@ member_cursor <- function(document, point) {
     member_access_cursor(document, point, bounds, line)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_access_cursor <- function(document, point, bounds, line) {
     prefix <- substr(line, 1L, point$col)
     # Include a closing backtick in the replacement when editing a quoted name.
@@ -814,6 +836,8 @@ member_access_cursor <- function(document, point, bounds, line) {
     )
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_recover <- function(document, point, cursor, data, origin_uri = NULL) {
     content <- if (document$is_rmarkdown) literate_r_content(document$content, document$regions) else document$content
     content[[point$row + 1L]] <- cursor$before
@@ -915,6 +939,8 @@ member_recover <- function(document, point, cursor, data, origin_uri = NULL) {
     NULL
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_recover_context <- function(document, content, point, cursor, start, column, sentinel, parsed, origin_uri = NULL) {
     # Only R6 declarations need later members for method-body context. Stop at
     # the first complete declaration, before unrelated trailing syntax errors.
@@ -951,6 +977,9 @@ member_recover_context <- function(document, content, point, cursor, start, colu
     NULL
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 member_context_index <- function(workspace, uri, document, at, parsed = NULL,
     referenced = member_syntax_names(parsed), import_at = at) {
     metadata <- if (!is.null(workspace$member_metadata)) workspace$member_metadata else NULL
@@ -991,7 +1020,7 @@ member_context_index <- function(workspace, uri, document, at, parsed = NULL,
             # exported name used as a member or argument (for example filter).
             # Cache order must not let those incidental names hide the root.
             if (length(intersect(referenced, names(candidate$roots))) || package %in% referenced) {
-                selected <- metadata$get(package)
+                selected <- member_metadata_view(metadata, package)
                 index <- list2env(as.list(selected), parent = emptyenv())
                 fallback <- NULL
                 break
@@ -999,7 +1028,7 @@ member_context_index <- function(workspace, uri, document, at, parsed = NULL,
             if (is.null(fallback) && length(intersect(referenced, candidate$exports))) fallback <- package
         }
         if (!is.null(fallback)) {
-            selected <- metadata$get(fallback)
+            selected <- member_metadata_view(metadata, fallback)
             index <- list2env(as.list(selected), parent = emptyenv())
         }
     }
@@ -1101,7 +1130,10 @@ member_context_index <- function(workspace, uri, document, at, parsed = NULL,
                 if (!is.null(package_index$s4_classes)) {
                     index$attached_s4[names(package_index$s4_classes)] <- package_index$s4_classes
                 }
-                functions <- if (isTRUE(package_index$.metadata_lazy)) {
+                catalog_functions <- if (is.function(metadata$catalog)) package_catalogs[[package]]$functions
+                functions <- if (!is.null(catalog_functions)) {
+                    catalog_functions
+                } else if (isTRUE(package_index$.metadata_lazy)) {
                     package_index$functions
                 } else {
                     Filter(function(name) member_head(package_index$definitions[[name]], "function"),
@@ -1176,10 +1208,11 @@ member_resolve_document <- function(name, index, bindings, budget, depth, trail)
     memo <- !is.null(index$document_cache) &&
         !length(setdiff(names(bindings), c(".__member_position__", ".__member_import_at__")))
     cache_context <- index$document_context_key
+    if (isTRUE(budget$explicit_hints_only)) cache_context <- paste0("explicit:", cache_context)
     if (isTRUE(budget$track_returns)) cache_context <- paste0("returns:", cache_context)
     memo_key <- paste(index$package, cache_context, id, paste(at, collapse = ":"), sep = ":")
     if (memo && exists(memo_key, index$document_cache, inherits = FALSE)) return(index$document_cache[[memo_key]])
-    cache <- if (is.null(budget$origin_name)) index$document_binding_cache
+    cache <- if (is.null(budget$origin_name) && is.null(budget$hint_wait) && !isTRUE(budget$class_hint_probe)) index$document_binding_cache
     persistent_key <- if (memo && !is.null(cache) && !is.null(item$cache_prefix) &&
             (!is.null(item$setter) || !member_head(item$expr, "function"))) {
         paste(index$package, cache_context, id, item$cache_prefix, sep = ":")
@@ -1191,6 +1224,7 @@ member_resolve_document <- function(name, index, bindings, budget, depth, trail)
         index$document_cache[[memo_key]] <- value
         return(value)
     }
+    before_hint <- budget$advisory_reads
     env <- bindings
     # A top-level declaration uses the document's class names. A caller can
     # have a same-named argument while invoking the documented function.
@@ -1272,12 +1306,14 @@ member_resolve_document <- function(name, index, bindings, budget, depth, trail)
             if (is.null(value)) return(member_value(reason = "unknown_mutation"))
             env[write$writer] <- NULL
         }
-        if (cache_methods && length(value$s7_methods) && !isTRUE(budget$exhausted) && !isTRUE(budget$transient)) {
+        if (cache_methods && length(value$s7_methods) && !isTRUE(value$s7_typed_methods) &&
+                !isTRUE(budget$exhausted) && !isTRUE(budget$transient)) {
             # In a method-only history the retained registrations are a
             # contiguous suffix following the last opaque registration.
             analysis_cache_set(cache, persistent_key, list(s7_method_types = lapply(value$s7_methods, `[[`, "types")))
         }
     }
+    if (!is.null(budget$advisory_reads)) value <- member_advisory_result(value, before_hint, budget)
     cached <- if (memo) member_receiver_cache_value(value, index, budget) else NULL
     if (!is.null(cached)) {
         index$document_cache[[memo_key]] <- cached
@@ -1289,11 +1325,16 @@ member_resolve_document <- function(name, index, bindings, budget, depth, trail)
 }
 
 member_cursor_value <- function(parsed, sentinel, index, bindings, budget, name = NULL, accessor = "$", context = NULL,
-    path = NULL, source = NULL, key_helper = NULL, s4_new = FALSE, s7_update_list = NULL, s7_call = NULL, before_formals = FALSE) {
+    path = NULL, source = NULL, key_helper = NULL, s4_new = FALSE, s7_update_list = NULL, s7_call = NULL,
+    before_formals = FALSE, dispatch_input = NULL) {
     result <- NULL
     # Find the cursor once, including formal defaults. Replaying a lexical
     # scope must not recursively visit every earlier RHS or sibling method.
     visit <- function(node, env, path, ast_path = integer(), formal_types = NULL) {
+        if (!length(path) && !is.null(dispatch_input)) {
+            result <<- member_infer(dispatch_input, index, env, budget = budget)
+            return(invisible(NULL))
+        }
         if (member_head(node, ":=") && length(node) == 3L) {
             # Cursor recovery can stop immediately before the call's opening
             # parenthesis. Both forms identify the direct RHS callee.
@@ -1410,7 +1451,7 @@ member_cursor_value <- function(parsed, sentinel, index, bindings, budget, name 
                 result <<- if (identical(accessor, "@")) {
                     member_slot(receiver, name, index, env, budget)
                 } else {
-                    member_access(receiver, name, index, env)
+                    member_access(receiver, name, index, env, budget)
                 }
                 key <- member_members(receiver, index, env, accessor)[name]
                 if (is.null(result$function_key) && length(key) && !is.na(key[[1L]]) &&
@@ -1420,12 +1461,13 @@ member_cursor_value <- function(parsed, sentinel, index, bindings, budget, name 
             }
             return(invisible(NULL))
         }
+        if (before_formals && !length(path)) {
+            result <<- member_infer(as.name(name), index, env, budget = budget)
+            return(invisible(NULL))
+        }
         if (member_head(node, "function")) {
-            if (before_formals && !length(path)) {
-                result <<- member_infer(as.name(name), index, env, budget = budget)
-                return(invisible(NULL))
-            }
-            hints <- roxygen_inference_hints(node)$params
+            declared <- roxygen_inference_hints(node)
+            hints <- if (!is.null(declared)) member_parameter_hints(declared, names(node[[2L]]))
             if (length(hints)) lexical <- env
             for (formal in names(node[[2L]])) {
                 value <- formal_types[[formal]]
@@ -1454,13 +1496,19 @@ member_cursor_value <- function(parsed, sentinel, index, bindings, budget, name 
             if (length(section) && section %in% c("public", "private", "active") &&
                     member_head(node[[path[[1L]]]], "list") && length(path) >= 2L) {
                 method <- node[[path[[1L]]]][[path[[2L]]]]
-                if (member_head(method, "function")) visit(method, utils::modifyList(env, scope), path[-c(1L, 2L)],
-                    c(ast_path, path[1:2]))
+                if (member_head(method, "function")) {
+                    key <- names(as.list(node[[path[[1L]]]]))[path[[2L]]]
+                    target <- if (section == "public") scope$self else if (section == "private") scope$private
+                    annotated <- member_lookup(target$fields, key)$function_expr
+                    if (!is.null(annotated)) attr(method, "member_type_hints") <- roxygen_inference_hints(annotated)
+                    visit(method, utils::modifyList(env, scope), path[-c(1L, 2L)], c(ast_path, path[1:2]))
+                }
             }
             return(invisible(NULL))
         }
         if (member_head(node, "{") || is.expression(node)) {
-            sequence <- member_cursor_sequence(node, path, ast_path, source, !is.null(accessor) || !is.null(name), name)
+            needed <- if (!is.null(dispatch_input)) member_syntax_names(dispatch_input) else name
+            sequence <- member_cursor_sequence(node, path, ast_path, source, !is.null(accessor) || !is.null(needed), needed)
             summary <- sequence$summary
             # Hash current values for dependency capture, while retaining
             # ordinary lists as immutable snapshots consumed by inference.
@@ -1526,7 +1574,20 @@ member_cursor_value <- function(parsed, sentinel, index, bindings, budget, name 
                         aliases <- member_aliases(attr(env, "member_aliases"), name)
                         direct <- !is.null(field) && identical(name, member_name(lhs[[2L]]))
                         property <- if (is.null(field)) member_s7_property_setter(lhs)
-                        if (direct || !is.null(property) || length(aliases)) {
+                        defer <- !length(aliases) && !name %in% env$.__member_context_bindings__ &&
+                            (is.null(env$.__member_context_locals__) || name %in% env$.__member_context_locals__)
+                        if (direct && defer && isTRUE(budget$call_locations) && member_head(lhs, "$") && length(env) <= 128L &&
+                                (!is.null(old$binding_expr) || !is.null(old$binding_direct_write) || !is.null(old$binding_r6_write)) &&
+                                (old$write_depth %s3_or% 0L) < 8L) {
+                            # Call-location queries return only locations. Save
+                            # this exact lexical snapshot for a later read of
+                            # the local instead of forcing an unrelated RHS.
+                            budget$has_deferred_write <- TRUE
+                            write <- list(name = name, field = field, rhs = child[[3L]], env = env, index = index,
+                                origin = if (identical(budget$origin_name, field)) attr(lhs, "member_origin", exact = TRUE))
+                            value <- list(binding_direct_write = write, write_depth = (old$write_depth %s3_or% 0L) + 1L,
+                                binding_cache = new.env(parent = emptyenv()))
+                        } else if (direct || !is.null(property) || length(aliases)) {
                             object <- member_infer(as.name(name), index, env, budget = budget)
                             if (direct) {
                                 value <- member_write_container(object, field,
@@ -1545,7 +1606,11 @@ member_cursor_value <- function(parsed, sentinel, index, bindings, budget, name 
                                 }
                             }
                         }
-                        if (is.null(value)) value <- member_r6_local_write(child, name, old, index, budget)
+                        if (is.null(value)) {
+                            # A context binding or alias can expose this write
+                            # immediately. An ordinary local is safe to force on use.
+                            value <- member_r6_local_write(child, name, old, index, budget, defer = defer)
+                        }
                         env[name] <- list(if (is.null(value)) member_value(reason = "unknown_local_write") else value)
                         if (!is.null(value)) preserved <- c(preserved, name)
                     }
@@ -1562,6 +1627,13 @@ member_cursor_value <- function(parsed, sentinel, index, bindings, budget, name 
             if (length(path)) {
                 selected <- node[[path[[1L]]]]
                 types <- if (is.call(node) && member_head(selected, "function")) {
+                    if (is.call(node[[1L]]) && isTRUE(index$dispatch_document$parse_data$member_data$has_type_hints)) {
+                        registration <- member_r6_set_cursor(node, selected, index, env, budget)
+                        if (!is.null(registration)) {
+                            visit(registration$method, utils::modifyList(env, registration$scope), path[-1L], c(ast_path, path[[1L]]))
+                            return(invisible(NULL))
+                        }
+                    }
                     if (member_head(node, "<-") || member_head(node, "=")) {
                         member_s7_method_formals(node, selected, index, env, budget)
                     } else {
@@ -1582,6 +1654,8 @@ member_cursor_value <- function(parsed, sentinel, index, bindings, budget, name 
 
 # Use source references for complete documents so scope lookup also works in
 # methods and class declarations larger than the bounded recovery window.
+#' @inheritParams server-objects
+#' @noRd
 member_recover_scope <- function(document, point, cursor, data, budget = NULL) {
     origin_uri <- if (!is.null(budget$origin_name)) document$uri
     at <- c(point$row, point$col)
@@ -1744,8 +1818,13 @@ member_recover_scope <- function(document, point, cursor, data, budget = NULL) {
     member_recover(document, point, cursor, data, origin_uri)
 }
 
+#' Infer a member receiver at a source position
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @param cursor Member access details, including the accessor and its position within the document.
+#' @noRd
 member_resolve_cursor <- function(uri, workspace, document, point, cursor, name = NULL, origins = FALSE, origin_name = name,
-    audit = NULL) {
+    audit = NULL, hint_wait = NULL, explicit_hints_only = origins) {
     if (!identical(document$version, document$parse_data$version) &&
             !is.null(document$parse_data$version)) {
         return(NULL)
@@ -1758,11 +1837,15 @@ member_resolve_cursor <- function(uri, workspace, document, point, cursor, name 
         return(NULL)
     }
     budget <- member_request_budget()
+    if (explicit_hints_only) budget$explicit_hints_only <- TRUE
+    budget$inherit_workspace <- workspace
+    if (!is.null(hint_wait)) budget$hint_wait <- hint_wait
     # Provenance is relevant only to this member definition request. Other
     # fields can have identical shapes even when declared on different lines.
     if (origins) {
         budget$origin_name <- origin_name
-        budget$declarations <- new.env(parent = emptyenv())
+        budget$call_locations <- isTRUE(audit$call_locations)
+        budget$declarations <- if (is.null(audit$declarations)) new.env(parent = emptyenv()) else audit$declarations
         budget$document <- document
         budget$documents <- workspace$documents
         budget$s7_implementation <- isTRUE(cursor$s7_implementation)
@@ -1770,7 +1853,7 @@ member_resolve_cursor <- function(uri, workspace, document, point, cursor, name 
     metadata <- workspace$member_metadata
     cache <- document$member_receivers
     view <- member_workspace_view(workspace, document)
-    revision <- member_document_cache_revision(document, metadata, view$key, workspace)
+    revision <- if (is.null(hint_wait)) member_document_cache_revision(document, metadata, view$key, workspace)
     # Named [[ calls resolve the full subset expression in its lexical scope,
     # including local subset methods. Other member prefixes share the receiver.
     accessor <- cursor$accessor
@@ -1785,6 +1868,7 @@ member_resolve_cursor <- function(uri, workspace, document, point, cursor, name 
     if (isTRUE(cursor$s4_new)) key <- paste("constructor", key, sep = ":")
     if (!is.null(cursor$s7_update_list)) key <- paste("property-tag", cursor$s7_update_list, key, sep = ":")
     if (origins) key <- paste("definition", origin_name, name, key, sep = ":")
+    if (explicit_hints_only && !origins) key <- paste0("explicit:", key)
     if (isTRUE(cursor$s7_implementation)) key <- paste0("implementation:", key)
     cached <- if (!is.null(revision)) cache$get(key) else NULL
     if (!is.null(cached)) {
@@ -1846,7 +1930,7 @@ member_resolve_cursor <- function(uri, workspace, document, point, cursor, name 
             receiver <- possible$value
         }
         value <- if (identical(cursor$accessor, "@")) member_slot(receiver, name, index, bindings, budget) else
-            member_access(receiver, name, index, bindings)
+            member_access(receiver, name, index, bindings, budget)
         members <- member_members(receiver, index, bindings, cursor$accessor)
         key <- members[name]
         # Rename can use the complete field names already computed at this
@@ -1956,11 +2040,72 @@ member_completion_tip <- function(value) {
     list(summary = summary, certainty = "inferred", suffix = paste0(": ", summary))
 }
 
+# A changed key on a standalone top-level read cannot define its own receiver.
+# Recover that receiver at its original source coordinates. Render candidates
+# against the live cursor so prefixes and replacement ranges follow the edit.
+#' @inheritParams server-objects
+#' @noRd
+pending_member_completion <- function(self, id, uri, workspace, document, point, capabilities) {
+    if (!identical(document$single_edit_line, as.integer(point$row)) ||
+            !isTRUE(lsp_settings$get("member_completion"))) return(NULL)
+    edit <- document_read_edit(document, document$parse_data)
+    if (!isTRUE(edit$standalone)) return(NULL)
+    access <- document_tree_access(document, point)
+    if (!isTRUE(access$standalone) || !isTRUE(access$operator %in% c("$", "@")) ||
+            point$col < access$name_start || point$col > access$name_end) return(NULL)
+
+    # Inheritance resolves recipients and donors through current workspace
+    # documents. A file with no topics cannot supply either for this read.
+    hints <- document$parse_data$member_data$type_hints
+    if ((length(attr(hints, "topics", exact = TRUE)) || isTRUE(attr(hints, "has_inheritance", exact = TRUE))) &&
+            hint_package_inherits(workspace, document)) return(NULL)
+
+    # Current package attachments belong to the session. Cursor and receiver
+    # caches belong to these accepted source positions and stay request-local.
+    accepted <- Document$new(uri, language = document$language, version = document$parse_data$version,
+        content = document$parsed_content)
+    accepted$parse_data <- document$parse_data
+    accepted$parsed_content <- accepted$content
+    accepted$requested_packages <- document$requested_packages
+    accepted$loaded_packages <- document$loaded_packages
+    accepted$attachment_exclusions <- document$attachment_exclusions
+    old_point <- list(row = point$row, col = access$name_start)
+    old_cursor <- member_cursor(accepted, old_point)
+    if (is.null(old_cursor) || !identical(old_cursor$accessor, access$operator) ||
+            old_cursor$start != access$name_start) return(NULL)
+    if (index_context_waiting(self, workspace, accepted, old_point) ||
+            member_metadata_waiting(self, uri, accepted, old_point, cursor = old_cursor) ||
+            s3_metadata_waiting(self, uri, accepted, old_point, hover = FALSE)) return(NULL)
+    resolved <- member_resolve_cursor(uri, workspace, accepted, old_point, old_cursor)
+    if (is.null(resolved)) return(NULL)
+    cursor <- old_cursor
+    cursor$end <- access$name_end
+    cursor$token <- access$prefix
+    member_completion_reply(id, uri, workspace, document, point, capabilities, cursor, resolved)
+}
+
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
+member_completion_reply <- function(id, uri, workspace, document, point, capabilities,
+    cursor = member_cursor(document, point), resolved = member_resolve_cursor(uri, workspace, document, point, cursor)) {
+    snippets <- isTRUE(capabilities$completionItem$snippetSupport) && lsp_settings$get("snippet_support")
+    members <- member_completion(uri, workspace, document, point, snippets, lsp_settings$get("max_completions"),
+        completion_label_details_enabled(capabilities), cursor, resolved)
+    if (!is.null(members)) Response$new(id, result = list(
+        isIncomplete = isTRUE(attr(members, "truncated")), items = unname(members)))
+}
+
+#' Complete members of the receiver at the cursor
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @returns Completion items for this access, an empty list if no members match,
+#'   or `NULL` to let the ordinary completion providers handle the request.
+#' @noRd
 member_completion <- function(uri, workspace, document, point, snippet_support, limit,
-    label_details_support = FALSE) {
-    cursor <- member_cursor(document, point)
+    label_details_support = FALSE, cursor = member_cursor(document, point),
+    resolved = member_resolve_cursor(uri, workspace, document, point, cursor)) {
     bracket <- identical(cursor$accessor, "[[")
-    resolved <- member_resolve_cursor(uri, workspace, document, point, cursor)
     if (is.null(resolved)) {
         return(if (bracket) list() else NULL)
     }
@@ -2057,6 +2202,9 @@ member_completion <- function(uri, workspace, document, point, snippet_support, 
 # Ordinary document/workspace items may represent a class generator, instance,
 # or method alias. Enrich the already-pruned list using one bounded lexical
 # inference context, leaving unknown symbols to their existing providers.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 member_class_completion_info <- function(uri, workspace, document, point, token, items, resolved = NULL) {
     if (!length(items) || !is.null(token$package) || !identical(token$accessor, "")) return(items)
     if (isFALSE(resolved)) return(items)

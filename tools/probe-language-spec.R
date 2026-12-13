@@ -85,6 +85,35 @@ project_expressions <- function(dots) {
     if (length(fields)) schema("partial", fields) else schema("unknown")
 }
 
+# The normalized inputs include the classes and selected S3 implementation
+# established by the host. The adapter never dispatches an R method.
+operator_matches <- function(rule, case) {
+    site <- case$site
+    pattern <- rule$match
+    ops <- case$inputs$operands
+    if (!identical(site$kind, "operator") || !identical(site$name, pattern$name) ||
+            !same(site$dispatch, pattern$dispatch) || !length(ops) || length(ops) > 2L) return(FALSE)
+    classes <- vapply(ops, function(v) identical(v$type, pattern$receiver_type), logical(1L))
+    scalar <- function(v) is.null(v$type) && length(v$literal) == 1L && is.atomic(v$literal)
+    any(classes) && all(vapply(ops[!classes], scalar, logical(1L)))
+}
+
+combine <- function(ops, effect) {
+    parts <- lapply(ops, function(op) {
+        if (!is.null(op$expression)) return(op$expression)
+        if (length(op$literal) == 1L) return(schema("complete", list(list(name = effect$scalar_name, origin = NULL))))
+        schema("unknown")
+    })
+    at <- effect$name_from
+    if (!length(parts) || at > length(parts) || !all(vapply(parts,
+            function(part) identical(part$knowledge, "complete"), logical(1L)))) return(schema("unknown"))
+    widths <- vapply(parts, function(part) length(part$fields), integer(1L))
+    if (any(widths == 0L)) return(if (all(widths <= 1L)) schema("complete") else schema("unknown"))
+    broad <- unique(widths[widths > 1L])
+    if (length(broad) > 1L || (length(broad) && widths[[at]] == 1L)) return(schema("unknown"))
+    parts[[at]]
+}
+
 interpret <- function(rule, inputs) {
     out <- list()
     for (effect in rule$effects) {
@@ -93,6 +122,8 @@ interpret <- function(rule, inputs) {
             out$type <- effect$id
         } else if (effect$op == "table.scope") {
             out$scopes <- c(out$scopes, list(effect[c("at", "input", "mode")]))
+        } else if (effect$op == "expressions.combine") {
+            out$expression <- combine(inputs$operands, effect)
         } else if (effect$op == "table.unknown") {
             out$schema <- schema("unknown")
         } else if (effect$op == "table.preserve") {
@@ -131,15 +162,25 @@ literal_equal <- function(actual, expected) {
 }
 
 analyze <- function(manifest, case) {
-    if (!identical(manifest$format, "r-package-semantics") || !identical(manifest$version, "0.1") ||
+    if (!identical(manifest$format, "r-package-semantics") || !manifest$version %in% c("0.1", "0.2") ||
             manifest$package$name != case$package || !compatible(case$target_version, manifest$package$version_range)) {
         return(NULL)
     }
+    if (manifest$version == "0.1" && any(vapply(manifest$rules, function(r) {
+        any(c("dots", "syntax") %in% names(r)) || "receiver_operand" %in% names(r$match)
+    }, logical(1L)))) return(NULL)
     applicable <- list()
     for (rule in manifest$rules) {
-        if (!all(unlist(rule$requires) %in% "table@1")) next
-        matched <- vapply(names(rule$match), function(key) same(case$site[[key]], rule$match[[key]]), logical(1L))
-        if (!all(matched)) next
+        if (!all(unlist(rule$requires) %in% c("table@1", "expressions@1")) || !is.null(rule$syntax)) next
+        if (identical(rule$match$receiver_operand, "either")) {
+            if (!operator_matches(rule, case)) next
+        } else {
+            matched <- vapply(names(rule$match), function(key) same(case$site[[key]], rule$match[[key]]), logical(1L))
+            if (!all(matched)) next
+        }
+        if (identical(rule$dots, "dynamic") && any(vapply(case$inputs$dots, function(arg) {
+            isTRUE(arg$splice) || isTRUE(arg$injected_name) || isTRUE(arg$injection) || isTRUE(arg$forwarded)
+        }, logical(1L)))) next
         guarded <- vapply(rule$when, function(guard) {
             ref <- guard$source
             if (!(ref$ref %in% c("receiver", "enclosing", "dots") ||

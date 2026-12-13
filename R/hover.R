@@ -6,6 +6,7 @@ hover_xpath <- paste(
     sep = "|")
 
 #' Format hover contents for a function argument
+#' @inheritParams workspace-view
 #' @noRd
 function_argument_hover_contents <- function(workspace, funct, package, parameter,
     uri = NULL) {
@@ -23,6 +24,8 @@ function_argument_hover_contents <- function(workspace, funct, package, paramete
     argument_hover_contents(doc, sig, parameter)
 }
 
+#' @param doc (`character | list | NULL`) Help text or parsed argument documentation, when available.
+#' @noRd
 argument_hover_contents <- function(doc, sig, parameter) {
     if (!is.list(doc)) return(NULL)
     doc_string <- doc$arguments[[parameter]]
@@ -43,6 +46,8 @@ argument_hover_contents <- function(doc, sig, parameter) {
 #'
 #' When hovering on a symbol, if it is a function, return its help text
 #' if it exists in the current [Workspace].
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
 #' @noRd
 hover_reply <- function(id, uri, workspace, document, point, embedded = FALSE) {
     context <- if (!embedded) glue_cursor_context(document, point, workspace)
@@ -87,153 +92,12 @@ hover_reply <- function(id, uri, workspace, document, point, embedded = FALSE) {
     version <- workspace$get_parse_data(uri)$version
     logger$info("hover:", list(uri = uri, version = version, token = token_result))
 
-    parse_data <- workspace$get_parse_data(uri)
-    syntax <- parse_data$syntax_data
-    if (token_result$accessor == "" && !is.null(syntax)) {
-        local <- navigation_hover(uri, workspace, document, parse_data, point$row + 1L, point$col + 1L)
-        contents <- local$contents
-        resolved <- local$resolved
-    }
-    xdoc <- if (is.null(syntax)) parse_data_xml(parse_data)
-
-    if (token_result$accessor == "" && !is.null(xdoc)) {
-        row <- point$row + 1
-        col <- point$col + 1
-        token <- xdoc_find_token(xdoc, row, col)
-        if (length(token)) {
-            token_name <- xml_name(token)
-            token_text <- xml_text(token)
-            token_start <- as.integer(xml_attr(token, "start"))
-            token_end <- as.integer(xml_attr(token, "end"))
-            logger$info(token_name, token_text)
-            if (token_name %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL")) {
-                # symbol
-                if (xml_find_lgl_(token, "not(preceding-sibling::OP-DOLLAR)")) {
-                    xpath <- glue(hover_xpath,
-                        row = row, start = token_start, end = token_end,
-                        token_quote = xml_single_quote(token_text))
-                    all_defs <- xdoc_find_definitions(xdoc, row, col, token_text, xpath)
-                    if (length(all_defs)) {
-                        last_def <- all_defs[[length(all_defs)]]
-                        def_func <- xml_find_first_(last_def,
-                            "expr[(FUNCTION or OP-LAMBDA) and parent::*[LEFT_ASSIGN or RIGHT_ASSIGN or EQ_ASSIGN]]")
-                        if (length(def_func)) {
-                            func_line1 <- as.integer(xml_attr(def_func, "line1"))
-                            def_text <- local_function_signature(document, def_func, token_text)
-                            def_line1 <- func_line1
-                        } else {
-                            def_line1 <- as.integer(xml_attr(last_def, "line1"))
-                            def_line2 <- def_line1
-                            def_text <- trimws(
-                                paste0(document$content[def_line1:def_line2],
-                                    collapse = "\n")
-                            )
-                        }
-                        doc_string <- NULL
-                        doc_line1 <- detect_comments(document$content, def_line1 - 1) + 1
-                        if (doc_line1 < def_line1) {
-                            comment <- document$content[doc_line1:(def_line1 - 1)]
-                            doc <- analysis_documentation(document, comment)
-                            if (is.character(doc)) {
-                                doc_string <- doc
-                            } else if (is.list(doc)) {
-                                if (is.null(doc$markdown)) {
-                                    doc_string <- doc$description
-                                } else {
-                                    doc_string <- doc$markdown
-                                }
-                            }
-                        }
-                        contents <- c(sprintf("```r\n%s\n```", def_text), doc_string)
-                        resolved <- TRUE
-                    }
-                }
-            } else if (token_name == "SYMBOL_SUB") {
-                # function parameter
-                funct <- xml_find_chr_(token, "string(preceding-sibling::expr/SYMBOL_FUNCTION_CALL)")
-                if (nzchar(funct)) {
-                    package <- xml_find_chr_(token, "string(preceding-sibling::expr/SYMBOL_PACKAGE)")
-                    if (!nzchar(package)) {
-                        package <- NULL
-                        xpath <- glue(signature_xpath, row = row,
-                            token_quote = xml_single_quote(funct))
-                        all_defs <- xdoc_find_definitions(xdoc, row, col, funct, xpath)
-                        if (length(all_defs)) {
-                            last_def <- all_defs[[length(all_defs)]]
-                            func_line1 <- as.integer(xml_attr(last_def, "line1"))
-                            sig <- local_function_signature(document, last_def, funct)
-                            doc_string <- NULL
-
-                            doc_line1 <- detect_comments(document$content, func_line1 - 1) + 1
-                            if (doc_line1 < func_line1) {
-                                comment <- document$content[doc_line1:(func_line1 - 1)]
-                                doc <- analysis_documentation(document, comment)
-                                if (is.list(doc)) {
-                                    doc_string <- doc$arguments[[token_text]]
-                                    if (!is.null(doc_string)) {
-                                        contents <- c(
-                                            sprintf("```r\n%s\n```", sig),
-                                            sprintf("`%s` - %s", token_text, doc_string))
-                                    }
-                                }
-                            }
-
-                            resolved <- TRUE
-                        }
-                    }
-
-                    if (!resolved) {
-                        contents <- function_argument_hover_contents(
-                            workspace, funct, package, token_text, uri = uri)
-                        resolved <- TRUE
-                    }
-                }
-            } else if (token_name == "SYMBOL_FORMALS") {
-                # function formals
-                funct <- xml_find_first_(token, "parent::expr[FUNCTION or OP-LAMBDA]")
-                func_line1 <- as.integer(xml_attr(funct, "line1"))
-                doc_line1 <- detect_comments(document$content, func_line1 - 1) + 1
-
-                if (doc_line1 < func_line1) {
-                    comment <- document$content[doc_line1:(func_line1 - 1)]
-                    doc <- analysis_documentation(document, comment)
-                    if (is.list(doc)) {
-                        doc_string <- doc$arguments[[token_text]]
-                        if (!is.null(doc_string)) {
-                            contents <- sprintf("`%s` - %s", token_text, doc_string)
-                        }
-                    }
-                }
-
-                resolved <- TRUE
-            } else if (token_name == "SYMBOL_PACKAGE") {
-                # package
-                if (length(find.package(token_text, quiet = TRUE))) {
-                    desc <- utils::packageDescription(token_text, fields = c("Title", "Description"))
-                    description <- gsub("\\s*\n\\s*", " ", desc$Description)
-                    contents <- sprintf("**%s**\n\n%s", desc$Title, description)
-                } else {
-                    contents <- sprintf("Package `%s` is not installed.", token_text)
-                }
-                resolved <- TRUE
-            } else if (token_name == "SLOT") {
-                # S4 slot
-                resolved <- TRUE
-            } else if (token_name == "NUM_CONST") {
-                # logical, integer, double
-                # contents <- "number"
-                # resolved <- TRUE
-            } else if (token_name == "STR_CONST") {
-                # string literal
-                # contents <- "string"
-                resolved <- TRUE
-            } else if (token_name == "COMMENT") {
-                # comment
-                resolved <- TRUE
-            } else if (startsWith(token_name, "OP-")) {
-                # operators
-                resolved <- TRUE
-            }
+    if (token_result$accessor == "") {
+        parse_data <- navigation_snapshot(workspace$get_parse_data(uri))
+        if (!is.null(parse_data)) {
+            local <- navigation_hover(uri, workspace, document, parse_data, point$row + 1L, point$col + 1L)
+            contents <- local$contents
+            resolved <- local$resolved
         }
     }
 

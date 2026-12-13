@@ -1,7 +1,7 @@
 # A registry is immutable for the lifetime of a document analysis. File paths
 # are discovered on configuration/package changes and polled as a single set.
 spec_catalog <- c("dplyr", "polars", "data.table", "ggplot2", "box", "R6", "S7")
-spec_profiles <- c("table@1", "classes@1", "modules@1", "context@1")
+spec_profiles <- c("table@1", "classes@1", "modules@1", "context@1", "syntax@1", "expressions@1")
 
 spec_catalog_path <- function(package) {
     file.path(system.file("language-spec", "examples", package = "languageserver", mustWork = TRUE),
@@ -34,6 +34,8 @@ spec_registry_index <- function(models, errors = character()) {
         for (rule in models[[target]]$rules) {
             if (!all(unlist(rule$requires, use.names = FALSE) %in% spec_profiles)) next
             rule$package <- target
+            if (is.null(rule$spec_version)) rule$spec_version <- models[[target]]$version
+            if (!is.null(rule$syntax)) rule$query_plan <- spec_rule_query_plan(rule)
             if (!is.null(rule$formals)) rule$formals <- as.character(unlist(rule$formals, use.names = FALSE))
             rules[[length(rules) + 1L]] <- rule
         }
@@ -61,7 +63,8 @@ spec_registry_index <- function(models, errors = character()) {
             }
         }
     }
-    list(rules = rules, index = index, exports = exports, module_searches = unique(module_searches),
+    list(rules = rules, index = index, exports = exports,
+        has_call_rules = any(startsWith(keys, "call:")), module_searches = unique(module_searches),
         packages = stats::setNames(packages, packages),
         revision = digest::digest(rules, algo = "xxhash64"), errors = errors)
 }
@@ -99,7 +102,10 @@ spec_compose <- function(target, version, base, overlays, read_model) {
         if (!spec_version_range(model$package$version_range, version)) {
             stop("Incompatible ", target, " ", version, " (manifest declares ", model$package$version_range, ")")
         }
-        rules <- model$rules
+        rules <- lapply(model$rules, function(rule) {
+            rule$spec_version <- model$version
+            rule
+        })
         names(rules) <- vapply(rules, `[[`, "", "id")
         rules
     }

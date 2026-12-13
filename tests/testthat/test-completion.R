@@ -40,7 +40,10 @@ test_that("Simple completion works", {
     expect_length(result$items %>% keep(~ .$label == ".Machine"), 1)
 
     result <- client %>% respond_completion(temp_file, c(5, 5))
-    expect_length(result$items %>% keep(~ .$label == "grDevices"), 1)
+    packages <- result$items %>% keep(~ .$label == "grDevices::")
+    expect_length(packages, 1)
+    expect_identical(packages[[1L]]$textEdit$newText, "grDevices::")
+    expect_false("command" %in% names(packages[[1L]]))
 
     result <- client %>% respond_completion(temp_file, c(6, 3))
     expect_length(result$items %>% keep(~ .$label == "TRUE"), 1)
@@ -100,7 +103,7 @@ test_that("Simple completion is case insensitive", {
     expect_length(result$items %>% keep(~ .$label == ".Machine"), 1)
 
     result <- client %>% respond_completion(temp_file, c(5, 5))
-    expect_length(result$items %>% keep(~ .$label == "grDevices"), 1)
+    expect_length(result$items %>% keep(~ .$label == "grDevices::"), 1)
 
     result <- client %>% respond_completion(temp_file, c(6, 3))
     expect_length(result$items %>% keep(~ .$label == "TRUE"), 1)

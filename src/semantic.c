@@ -114,7 +114,7 @@ SEXP range_line_bounds_c(SEXP lines, SEXP start, SEXP end) {
     return result;
 }
 
-SEXP semantic_token_range_c(SEXP data, SEXP start, SEXP end) {
+static SEXP semantic_token_window(SEXP data, SEXP start, SEXP end, R_xlen_t edited, int width) {
     if (TYPEOF(data) != VECSXP || XLENGTH(data) != 6 ||
             TYPEOF(start) != INTSXP || XLENGTH(start) != 2 ||
             TYPEOF(end) != INTSXP || XLENGTH(end) != 2) {
@@ -141,7 +141,7 @@ SEXP semantic_token_range_c(SEXP data, SEXP start, SEXP end) {
      * when the requested start falls within it, as required by the existing
      * range provider. */
     while (first < last && columns[0][first] == start_line &&
-            (double) columns[1][first] + columns[2][first] <= start_col) first++;
+            (double) columns[1][first] + (first == edited ? width : columns[2][first]) <= start_col) first++;
     while (last > first && columns[0][last - 1] == end_line &&
             columns[1][last - 1] >= end_col) last--;
     if (end_line < start_line || (end_line == start_line && end_col <= start_col)) {
@@ -156,11 +156,22 @@ SEXP semantic_token_range_c(SEXP data, SEXP start, SEXP end) {
         SET_VECTOR_ELT(result, i, value);
         UNPROTECT(1);
     }
+    if (edited >= first && edited < last) INTEGER(VECTOR_ELT(result, 2))[edited - first] = width;
     SET_VECTOR_ELT(result, 5, encode_semantic_tokens_c(
         VECTOR_ELT(result, 0), VECTOR_ELT(result, 1), VECTOR_ELT(result, 2),
         VECTOR_ELT(result, 3), VECTOR_ELT(result, 4)));
     UNPROTECT(1);
     return result;
+}
+
+SEXP semantic_token_range_c(SEXP data, SEXP start, SEXP end) {
+    return semantic_token_window(data, start, end, -1, 0);
+}
+
+SEXP semantic_read_range_c(SEXP data, SEXP start, SEXP end, SEXP edit) {
+    if (TYPEOF(edit) != INTSXP || XLENGTH(edit) != 2 ||
+            INTEGER(edit)[0] < 1 || INTEGER(edit)[1] < 1) Rf_error("Invalid semantic token edit");
+    return semantic_token_window(data, start, end, (R_xlen_t)INTEGER(edit)[0] - 1, INTEGER(edit)[1]);
 }
 
 SEXP semantic_token_delta_c(SEXP previous, SEXP current) {

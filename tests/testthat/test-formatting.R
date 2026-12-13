@@ -365,8 +365,7 @@ test_that("Formatting handles empty R Markdown and invalid blocks", {
         content = c("```{r}", "x <-", "```")
     )
     reply <- formatting_reply(1L, invalid$uri, invalid, options)
-    expect_length(reply$result, 1L)
-    expect_equal(reply$result[[1L]]$newText, "x <-")
+    expect_identical(reply$result, list())
 })
 
 test_that("Range formatting handles empty and line-ending selections", {

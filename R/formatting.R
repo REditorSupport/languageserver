@@ -1,4 +1,6 @@
 #' Format an immutable document snapshot in a background worker
+#' @param snapshot (`list`) Saved URI, language, version and content used to build the default invocation.
+#' @param invocation (`list | NULL`) Prepared backend request, or `NULL` to format the snapshot with styler.
 #' @noRd
 format_document <- function(snapshot, options, range = NULL, ranges = NULL,
     formatting_options = list(), working_directory = getwd(), invocation = NULL) {
@@ -17,6 +19,9 @@ format_document <- function(snapshot, options, range = NULL, ranges = NULL,
 }
 
 #' Complete formatting only while its document snapshot is still current
+#' @param self (`LanguageServer`) Server holding the pending formatting request.
+#' @param request (`list`) Pending request from `enqueue_formatting()`, including the original
+#'   document and the submitted content used to detect subsequent edits.
 #' @noRd
 formatting_callback <- function(self, request, result = NULL, error = NULL) {
     key <- request_id_key(request$id)
@@ -46,6 +51,8 @@ formatting_callback <- function(self, request, result = NULL, error = NULL) {
 }
 
 #' Queue full-document and explicit-selection formatting without blocking input
+#' @inheritParams server-objects
+#' @param self (`LanguageServer`) Server managing the formatting worker.
 #' @noRd
 enqueue_formatting <- function(self, id, uri, document, options,
     range = NULL, ranges = NULL) {
@@ -98,6 +105,9 @@ cancel_formatting_requests <- function(self, uri = NULL, id = NULL,
 }
 
 #' Return a conservative indentation-only edit
+#' @inheritParams server-objects
+#' @param point Cursor with zero-based `row` and `col` in code points.
+#' @returns (`list | NULL`) A list containing one text edit, or `NULL` when no edit is needed.
 #' @noRd
 indentation_only_edits <- function(document, point, options,
     start_line = 1L) {
@@ -157,24 +167,34 @@ indentation_only_edits <- function(document, point, options,
 }
 
 
+#' @inheritParams server-objects
+#' @noRd
 formatting_reply <- function(id, uri, document, options) {
     Response$new(id, run_backend(backend_request("formatting", uri, document, options = options)))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 range_formatting_reply <- function(id, uri, document, range, options) {
     Response$new(id, run_backend(backend_request("formatting", uri, document,
                 mode = "range", options = options, range = range)))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 ranges_formatting_reply <- function(id, uri, document, ranges, options) {
     Response$new(id, run_backend(backend_request("formatting", uri, document,
                 mode = "ranges", options = options, ranges = ranges)))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 indentation_only_reply <- function(id, document, point, options, start_line = 1L) {
     Response$new(id, indentation_only_edits(document, point, options, start_line))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 on_type_formatting_reply <- function(id, uri, document, point, ch, options) {
     tryCatch({
         request <- backend_request("formatting", uri, document, mode = "on_type",

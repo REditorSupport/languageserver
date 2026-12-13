@@ -55,6 +55,7 @@ measure("Polars projection; warm completion", query$complete, 40L)
 if (enabled) {
     cold <- function(case) {
         case$doc$spec_model <- NULL
+        case$doc$spec_structure <- NULL
         case$complete()
     }
     long <- fixture("long.R", c(locals, query_lines), '"ne')
@@ -78,8 +79,8 @@ if (enabled) {
         rule
     }))
     many <- server$spec_registry_build(model)
-    one_lookup <- function() server$spec_candidates(registry, "member", "filter", "polars::frame")
-    many_lookup <- function() server$spec_candidates(many, "member", "filter", "polars::frame")
+    one_lookup <- function() server$spec_candidates(registry, "member", "filter", "polars::polars_data_frame")
+    many_lookup <- function() server$spec_candidates(many, "member", "filter", "polars::polars_data_frame")
     stopifnot(length(one_lookup()) == 1L, identical(one_lookup(), many_lookup()))
     measure("candidate lookup; catalog", one_lookup, 10000L)
     measure("candidate lookup; 256 extra rules", many_lookup, 10000L)

@@ -4,6 +4,52 @@ DocumentHighlightKind <- list(
     Write = 3
 )
 
+highlight_parse_current <- function(document) {
+    !is.null(document$parse_data) && identical(document$version, document$parse_data$version) &&
+        identical(document$content, document$parsed_content)
+}
+
+# A lexical highlight can include argument tags and interpolations in this
+# document whose bindings are supplied by another source in the package.
+highlight_uses_context <- function(document, name, kind) {
+    parsed <- document$parse_data
+    if (length(parsed$glue_templates)) {
+        catalog <- glue_reference_catalog(document)
+        if (is.null(catalog) || length(glue_reference_groups(catalog, name))) return(TRUE)
+    }
+    if (!identical(kind, "formal")) return(FALSE)
+
+    # Package requests are polled while peers load. The call-site proof
+    # depends only on this parse and can be shared by all uses of the name.
+    cache <- parsed$navigation_data$cache
+    if (is.null(cache$highlight_formals)) cache$highlight_formals <- new.env(parent = emptyenv())
+    needs_context <- get0(name, cache$highlight_formals, inherits = FALSE)
+    if (is.null(needs_context)) {
+        needs_context <- highlight_formal_uses_context(parsed, name)
+        assign(name, needs_context, cache$highlight_formals)
+    }
+    needs_context
+}
+
+highlight_formal_uses_context <- function(parsed, name) {
+    members <- member_navigation_syntax(parsed)
+    tags <- member_navigation_formal_tags(members, name)
+    syntax <- parsed$syntax_data
+    for (expr in unique(members$expr[tags])) {
+        head <- class_literal_row(syntax, expr, "SYMBOL_FUNCTION_CALL")
+        if (!head) return(TRUE)
+        # Direct calls prefer a lexical declaration. Their workspace lookup
+        # can only select this document if it defines the callee at top level.
+        callee <- syntax$text[[head]]
+        if (!is.null(parsed$definitions[[callee]])) {
+            point <- member_navigation_point(syntax, head)
+            if (!length(navigation_definitions(parsed, point$row + 1L, point$col + 1L,
+                        callee, token = head, last = TRUE))) return(TRUE)
+        }
+    }
+    FALSE
+}
+
 document_highlight_xpath <- paste(
     "//SYMBOL[not(preceding-sibling::OP-DOLLAR) and text() = '{token_quote}']",
     "//SYMBOL_FUNCTION_CALL[not(preceding-sibling::OP-DOLLAR) and text() = '{token_quote}']",
@@ -12,6 +58,7 @@ document_highlight_xpath <- paste(
 
 #' The response to a textDocument/documentHighlight Request
 #'
+#' @inheritParams server-objects
 #' @noRd
 document_highlight_reply <- function(id, uri, workspace, document, point) {
     if (!check_r_region(document, point)) {
@@ -101,15 +148,12 @@ document_highlight_reply <- function(id, uri, workspace, document, point) {
             return(Response$new(id, result = result))
         }
         if (!type %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL", "SYMBOL_FORMALS")) return(Response$new(id))
-        siblings <- syntax_children(syntax, syntax$parent_row[[row]])
-        preceding <- siblings[syntax$order_rank[siblings] < syntax$order_rank[[row]]]
-        if (any(syntax$token[preceding] %in% c("'$'", "OP-DOLLAR"))) return(Response$new(id))
-        rows <- syntax$terminals[syntax$token[syntax$terminals] %in%
-                c("SYMBOL", "SYMBOL_FUNCTION_CALL", "SYMBOL_FORMALS")]
-        rows <- rows[syntax$text[rows] == syntax$text[[row]]]
-        dollars <- which(syntax$token %in% c("'$'", "OP-DOLLAR"))
-        dollar <- match(syntax$parent_row[rows], syntax$parent_row[dollars])
-        rows <- rows[is.na(dollar) | syntax$order_rank[rows] < syntax$order_rank[dollars[dollar]]]
+        if (navigation_after_dollar(syntax, row)) return(Response$new(id))
+        hits <- syntax_query_rows(syntax, r"(select(
+            r_node(c("SYMBOL", "SYMBOL_FUNCTION_CALL", "SYMBOL_FORMALS"),
+                .before=absent(r_node(c("'$'", "OP-DOLLAR"))))@symbol,
+            token=row(symbol), where=text(symbol) == param("name")))", params = list(name = syntax$text[[row]]))
+        rows <- hits$token
         if (!length(rows)) return(Response$new(id))
         return(Response$new(id, result = lapply(rows, function(i) {
             list(range = navigation_range(document, syntax, i), kind = DocumentHighlightKind$Text)

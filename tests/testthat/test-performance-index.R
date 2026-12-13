@@ -189,14 +189,14 @@ test_that("source discovery includes computed callees without executing them", {
         base::source("callee.R")
         sys.source("callee.R", envir = environment())
     })(source("argument.R")))
-    calls <- .Call("source_calls_c", expression, PACKAGE = "languageserver")
+    calls <- index_source_calls(expression)
     expect_identical(calls, list(quote(base::source("callee.R")),
             quote(sys.source("callee.R", envir = environment())), quote(source("argument.R"))))
     expect_false(marker$ran)
     expect_identical(vapply(index_source_specs(expression), function(spec) spec$path, character(1L)),
         c("callee.R", "callee.R", "argument.R"))
     local <- quote((local(source("local.R")))())
-    expect_identical(.Call("source_calls_c", local, PACKAGE = "languageserver"),
+    expect_identical(index_source_calls(local),
         list(quote(source("local.R"))))
     root <- withr::local_tempdir()
     for (name in c("callee.R", "argument.R")) writeLines("helper <- 1", file.path(root, name))
@@ -246,4 +246,33 @@ test_that("old persistent summaries refresh omitted computed-callee dependencies
     restored <- WorkspaceIndex$new(root, cache_path = cache_file)
     restored$load_cache()
     expect_identical(restored$source_edges$get(uri), path_to_uri(helper))
+})
+
+test_that("streamed language object selectors agree with native indexed joins", {
+    expr <- expression(
+        first <- pkg::f(tag = arg),
+        (assigner <- make_fn)(, late = (second <- 2)),
+        g <- function(default = (skipped <- 1)) { inside <- 2 },
+        `雪` <- 4
+    )
+    index <- syntax_language_index(expr)
+    for (query in c(
+        "select(r_node('symbol')@x, name=text(x))",
+        "select(r_node('symbol', .text=c('first', '雪'))@x, name=text(x))",
+        "select(r_node('call', .text='<-', .ancestor=absent(r_node('call', .text='function')))@x, x=row(x))",
+        "select(r_node('qualified_call')@x, x=row(x))"
+    )) {
+        plan <- syntax_query_plan(query)
+        out <- syntax_query_execute(plan, index)$rows[[1L]]
+        if (plan$render[[2L]] == 8L) out <- index$objects[out]
+        expect_identical(syntax_language_select(expr, query), out)
+    }
+    expect_identical(member_assigned_names(expr), c("first", "assigner", "second", "g", "雪"))
+    expect_setequal(index_reference_tags(expr), c("tag", "late"))
+})
+
+test_that("source edge queries preserve exact namespace and inert language objects", {
+    code <- expression(source("one"), base::source("two"), other::source(base::source, "three"),
+        base:::source("four"), base::"source"("five"), function(x = source("default")) source("body"))
+    expect_identical(vapply(index_source_specs(code), `[[`, "", "path"), c("one", "two", "body"))
 })

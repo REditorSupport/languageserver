@@ -1,6 +1,6 @@
 {
   "format": "r-package-semantics",
-  "version": "0.1",
+  "version": "0.2",
   "package": {"name": "S7", "version_range": ">= 1.0.0, < 1.0.1"},
   "rules": [
     {
@@ -54,7 +54,8 @@
     },
     {
       "id": "property-string",
-      "requires": ["classes@1"],
+      "requires": ["classes@1", "syntax@1"],
+      "syntax": "select(call(argument=argument(value=string()))@site, site)",
       "match": {"kind": "call", "export": "prop"},
       "formals": ["object", "name"],
       "effects": [

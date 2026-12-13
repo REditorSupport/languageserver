@@ -5,8 +5,9 @@
 #' Position in a text document expressed as zero-based line and zero-based
 #' character offset.
 #'
-#' @param line an integer
-#' @param character an integer
+#' @param line (`numeric`) Zero-based line number.
+#' @param character (`numeric`) Zero-based offset in UTF-16 code units on that line.
+#' @returns (`position`) The line and character offset in LSP coordinates.
 #' @noRd
 position <- function(line, character) {
 
@@ -32,8 +33,9 @@ print.position <- function(x, start_char = "", ...) {
 #' A range in a text document expressed as start and end [position]s.
 #' A range is comparable to a selection in an editor.
 #'
-#' @param start a [position]
-#' @param end a [position]
+#' @param start (`position`) First position included in the range.
+#' @param end (`position`) First position after the range.
+#' @returns (`range`) The half-open interval from `start` to `end`.
 #' @noRd
 range <- function(start, end) {
 
@@ -63,7 +65,8 @@ print.range <- function(x, start_char = "", ...) {
 #' Represents a location inside a resource, such as a line inside a text file.
 #'
 #' @template uri
-#' @param range a [range]
+#' @param range (`range`) Source range within the resource identified by `uri`.
+#' @returns (`location`) The resource URI and its range.
 #' @noRd
 location <- function(uri, range) {
 
@@ -96,7 +99,8 @@ print.location <- function(x, ...) {
 #'
 #' A Uniform Resource Identifier as defined by [RFC 3986](https://tools.ietf.org/html/rfc3986).
 #'
-#' @param uri a character
+#' @param uri (`character`) The URI identifying the document.
+#' @returns (`document_uri`) The URI as a classed character vector.
 #' @noRd
 document_uri  <- function(uri) {
 

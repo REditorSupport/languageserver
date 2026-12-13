@@ -89,7 +89,7 @@
     "valid": false,
     "manifest": {
       "format": "r-package-semantics",
-      "version": "0.2",
+      "version": "999.0",
       "package": {"name": "example", "version_range": ">= 1.0, < 2.0"},
       "rules": [
         {

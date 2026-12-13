@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://r-editor-support.example/language-spec/0.1/cases.schema.json",
+  "$id": "https://r-editor-support.example/language-spec/0.2/cases.schema.json",
   "title": "Portable R source conformance cases",
   "type": "object",
   "properties": {

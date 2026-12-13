@@ -20,6 +20,43 @@ member_items <- function(code, snapshots = list(), point = NULL, language = "r",
 
 member_labels <- function(...) vapply(member_items(...), `[[`, character(1L), "label")
 
+test_that("package inference keeps lexical roots and exact calls when reading individual metadata records", {
+    snapshot <- function(package, code, exports) {
+        index <- member_generic_index(code)
+        index$package <- package
+        index$exports <- index$namespace_exports <- exports
+        keys <- paste0("private_", seq_len(80L))
+        index$definitions[keys] <- rep(list(quote(function() NULL)), length(keys))
+        index$package_roots <- stats::setNames(rep(list(member_value(type = "integer")), length(keys)), keys)
+        index$package_roots$seed <- member_value(type = "list", fields = list(from_private_root = member_value(type = "integer")))
+        member_index_freeze(index)
+    }
+    cache <- MemberMetadataCache$new(8 * 1024^2)
+    factory <- paste("factory <- function(value = seed) renamed(value)", "renamed <- implementation",
+        "implementation <- function(value) value", sep = "\n")
+    cache$set("viewone", snapshot("viewone", factory, "factory"))
+    cache$set("viewtwo", snapshot("viewtwo", "factory <- function() list(other_package = 1L)", "factory"))
+    expect_s3_class(cache$view("viewone")$definitions, "member_metadata_records")
+    expect_s3_class(cache$view("viewone")$package_roots, "member_metadata_records")
+    full <- list(keys = cache$keys, catalog = cache$catalog, get = cache$get)
+    records <- list(keys = cache$keys, catalog = cache$catalog, view = cache$view,
+        get = function(...) stop("A provider requested the full package index"))
+    items <- function(code, metadata) {
+        f <- member_fixture(code)
+        member_completion(f$document$uri, list(member_metadata = metadata), f$document, f$point, TRUE, 200L)
+    }
+    cases <- c("viewone::factory()$" = "from_private_root",
+        "library(viewone)\nfactory()$" = "from_private_root",
+        "library(viewone)\nfactory(list(local = 1))$" = "local",
+        "viewone::factory(viewtwo::factory())$" = "other_package",
+        "viewone:::renamed(list(transferred = 2))$" = "transferred")
+    for (code in names(cases)) {
+        expected <- items(code, full)
+        expect_identical(vapply(expected, `[[`, character(1L), "label"), cases[[code]])
+        expect_identical(items(code, records), expected)
+    }
+})
+
 test_that("The initial inference allowance distinguishes production from test overhead", {
     fixture <- member_fixture(paste0("x <- list(alpha = list(", paste(rep("1", 256L), collapse = ","), "))\nx$"))
     calls <- 0L

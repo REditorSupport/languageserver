@@ -5,16 +5,10 @@ FoldingRangeKind <- list(
 )
 
 get_comment_folding_ranges <- function(xdoc, outline = NULL) {
-    if (is.null(outline)) {
-        comments <- xml_find_all_(xdoc, "//COMMENT")
-        text <- xml_text(comments, trim = FALSE)
-        lines <- as.integer(xml_attr(comments, "line1"))
-        cols <- as.integer(xml_attr(comments, "col1"))
-    } else {
-        text <- outline$comments$text
-        lines <- outline$comments$line
-        cols <- outline$comments$col
-    }
+    if (is.null(outline)) outline <- outline_from_xml(xdoc)
+    text <- outline$comments$text
+    lines <- outline$comments$line
+    cols <- outline$comments$col
     if (!length(text)) return(NULL)
     keep <- !grepl(paste0("(", section_range_regex, ")\\s*$"), text, perl = TRUE) &
         !grepl("#\\s*%%\\s*", text, perl = TRUE)
@@ -38,8 +32,19 @@ get_comment_folding_ranges <- function(xdoc, outline = NULL) {
     comm_folding_ranges
 }
 
+#' @inheritParams server-objects
+#' @noRd
 get_section_and_block_folding_ranges <- function(document, xdoc, outline = NULL) {
-
+    if (isTRUE(outline$plain_ranges) && !document$is_rmarkdown) {
+        # The ordered native block columns already contain all region folds.
+        # Emit the LSP objects directly for files without section or binary
+        # markers, avoiding an intermediate list of block objects.
+        starts <- outline$blocks[[1L]] - 1
+        ends <- outline$blocks[[2L]] - 1
+        return(lapply(seq_along(starts), function(i) {
+            list(startLine = starts[[i]], endLine = ends[[i]], kind = FoldingRangeKind$Region)
+        }))
+    }
     sections <- get_document_sections_and_blocks(
         document = document, xdoc = xdoc, outline = outline
     )
@@ -59,6 +64,7 @@ get_section_and_block_folding_ranges <- function(document, xdoc, outline = NULL)
 #' Main util function to get folding range (sections and blocks).
 #' sections ranges are indicated by `section_mark_suffix`
 #' blocks ranges are codes between pairs like ("[" and "]"), ("(" and ")"), and ("{" and "}").
+#' @inheritParams server-objects
 #' @noRd
 get_document_sections_and_blocks <- function(document, xdoc, outline = NULL) {
     if (document$is_rmarkdown) {
@@ -72,33 +78,13 @@ get_document_sections_and_blocks <- function(document, xdoc, outline = NULL) {
 
 #' @noRd
 get_document_blocks <- function(xdoc, outline = NULL) {
-    if (!is.null(outline)) {
-        return(.mapply(function(start_line, end_line) {
-            list(type = "block", start_line = start_line, end_line = end_line)
-        }, outline$blocks, NULL))
+    if (is.null(outline)) {
+        outline <- outline_from_xml(xdoc)
+        if (!length(outline$blocks[[1L]])) return(NULL)
     }
-    if (is.null(xdoc)) {
-        return(NULL)
-    }
-    block_start <- xml_find_all_(xdoc, "(//OP-LEFT-PAREN | //OP-LEFT-BRACKET | //OP-LEFT-BRACE | //LBB)[parent::expr and
-        @line1 < (following-sibling::OP-RIGHT-PAREN | following-sibling::OP-RIGHT-BRACKET[last()] | following-sibling::OP-RIGHT-BRACE)/@line1]")
-    if (!length(block_start)) { # prevent floating point comparision
-        return(NULL)
-    }
-
-    block_end <- xml_find_first_(block_start, "following-sibling::OP-RIGHT-PAREN | following-sibling::OP-RIGHT-BRACKET[last()] | following-sibling::OP-RIGHT-BRACE")
-
-    block_start_line <- as.integer(xml_attr(block_start, "line1"))
-    block_end_line <- as.integer(xml_attr(block_end, "line1"))
-
-    block_folding_ranges <- .mapply(function(start_line, end_line) {
-        list(
-            type = "block",
-            start_line = start_line,
-            end_line = end_line - 1L
-        )
-    }, list(block_start_line, block_end_line), NULL)
-    block_folding_ranges
+    .mapply(function(start_line, end_line) {
+        list(type = "block", start_line = start_line, end_line = end_line)
+    }, outline$blocks, NULL)
 }
 
 #---------------------------rmd document utils functions----------------------#
@@ -113,12 +99,16 @@ get_rmd_document_sections_and_blocks <- function(content, xdoc, outline = NULL) 
 }
 
 #' Get all the folding ranges in the document
+#' @inheritParams server-objects
+#' @returns (`Response | NULL`) The folding-range response, or `NULL` while awaiting current parse data.
 #' @noRd
 document_folding_range_reply <- function(id, uri, workspace, document) {
     parse_data <- workspace$get_parse_data(uri)
-    if (is.null(parse_data) ||
-            (!is.null(parse_data$version) && parse_data$version != document$version)) {
-        return(NULL)
+    pending <- is.null(parse_data) || (!is.null(parse_data$version) && parse_data$version != document$version)
+    from_tree <- pending && (is.null(parse_data) || !outline_after_single_read(document, parse_data))
+    if (from_tree) {
+        parse_data <- current_tree_structure(document, definitions = FALSE)
+        if (is.null(parse_data)) return(NULL)
     }
 
     succession <- lsp_settings$get("nline_to_break_succession")
@@ -129,6 +119,7 @@ document_folding_range_reply <- function(id, uri, workspace, document) {
         return(Response$new(id, result = cached$result))
     }
 
+    if (pending && !from_tree && document$nline > 2048L) return(NULL)
     outline <- parse_data$outline_data
     xdoc <- if (is.null(outline)) parse_data_xml(parse_data) else NULL
     comment_ranges <- NULL

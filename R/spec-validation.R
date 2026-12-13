@@ -55,7 +55,7 @@ spec_schema_files <- local({
     function() {
         if (!is.null(schemas)) return(schemas)
         directory <- system.file("language-spec", package = "languageserver", mustWork = TRUE)
-        profiles <- c("table", "context", "classes", "modules")
+        profiles <- c("table", "context", "classes", "modules", "expressions")
         files <- c("manifest.schema.json", "config.schema.json", file.path("profiles", paste0(profiles, ".schema.json")))
         schemas <<- stats::setNames(lapply(file.path(directory, files), spec_read_json), basename(files))
         schemas
@@ -74,6 +74,7 @@ spec_json_type <- function(x, type) {
 }
 
 spec_schema_valid <- function(x, schema, file) {
+    if (is.logical(schema)) return(isTRUE(schema))
     ref <- schema[["$ref"]]
     if (!is.null(ref)) {
         pair <- strsplit(ref, "#", fixed = TRUE)[[1L]]
@@ -88,10 +89,12 @@ spec_schema_valid <- function(x, schema, file) {
     if ("const" %in% names(schema) && !identical(x, schema$const)) return(FALSE)
     if (!is.null(schema$enum) && !any(vapply(schema$enum, identical, logical(1), x))) return(FALSE)
     if (is.character(x)) {
+        if (!is.null(schema$maxLength) && nchar(x) > schema$maxLength) return(FALSE)
         if (!is.null(schema$minLength) && nchar(x) < schema$minLength) return(FALSE)
         if (!is.null(schema$pattern) && !grepl(schema$pattern, x, perl = TRUE)) return(FALSE)
     }
     if (is.numeric(x) && !is.null(schema$minimum) && x < schema$minimum) return(FALSE)
+    if (is.numeric(x) && !is.null(schema$maximum) && x > schema$maximum) return(FALSE)
     if (is.list(x) && !is.null(names(x))) {
         keys <- names(x)
         if (!all(unlist(schema$required, use.names = FALSE) %in% keys)) return(FALSE)
@@ -164,6 +167,9 @@ spec_validate_manifest <- function(model) {
         profiles <- sub("@.*$", "", unlist(rule$requires, use.names = FALSE))
         if (anyDuplicated(profiles)) stop(rule$id, ": conflicting profile versions.", call. = FALSE)
         namespaces <- sub("[.].*$", "", vapply(rule$effects, `[[`, "", "op"))
+        plan <- if (!is.null(rule$syntax)) spec_rule_query_plan(rule)
+        captures <- spec_capture_names(c(rule$when, rule$effects))
+        if (length(setdiff(captures, plan$columns))) stop(rule$id, ": undeclared syntax capture.", call. = FALSE)
         if (!all(namespaces %in% c("core", profiles))) stop(rule$id, ": undeclared operation profile.", call. = FALSE)
     }
     invisible(model)

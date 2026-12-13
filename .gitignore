@@ -5,3 +5,5 @@
 .Rhistory
 .vscode
 CRAN-RELEASE
+/docs/
+/inst/doc/

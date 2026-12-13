@@ -56,7 +56,7 @@ The first overlay adds rules from the installed `TeamModels` package. Its author
     "match": { "kind": "member", "root": "pl", "name": "scan_csv" },
     "effects": [
       { "op": "table.unknown" },
-      { "op": "core.type", "id": "polars::frame" }
+      { "op": "core.type", "id": "polars::polars_lazy_frame" }
     ]
   }]
 }
@@ -75,15 +75,15 @@ The loader indexes rules per workspace and reuses validated model content by has
 
 ## Performance measurements
 
-The [benchmark](../benchmarks/package-semantics.R) exercises the server's completion reply on accepted parses. Two passes ran in fresh R 4.6.1 processes on macOS arm64, reversing the order of default and disabled mode. Each figure below is a median of seven timed batches. The benchmark checks the returned columns and measures registry activation separately. Elapsed times exclude editor transport, parse scheduling and startup of the R process.
+On macOS arm64 with R 4.6.1, two runs in opposite order measured the in-process completion handler on an installed development build. Cold timings below include construction of both the query projection and the semantic model after an accepted R parse. Warm requests reuse both caches. The benchmark verifies the returned labels. [Run the benchmark](../benchmarks/package-semantics.R)
 
-| Workload | Local median |
+| Workload | Range of batch medians |
 | --- | ---: |
-| Ordinary identifier in 501 lines, disabled / default | 1.00 / 1.05 ms |
-| Unrelated quoted string in 501 lines, disabled / default | 0.675 / 0.675 ms |
-| Polars projection with alias, cold / cached model | 1.50 / 0.125 ms |
-| Same cold projection after 500 unused scalar declarations | 1.50 ms |
-| 100 columns through eight filters, cold / cached model | 5.00 / 0.150 ms |
-| Candidate lookup in Polars model, alone / with 256 additional selectors | 0.004 / 0.004 ms |
+| Ordinary identifier, 501 lines, disabled / enabled | 1.25–1.40 / 1.30–1.50 ms |
+| Unrelated quoted argument, 501 lines, disabled / enabled | 0.725–0.775 / 0.800–0.875 ms |
+| Polars projection, cold / warm | 1.75 / 0.125 ms |
+| Cold Polars projection after 500 unused scalar assignments | 2.50 ms |
+| 100 columns through eight filters, cold / warm | 6.00–6.50 / 0.175 ms |
+| Candidate lookup alone / with 256 unrelated rules | 0.005 / 0.005 ms |
 
-Reading and compiling the installed Polars registry took 21–23 ms on first use. Candidate lookup timings cover dispatch only. The wide completion case returned ten matching names.
+First-use Polars registry setup took 55–57 ms. Earlier measurements on the pre-query prototype were 21–23 ms for registry setup, 1.50 ms for the short cold query, 1.50 ms after the unused assignments and 0.125 ms for the short warm query. The revised catalog is larger and the upstream baseline also changed. These runs measure the combined cost. They do not isolate the native query engine or include editor transport.

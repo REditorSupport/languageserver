@@ -74,6 +74,9 @@ member_r6_description <- function(value) {
     if (length(descriptions)) paste(descriptions, collapse = "\n\n") else NULL
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 member_symbol <- function(uri, workspace, document, location) {
     if (is.null(location)) {
         return(NULL)
@@ -93,6 +96,8 @@ member_symbol <- function(uri, workspace, document, location) {
     member_symbol_info(location$cursor$token, value, value$function_key, resolved$index)
 }
 
+#' @inheritParams workspace-view
+#' @noRd
 member_symbol_documentation <- function(workspace, symbol, uri) {
     key <- symbol$function_id
     doc <- if (length(symbol$comments)) {
@@ -114,6 +119,8 @@ member_symbol_documentation <- function(workspace, symbol, uri) {
 # Find a complete member token, even when hovering inside a backtick name.
 # Recovery confirms that the member operator belongs to R syntax, not a quote
 # or comment. Columns stay in code points until the provider returns LSP ranges.
+#' @inheritParams server-objects
+#' @noRd
 member_hover_location <- function(document, point) {
     if (point$row < 0L || point$row >= document$nline) {
         return(NULL)
@@ -151,6 +158,8 @@ member_uncomment_line <- function(line) {
     )
 }
 
+#' @inheritParams server-objects
+#' @noRd
 document_r_bounds <- function(document, row) {
     if (is.null(row) || row < 0L || row >= document$nline) {
         return(NULL)
@@ -162,6 +171,8 @@ document_r_bounds <- function(document, row) {
     if (is.null(run)) NULL else c(run$start_line - 1L, run$end_line - 1L)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 document_uncomment_lines <- function(document, start_row, end_row = start_row,
     bounds = document_r_bounds(document, start_row)) {
     if (is.null(bounds)) {
@@ -178,6 +189,8 @@ document_uncomment_lines <- function(document, start_row, end_row = start_row,
 
 # A hover on a string denotes one named element only when the key fills the
 # entire subscript. Inspect continuations within the same R cell.
+#' @inheritParams server-objects
+#' @noRd
 member_bracket_key_closed <- function(document, row, end) {
     rest <- substring(document$line0(row), end + 1L)
     closes <- "^\\s*\\]\\s*\\]"
@@ -190,6 +203,8 @@ member_bracket_key_closed <- function(document, row, end) {
     grepl(closes, paste(lines, collapse = "\n"), perl = TRUE)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 document_call_callee <- function(document, opening) {
     row <- opening$row
     bounds <- document_r_bounds(document, row)
@@ -215,6 +230,8 @@ document_call_callee <- function(document, opening) {
     NULL
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_call_location <- function(document, point, call = document$detect_call(point), symbols = FALSE) {
     opening <- call$opening
     bounds <- document_r_bounds(document, point$row)
@@ -245,6 +262,8 @@ member_call_location <- function(document, point, call = document$detect_call(po
 
 # Reuse cursor recovery for class references, callable bindings and aliases.
 # Providers accept this path only when inference identifies class metadata.
+#' @inheritParams server-objects
+#' @noRd
 member_symbol_location <- function(document, point) {
     if (!check_scope(document$uri, document, point)) return(NULL)
     semantic <- document$parse_data$semantic_data
@@ -269,6 +288,8 @@ member_symbol_location <- function(document, point) {
             s4_new = token$token == "new" && (is.null(token$package) || identical(token$package, "methods"))))
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_constructor_symbol <- function(uri, workspace, document, location) {
     if (is.null(location)) return(NULL)
     symbol <- member_symbol(uri, workspace, document, location)
@@ -276,6 +297,9 @@ member_constructor_symbol <- function(uri, workspace, document, location) {
     symbol
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 member_call_symbol <- function(uri, workspace, document, location) {
     if (is.null(location)) return(NULL)
     symbol <- member_symbol(uri, workspace, document, location)
@@ -292,6 +316,9 @@ member_call_symbol <- function(uri, workspace, document, location) {
 
 # A tag in a custom initializer or constructor is a function parameter, even
 # when it happens to share a property's spelling.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 member_constructor_parameter_origin <- function(uri, workspace, document, point, name, call = document$detect_call(point)) {
     location <- member_call_location(document, point, call, symbols = TRUE)
     if (is.null(location)) return(NULL)
@@ -312,6 +339,9 @@ member_constructor_parameter_origin <- function(uri, workspace, document, point,
     NULL
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 member_call_arguments <- function(uri, workspace, document, point, token, call = document$detect_call(point),
     quoted = FALSE) {
     location <- member_call_location(document, point, call,
@@ -388,6 +418,8 @@ member_call_arguments <- function(uri, workspace, document, point, token, call =
     c(items, choices)
 }
 
+#' @inheritParams server-objects
+#' @noRd
 member_argument_location <- function(document, point, symbols = FALSE) {
     bounds <- document_r_bounds(document, point$row)
     if (is.null(bounds) || !check_scope(document$uri, document, point)) {
@@ -423,6 +455,9 @@ member_argument_location <- function(document, point, symbols = FALSE) {
     location
 }
 
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
 member_hover_reply <- function(id, uri, workspace, document, location,
     symbol = member_symbol(uri, workspace, document, location)) {
     doc <- member_symbol_documentation(workspace, symbol, uri)

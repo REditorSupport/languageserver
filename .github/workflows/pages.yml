@@ -1,0 +1,121 @@
+name: Pages
+
+on:
+  pull_request:
+    paths:
+      - 'R/**'
+      - 'src/**'
+      - 'man/**'
+      - 'man-roxygen/**'
+      - 'vignettes/**'
+      - 'pkgdown/**'
+      - '_pkgdown.yml'
+      - 'DESCRIPTION'
+      - 'NAMESPACE'
+      - 'NEWS.md'
+      - 'README.md'
+      - 'LICENSE'
+      - '.github/build-site.R'
+      - '.github/check-docs.R'
+      - '.github/check-site-links.R'
+      - '.github/workflows/pages.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'R/**'
+      - 'src/**'
+      - 'man/**'
+      - 'man-roxygen/**'
+      - 'vignettes/**'
+      - 'pkgdown/**'
+      - '_pkgdown.yml'
+      - 'DESCRIPTION'
+      - 'NAMESPACE'
+      - 'NEWS.md'
+      - 'README.md'
+      - 'LICENSE'
+      - '.github/build-site.R'
+      - '.github/check-docs.R'
+      - '.github/check-site-links.R'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+  # The release workflow publishes its tag using GITHUB_TOKEN.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: ['release/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Publishing runs always rebuild the current default-branch source.
+          # Pull requests validate their own merge commit with a read-only token.
+          ref: ${{ github.ref == 'refs/heads/master' && 'refs/heads/master' || github.sha }}
+      - name: Get the published release source
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq '.tagName')
+          git fetch --no-tags origin "refs/tags/$tag:refs/tags/$tag"
+          git worktree add --detach "$RUNNER_TEMP/pkgdown-release" "refs/tags/$tag"
+          if test -f "$RUNNER_TEMP/pkgdown-release/_pkgdown.yml"; then
+            echo "has_site=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          r-version: release
+          use-public-rspm: true
+      - name: Install release site dependencies
+        if: steps.release.outputs.has_site == 'true'
+        uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          working-directory: ${{ runner.temp }}/pkgdown-release
+          packages: deps::.
+          dependencies: 'c("Depends", "Imports", "LinkingTo")'
+          needs: website
+          cache-version: pkgdown-release
+      - name: Install current site dependencies
+        uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          packages: deps::.
+          dependencies: 'c("Depends", "Imports", "LinkingTo")'
+          needs: website
+          cache-version: pkgdown-current
+      - name: Install package versions, check R help and build the site
+        run: Rscript .github/build-site.R "$RUNNER_TEMP/pkgdown-site" "$RUNNER_TEMP/pkgdown-release"
+      - name: Check the assembled site
+        run: Rscript .github/check-site-links.R "$RUNNER_TEMP/pkgdown-site"
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        with:
+          path: ${{ runner.temp }}/pkgdown-site
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

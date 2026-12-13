@@ -12,8 +12,8 @@ from jsonschema import Draft202012Validator, ValidationError
 from referencing import Registry, Resource
 
 ROOT = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1] / "inst/language-spec"
-BASE = "https://r-editor-support.example/language-spec/0.1/"
-PROFILES = ("table", "classes", "modules", "context")
+BASE = "https://r-editor-support.example/language-spec/0.2/"
+PROFILES = ("table", "classes", "modules", "context", "expressions")
 
 
 def unique_object(pairs):
