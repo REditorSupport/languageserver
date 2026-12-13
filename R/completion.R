@@ -109,8 +109,11 @@ completion_item_label_details <- function(item, signature = NULL, tip = NULL, de
 completion_operator <- function(document, point) {
     if (!grepl("%", document$line0(point$row), fixed = TRUE)) return(NULL)
     bounds <- document_r_bounds(document, point$row)
+    if (is.null(bounds)) return(NULL)
     # Signature help's lexer knows raw strings and strings that began on an earlier line.
-    if (!is.null(bounds)) document_open_bracket(document, point, bounds)[[3L]]
+    scan <- document_open_bracket(document, point, bounds)
+    # Older native builds return only the bracket location and character.
+    if (length(scan) >= 3L) scan[[3L]]
 }
 
 #' Replace the name being completed
