@@ -163,7 +163,12 @@ inlay_package_sources <- function(workspace, document, area) {
             (!isTRUE(p$catalog_declarations) && !isTRUE(p$closed_catalog_admitted)) ||
             length(p$s3$index$imports) > 0L || length(p$s3$index$registrations) > 0L
     }, logical(1L))
-    if (any(uncertain)) return(structure(hidden[uncertain], recheck = TRUE))
+    if (any(uncertain)) {
+        # A failed peer is already settled. Keep classifying the remaining
+        # calls so their available source owners can still be prepared.
+        needed <- setdiff(hidden[uncertain], index$failed_parse_uris())
+        if (length(needed)) return(structure(needed, recheck = TRUE))
+    }
     # The resolution worker for a known attachment may still change which
     # function an unqualified call means. The scheduler reclassifies after
     # waiting on these sources' metadata.

@@ -38,6 +38,54 @@ test_that("automatic code actions keep closed package sources on demand", {
     expect_identical(run("auto"), full)
 })
 
+test_that("a failed package peer preserves quick fixes and independent local refactorings", {
+    policy_settings(index_mode = "auto", diagnostics = FALSE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: failedpeer", file.path(root, "DESCRIPTION"))
+    paths <- file.path(root, "R", c("entry.R", "peer.R"))
+    writeLines(c("out <- sqrt(2+3)", "fn <- function(x) {", "    chosen <- 2 + 3",
+            "    book(x)", "    unknown(chosen)", "}", "other <- function(x) {",
+            "    chosen <- 42L", "    book(x)", "    unknown(chosen)", "}"), paths[[1L]])
+    writeLines("unrelated <- function() 1", paths[[2L]])
+    outside <- file.path(root, "standalone.R")
+    writeLines("standalone <- 1L", outside)
+    ws <- policy_workspace(root)
+    server <- PolicyServer$new(ws)
+    server$register_handlers()
+    server$load_workspace(ws)
+    doc <- policy_open(server, paths[[1L]])
+    policy_drain(server)
+
+    actions <- function(line, start, end = start, diagnostics = list()) {
+        id <- length(server$replies) + 1L
+        server$handle_request(Request$new(id, "textDocument/codeAction", list(
+            textDocument = list(uri = doc$uri), range = range(position(line, start), position(line, end)),
+            context = list(diagnostics = diagnostics))))
+        policy_drain(server, reply_count = id)
+        reply <- server$replies[[id]]
+        expect_null(reply$error)
+        reply$result
+    }
+    kinds <- function(actions) vapply(actions, `[[`, "", "kind")
+    diagnostic <- list(range = range(position(0L, 13L), position(0L, 14L)),
+        source = "lintr", code = "infix_spaces_linter", message = "Put spaces around all infix operators.")
+    expect_true("refactor.extract" %in% kinds(actions(0L, 12L, 15L, list(diagnostic))))
+    expect_true("refactor.inline" %in% kinds(actions(4L, 15L)))
+
+    ws$index$fail_parse(path_to_uri(paths[[2L]]), discard_summary = TRUE)
+    mixed <- actions(0L, 12L, 15L, list(diagnostic))
+    expect_true(any(vapply(mixed, function(a) identical(a$title, "Add spaces around `+`"), logical(1L))))
+    expect_false("refactor.extract" %in% kinds(mixed))
+    # An unknown binding of '+' can change when the arithmetic runs. The
+    # literal-only inline is independent of the failed peer.
+    expect_false("refactor.inline" %in% kinds(actions(4L, 15L)))
+    expect_true("refactor.inline" %in% kinds(actions(9L, 15L)))
+    ws$index$update_path(paths[[2L]])
+    ws$index$fail_parse(path_to_uri(outside), discard_summary = TRUE)
+    expect_true("refactor.inline" %in% kinds(actions(4L, 15L)))
+})
+
 test_that("an ordinary code lens reads call sites despite a duplicate declaration", {
     root <- withr::local_tempdir()
     dir.create(file.path(root, "R"))

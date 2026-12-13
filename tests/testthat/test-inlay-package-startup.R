@@ -86,3 +86,37 @@ test_that("uncertified peer attachments are prepared independently of unrelated 
     expect_false(w$documents$has(path_to_uri(paths[[3L]])))
     expect_identical(vapply(server$replies[[1L]]$result, `[[`, "", "label"), "pattern =")
 })
+
+test_that("viewport hints resolve a valid owner after an unrelated package source fails", {
+    policy_settings(index_mode = "auto", diagnostics = FALSE)
+    root <- index_normalize_path(withr::local_tempdir())
+    dir.create(file.path(root, "R"))
+    writeLines("Package: hintfailure", file.path(root, "DESCRIPTION"))
+    caller <- file.path(root, "R", "caller.R")
+    owner <- file.path(root, "R", "owner.R")
+    bad <- file.path(root, "R", "unrelated.R")
+    writeLines("workspace_api(111, 222)", caller)
+    writeLines("workspace_api <- function(first_arg, second_arg) NULL", owner)
+    writeLines("unrelated <- 1L", bad)
+    read <- read_text_lines
+    local_mocked_bindings(read_text_lines = function(path, ...) {
+        if (identical(index_normalize_path(path), bad)) stop("unreadable source")
+        read(path, ...)
+    })
+
+    workspace <- policy_workspace(root)
+    server <- PolicyServer$new(workspace)
+    server$register_handlers()
+    server$load_workspace(workspace)
+    doc <- policy_open(server, caller)
+    policy_drain(server)
+    expect_false(workspace$documents$has(path_to_uri(owner)))
+    server$handle_request(list(id = 12L, method = "textDocument/inlayHint", params = list(
+        textDocument = list(uri = doc$uri), range = range(position(0L, 0L), position(1L, 0L)))))
+    policy_drain(server, reply_count = 1L)
+
+    expect_true(workspace$index$parse_failed(path_to_uri(bad)))
+    expect_null(server$replies[[1L]]$error)
+    expect_true(workspace$documents$has(path_to_uri(owner)))
+    expect_identical(vapply(server$replies[[1L]]$result, `[[`, "", "label"), c("first_arg =", "second_arg ="))
+})

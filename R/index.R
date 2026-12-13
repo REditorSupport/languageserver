@@ -1383,6 +1383,8 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             private$failed_parses$has(index_canonical_uri(uri))
         },
 
+        failed_parse_uris = function() as.character(private$failed_parses$keys()),
+
         scope_generation = function(uri, references = FALSE) {
             uri <- index_canonical_uri(uri)
             list(package = self$package_revision,

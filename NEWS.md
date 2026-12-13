@@ -60,7 +60,8 @@
 - Automatic code actions, document links, call counts and parameter hints
   use the package catalog to find the sources they need. An ambiguous
   display request loads additional files in cancellable batches and keeps
-  automatic indexing in catalog mode.
+  automatic indexing in catalog mode. The server can return parameter
+  hints and quick fixes when an unrelated package file cannot be parsed.
 
 - Reuse recently completed package metadata for up to ten minutes when opening
   R files with the same imports. Compact cache entries keep more import

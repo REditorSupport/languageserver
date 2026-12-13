@@ -192,6 +192,12 @@ LanguageServer <- R6::R6Class("LanguageServer",
             FALSE
         },
         wait_display_sources = function(request, workspace, document, needed, reference_scan, wait_metadata = TRUE) {
+            recheck <- isTRUE(attr(needed, "recheck"))
+            # Display candidates can be speculative. An unrelated failed
+            # peer must not consume the reply for the requested document.
+            if (length(needed) && length(workspace$index$failed_parse_uris())) {
+                needed <- needed[!vapply(needed, workspace$index$parse_failed, logical(1L))]
+            }
             pending <- character()
             for (peer in needed) {
                 available <- private$package_source_ready(request, workspace, peer)
@@ -210,8 +216,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
                 aliases <- workspace_s4_open_uris(workspace, document$uri, workspace$documents$keys())
                 sources <- union(sources, unname(aliases[names(aliases) %in% needed]))
             }
-            if ((wait_metadata && private$package_metadata_pending(sources)) ||
-                    isTRUE(attr(needed, "recheck"))) {
+            if ((wait_metadata && private$package_metadata_pending(sources)) || recheck) {
                 reference_scan$display_waiting <- sources
                 return(FALSE)
             }

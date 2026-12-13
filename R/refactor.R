@@ -1123,6 +1123,12 @@ refactor_inline_variable_action <- function(uri, workspace, document,
     # Keep such reads before any intervening computation.
     base_operator <- function(operator) {
         if (is.null(parse_data$syntax_data)) return(FALSE)
+        index <- workspace$index
+        failed <- if (is.function(index$failed_parse_uris)) index$failed_parse_uris()
+        # A failed source in scope can mask the primitive or attach a package
+        # that does. Its absence from the available bindings proves nothing.
+        if (length(failed) && (!index$contains_path(path_from_uri(uri)) ||
+                    any(failed %in% reference_source_scope(workspace, uri)))) return(FALSE)
         name <- s$text[[operator]]
         at <- refactor_node_range(s, operator)$start
         if (length(navigation_definitions(parse_data, at$row + 1L, at$col + 1L, name, last = TRUE))) return(FALSE)
