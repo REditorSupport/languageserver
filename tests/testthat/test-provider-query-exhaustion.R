@@ -82,3 +82,21 @@ test_that("an exhausted child-pair reader preserves the viewport index", {
     local_mocked_bindings(syntax_direct_parts = function(...) NULL)
     expect_identical(range_provider_parse_data(data, lines, syntax), expected)
 })
+
+test_that("local inlay dispatch requires a verified default-free formal", {
+    doc <- provider_fixture(c("plain <- function(value) dispatch(value, 1L)",
+            "defaulted <- function(value = 5L) dispatch(value, 1L)"))$document
+    calls <- doc$parse_data$range_data$calls
+    ids <- which(calls$name == "dispatch")
+    eligible <- function(id) {
+        inlay_local_dispatch_input(doc, calls, id, list(), list(name = "dispatch", formal = "x"),
+            formals(function(x, n) NULL))
+    }
+    expect_identical(vapply(ids, eligible, logical(1L)), c(TRUE, FALSE))
+
+    state <- local_exhaust_queries(function(text, caller) {
+        identical(caller, inlay_local_dispatch_input) && grepl("EQ_FORMALS", text, fixed = TRUE)
+    })
+    expect_identical(vapply(ids, eligible, logical(1L)), c(FALSE, FALSE))
+    expect_identical(state$count, 2L)
+})

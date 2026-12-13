@@ -35,8 +35,9 @@ inlay_local_dispatch_input <- function(document, calls, id, peers, descriptor, d
     if (length(decl) != 1L) return(FALSE)
     formal <- navigation_token(parsed, ref$line[[decl]] + 1L, ref$code_point_col[[decl]] + 1L, prefer_start = TRUE)
     if (!formal || syntax$token[[formal]] != "SYMBOL_FORMALS") return(FALSE)
-    if (length(syntax_query_rows(syntax, "select(r_node(.next_code=r_node('EQ_FORMALS')@eq),
-        at=row(eq))", roots = formal)$at)) return(FALSE)
+    default <- syntax_query_rows(syntax, "select(r_node(.next_code=r_node('EQ_FORMALS')@eq),
+        at=row(eq))", roots = formal)
+    if (is.null(default) || length(default$at)) return(FALSE)
     fn <- syntax$parent_row[[formal]]
     if (syntax$line2[[fn]] - syntax$line1[[fn]] > 128L) return(FALSE)
     # Exclude a rebinding or side-effecting write in the enclosing function.
