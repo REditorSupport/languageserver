@@ -1,5 +1,8 @@
 # languageserver (development version)
 
+- Signature help recognizes backticked function names, including calls such as
+  ``base::`%in%`(1, 1:10)``.
+
 - Package name completions insert `::` in R expressions and open suggestions
   for the package's exports in VS Code. Package arguments such as
   `library(package = ...)` complete to the plain name (#523).

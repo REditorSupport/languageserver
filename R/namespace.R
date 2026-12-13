@@ -93,7 +93,7 @@ PackageNamespace <- R6::R6Class("PackageNamespace",
                 sig <- format(args)
                 sig <- sig[-length(sig)]
                 sig <- paste0(trimws(sig, which = "left"), collapse = "")
-                sig <- gsub("^function\\s*", funct, sig)
+                sig <- paste0(quote_completion_name(funct), sub("^function\\s*", "", sig))
             }
             value <- list(fn = fn, context = context, signature = sig,
                 formals = if (is.null(args)) NULL else
