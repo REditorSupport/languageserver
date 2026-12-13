@@ -325,6 +325,8 @@ Document <- R6::R6Class(
             result <- self$find_token(call_row, call_col, forward = FALSE)
             if (result$token %in% c("if", "for", "while", "function")) {
                 result <- list(full_token = "", package = NULL, accessor = "", token = "")
+            } else if (!nzchar(result$token) && !is.null(callee) && substr(self$line0(call_row), call_col, call_col) == "`") {
+                result <- document_quoted_call_token(self, callee, result)
             }
             logger$info("call:", result)
 
@@ -384,6 +386,39 @@ Document <- R6::R6Class(
     )
 )
 
+
+# The opening parenthesis establishes that the preceding backtick closes a name,
+# even while the argument list is incomplete and has no current parse data.
+#' @inheritParams server-objects
+#' @noRd
+document_quoted_call_token <- function(document, callee, result) {
+    row <- callee$row
+    prefix <- substr(document$line0(row), 1L, callee$col - 1L)
+    bounds <- document_r_bounds(document, row)
+    repeat {
+        # Mask escape pairs without shifting columns. The last remaining
+        # backtick is the opener, which can be on an earlier line.
+        name <- regexpr("`[^`]*$", gsub(r"(\\.)", "  ", prefix, perl = TRUE), perl = TRUE)[[1L]]
+        if (name > 0L) break
+        if (row == bounds[[1L]]) return(result)
+        row <- row - 1L
+        prefix <- document$line0(row)
+    }
+    spelling <- paste(get_range_text(document$content, row + 1L, name, callee$row + 1L, callee$col), collapse = "\n")
+    before <- document_call_callee(document, list(row = row, col = name - 1L))
+    if (!is.null(before)) {
+        prefix <- substr(document$line0(before$row), 1L, before$col)
+        if (endsWith(prefix, "$") || endsWith(prefix, "@")) return(result)
+        if (endsWith(prefix, "::")) {
+            namespace <- document$find_token(before$row, before$col, forward = FALSE)
+            if (is.null(namespace$package)) return(result)
+            result <- namespace
+        }
+    }
+    result$token <- reference_symbol_names(spelling)
+    result$full_token <- paste0(result$full_token, spelling)
+    result
+}
 
 
 # Backslash escapes can split a single quoted name into several scanner words.
@@ -757,7 +792,7 @@ parse_expr <- function(content, expr, env, srcref = attr(expr, "srcref")) {
                         }
                         assign(symbol, utils::removeSource(fun), envir = env$functions_store)
                         assign(
-                            symbol, get_signature(symbol, value),
+                            symbol, get_signature(quote_completion_name(symbol), value),
                             envir = env$signatures_store)
                     } else {
                         env$nonfuncts$push(symbol)

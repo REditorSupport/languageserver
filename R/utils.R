@@ -327,7 +327,7 @@ extract_blocks <- function(content) {
 get_signature <- function(symbol, expr) {
     signature <- format(expr[1:2])
     signature <- paste0(trimws(signature, which = "left"), collapse = "")
-    signature <- gsub("^function\\s*", symbol, signature)
+    signature <- paste0(symbol, sub("^function\\s*", "", signature))
     signature <- gsub("\\s*NULL$", "", signature)
     signature
 }

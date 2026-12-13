@@ -140,7 +140,7 @@ test_that("full and shallow parses retain chained and quoted assignment targets"
     expect_identical(names(parsed$definitions), expected)
     expect_identical(parsed$definitions$outer$type, "function")
     expect_identical(parsed$definitions[["%op%"]]$type, "function")
-    expect_identical(parsed$signatures[["%op%"]], get_signature("%op%", quote(function(x = "a\tb") x)))
+    expect_identical(parsed$signatures[["%op%"]], r"{`%op%`(x = "a\tb")}")
     expect_identical(parsed$definitions$inner$type, "double")
     expect_identical(parsed$definitions$right$type, "list")
     documents <- collections::dict()
