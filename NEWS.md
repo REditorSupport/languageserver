@@ -4,6 +4,18 @@
   show how completion, hover, navigation, and other providers use the same
   member declarations and expressions inside glue strings.
 
+- Package name completions insert `::` in R expressions and open suggestions
+  for the package's exports in VS Code. Package arguments such as
+  `library(package = ...)` complete to the plain name (#523).
+
+- Add an experimental syntax query API for package authors. A portable rule
+  can locate calls, identifiers and source ranges using either parser. See
+  `?syntax_query_compile` for a column-selector example.
+
+- Completion now tells the editor which text to replace. In R Markdown, accepting
+  a name with a dot such as `is.na` no longer repeats the part before the dot
+  (REditorSupport/vscode-R#821).
+
 - Document highlights now wait for the current editor text after opening or
   editing a file. Clicking a lexical name can highlight its occurrences while
   package indexing continues.
@@ -23,6 +35,10 @@
 - Fix startup and workspace indexing when the R library or workspace path
   contains non-ASCII characters (#943).
 
+- On Windows, reopening a workspace picks up in-place source edits that
+  preserve file size and modification time. Unchanged files can reuse their
+  workspace index entries (#960).
+
 - Return folding ranges and ordinary document symbols from current plain R
   source during edits and startup. In large files, edits to an isolated
   arithmetic expression can reuse previously requested folds and outlines.
@@ -34,6 +50,22 @@
 
 - Show the number of remaining R package metadata jobs in the editor, including
   after workspace files have finished indexing.
+
+- Reopening a package with editor tabs can now show parameter-name hints
+  for ordinary calls without loading every package source. Restoring cached
+  member information also spends less time validating S3 methods.
+
+- On a warm reopen, the index worker can checkpoint just the changed files
+  and open-buffer removals. Fresh member workers reuse validated package
+  installation information across requests. The metadata cache retains up to
+  2,048 records within its 256 MiB disk budget so that a full-package read
+  can reuse more S3 and member records across import contexts.
+
+- Automatic code actions, document links, call counts and parameter hints
+  use the package catalog to find the sources they need. An ambiguous
+  display request loads additional files in cancellable batches and keeps
+  automatic indexing in catalog mode. The server can return parameter
+  hints and quick fixes when an unrelated package file cannot be parsed.
 
 - Reuse recently completed package metadata for up to ten minutes when opening
   R files with the same imports. Compact cache entries keep more import

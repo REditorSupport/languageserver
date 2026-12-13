@@ -268,13 +268,17 @@ roxygen_declaration_row <- function(syntax, row) {
 roxygen_function_row <- function(syntax, row, declaration = roxygen_declaration_row(syntax, row), memo = NULL) {
     token <- syntax$token
     if (token[[row]] %in% c("SYMBOL_SUB", "SYMBOL_FORMALS") || (token[[row]] == "STR_CONST" && row == declaration)) {
-        # Follow two siblings, even in a class with thousands of members.
-        eq <- syntax$next_sibling[[row]]
-        while (eq && token[[eq]] == "COMMENT") eq <- syntax$next_sibling[[eq]]
-        if (!eq || !token[[eq]] %in% c("EQ_SUB", "EQ_FORMALS")) return(0L)
-        row <- syntax$next_sibling[[eq]]
-        while (row && token[[row]] == "COMMENT") row <- syntax$next_sibling[[row]]
-        if (!row) return(0L)
+        rhs <- syntax_query_rows(syntax,
+            "select(r_node(.next_code=r_node(c('EQ_SUB','EQ_FORMALS'), .next_code=r_node()@value)),
+                value=row(value))", roots = row)$value
+        if (is.null(rhs)) {
+            eq <- syntax_next_code_row(syntax, row)
+            if (!eq || !token[[eq]] %in% c("EQ_SUB", "EQ_FORMALS")) return(0L)
+            rhs <- syntax_next_code_row(syntax, eq)
+            if (!rhs) return(0L)
+        }
+        if (length(rhs) != 1L) return(0L)
+        row <- rhs[[1L]]
     } else {
         row <- declaration
     }
@@ -297,21 +301,38 @@ roxygen_function_row <- function(syntax, row, declaration = roxygen_declaration_
     }
 }
 
+roxygen_topic_binding_query <- local({
+    name <- "r_node('SYMBOL', .prev=absent(r_node()), .next=absent(r_node()))@name"
+    lhs <- paste0("r_node(.prev_code=absent(r_node()), .child=", name, ")")
+    rhs <- paste0("r_node(.next_code=absent(r_node()), .child=", name, ")")
+    paste0("select(r_node(.child=either(r_node(.text=c('<-','='), .prev_code=", lhs,
+        ", .next_code=r_node(.next_code=absent(r_node()))), r_node(.text='->',",
+        " .prev_code=r_node(.prev_code=absent(r_node())), .next_code=", rhs, "))), name=text(name))")
+})
+
 # Identify a published top-level assignment or documentation-only NULL. A
 # nested function/method can consume a hint without publishing its own name
 # as a package-wide donor. Resolve simple left and right assignments only.
 roxygen_topic_declaration <- function(syntax, row) {
     if (!class_top_level_statement(syntax, row)) return(list())
-    parts <- syntax_children(syntax, row)
-    parts <- parts[syntax$token[parts] != "COMMENT"]
-    if (length(parts) == 1L && syntax$token[parts] == "NULL_CONST") return(list(doc_only = TRUE))
-    if (length(parts) != 3L) return(list())
-    op <- syntax$text[[parts[[2L]]]]
-    target <- if (op %in% c("<-", "=")) parts[[1L]] else if (op == "->") parts[[3L]]
-    if (is.null(target)) return(list())
-    symbol <- syntax_children(syntax, target)
-    if (length(symbol) == 1L && syntax$token[[symbol]] == "SYMBOL") {
-        return(list(binding = reference_symbol_names(syntax$text[[symbol]])))
+    empty <- syntax_query_rows(syntax, "select(r_node(.child=r_node('NULL_CONST',
+        .prev_code=absent(r_node()), .next_code=absent(r_node()))@x), at=row(x))", roots = row)
+    if (length(empty$at)) return(list(doc_only = TRUE))
+    binding <- syntax_query_rows(syntax, roxygen_topic_binding_query, roots = row)
+    if (is.null(empty) || is.null(binding)) {
+        parts <- syntax_children(syntax, row)
+        parts <- parts[syntax$token[parts] != "COMMENT"]
+        if (length(parts) == 1L && syntax$token[[parts]] == "NULL_CONST") return(list(doc_only = TRUE))
+        if (length(parts) != 3L) return(list())
+        op <- syntax$text[[parts[[2L]]]]
+        target <- if (op %in% c("<-", "=")) parts[[1L]] else if (op == "->") parts[[3L]]
+        if (is.null(target)) return(list())
+        symbol <- syntax_children(syntax, target)
+        if (length(symbol) == 1L && syntax$token[[symbol]] == "SYMBOL") {
+            return(list(binding = reference_symbol_names(syntax$text[[symbol]])))
+        }
+    } else if (length(binding$name) == 1L) {
+        return(list(binding = reference_symbol_names(binding$name)))
     }
     list()
 }

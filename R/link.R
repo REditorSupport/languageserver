@@ -9,9 +9,8 @@ document_link_reply <- function(id, uri, workspace, document, rootPath) {
     parse_data <- read_range_parse_data(uri, workspace, document, standalone = TRUE)
     if (is.null(parse_data)) return(NULL)
 
-    indexed <- parse_data$range_data$strings
-    xdoc <- if (is.null(indexed)) parse_data_xml(parse_data)
-    if (!is.null(indexed) || !is.null(xdoc)) {
+    indexed <- viewport_parse_index(parse_data, document$content)$strings
+    if (!is.null(indexed)) {
         cached <- parse_data$link_strings_cache
         if (!is.null(cached) && identical(cached$content, document$content) && identical(cached$root, rootPath) &&
                 source_link_bindings_current(cached$bindings, workspace, document)) {
@@ -19,17 +18,6 @@ document_link_reply <- function(id, uri, workspace, document, rootPath) {
             targets <- cached$targets
             by_target <- cached$by_target
         } else {
-            # String length: `@col2-@col1-1`
-            # Limit string length to 255 to avoid potential PATH_MAX error on Windows
-            # On macOS and Linux, PATH_MAX is much larger but we ignore the long strings at the moment.
-            if (is.null(indexed)) {
-                str_tokens <- xml_find_all_(xdoc, "//STR_CONST[@line1=@line2 and @col2>@col1+1 and @col2<=@col1+256]")
-                indexed <- list(
-                    line = as.integer(xml_attr(str_tokens, "line1")),
-                    col1 = as.integer(xml_attr(str_tokens, "col1")),
-                    col2 = as.integer(xml_attr(str_tokens, "col2"))
-                )
-            }
             str_line1 <- indexed$line
             str_col1 <- indexed$col1
             str_col2 <- indexed$col2
@@ -121,10 +109,17 @@ source_link_bindings_current <- function(bindings, workspace, document) {
 #' @inheritParams server-objects
 #' @noRd
 source_document_link_ranges <- function(strings, document, syntax, workspace) {
-    names <- which(syntax$token == "SYMBOL_FUNCTION_CALL" & syntax$text %in% c("source", "sys.source"))
+    names <- syntax_query_rows(syntax, "select(r_node('SYMBOL_FUNCTION_CALL',
+        .text=c('source', 'sys.source'), .parent=r_node(.parent=r_node()@call))@f, at=row(f), call=row(call))")
+    if (is.null(names)) {
+        at <- syntax$order[syntax$token[syntax$order] == "SYMBOL_FUNCTION_CALL" & syntax$text[syntax$order] %in% c("source", "sys.source")]
+        at <- at[syntax$parent_row[at] > 0L]
+        call <- syntax$parent_row[syntax$parent_row[at]]
+        names <- data.frame(at = at[call > 0L], call = call[call > 0L])
+    }
     spans <- list()
     owners <- new.env(parent = emptyenv())
-    view <- if (length(names)) member_workspace_view(workspace, document)
+    view <- if (nrow(names)) member_workspace_view(workspace, document)
     base_at <- function(name, row, col) {
         parsed <- document$parse_data
         if (length(navigation_definitions(parsed, row + 1L, col, name, last = TRUE))) return(FALSE)
@@ -136,9 +131,9 @@ source_document_link_ranges <- function(strings, document, syntax, workspace) {
         }
         owners[[name]]$base && (is.null(first_write) || !member_before(first_write, c(row, col)))
     }
-    for (name in names) {
-        row <- syntax$parent_row[syntax$parent_row[[name]]]
-        if (!length(row) || !row) next
+    for (i in seq_len(nrow(names))) {
+        name <- names$at[[i]]
+        row <- names$call[[i]]
         call <- syntax_call_arguments(syntax, row)
         arg <- source_file_syntax(syntax, row, call)
         if (is.null(arg) || !arg) next

@@ -337,3 +337,26 @@ test_that("Call hierarchy falls back to XML for incoming calls", {
     expect_equal(top_level$from$detail, "top level")
     expect_equal(top_level$fromRanges[[1L]]$start$line, 2L)
 })
+
+
+test_that("legacy hierarchy replies retain all ranges on query exhaustion", {
+    fixture <- legacy_call_hierarchy_fixture()
+    ask <- function(name, handler) {
+        def <- fixture$definitions[[name]]
+        item <- list(name = name, uri = fixture$uri, range = def$range,
+            data = list(definition = list(uri = fixture$uri, range = def$range)))
+        handler(1L, fixture$workspace, item)$result
+    }
+    read <- function() {
+        list(incoming = ask("target", call_hierarchy_incoming_calls_reply),
+            outgoing = ask("caller", call_hierarchy_outgoing_calls_reply))
+    }
+    expected <- read()
+    expect_length(expected$incoming, 2L)
+    expect_length(expected$outgoing, 1L)
+    state <- local_exhaust_queries(function(text, caller) {
+        identical(caller, call_hierarchy_incoming_calls_reply) || identical(caller, call_hierarchy_outgoing_calls_reply)
+    })
+    expect_identical(read(), expected)
+    expect_gt(state$count, 0L)
+})

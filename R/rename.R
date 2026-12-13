@@ -35,13 +35,34 @@ rename_document_complete <- function(doc, uri, token, definition_key) {
 # The enclosing function is the lexical scope for assignments, formals and
 # loop variables. Row zero denotes the document/workspace's outer bindings.
 rename_binding_scopes <- function(syntax, rows) {
-    scopes <- syntax$parent_row[rows]
-    repeat {
-        pending <- which(scopes > 0L)
-        pending <- pending[syntax$function_close[scopes[pending]] == 0L]
-        if (!length(pending)) return(scopes)
-        scopes[pending] <- syntax$parent_row[scopes[pending]]
+    if (!length(rows)) return(integer())
+    # The accepted parse already indexes the nearest function for every row.
+    # During recovery that function may lack a closing parenthesis.
+    if (is.null(syntax$function_scope)) {
+        scopes <- integer(length(rows))
+        pending <- seq_along(rows)
+    } else {
+        scopes <- syntax$function_scope[rows]
+        pending <- which(scopes > 0L & c(0L, syntax$function_close)[scopes + 1L] == 0L)
     }
+    if (!length(pending)) return(scopes)
+    hits <- syntax_query_rows(syntax, "select(r_node(.ancestor=r_node()@scope)@site,
+        site=row(site), scope=row(scope))", roots = rows[pending])
+    if (is.null(hits)) {
+        # Reconstruct the nearest complete enclosing function in one preorder
+        # pass, even when the requested rows share long ancestor chains.
+        enclosing <- integer(length(syntax$parent_row))
+        for (row in syntax$order) {
+            parent <- syntax$parent_row[[row]]
+            if (parent) enclosing[[row]] <- if (syntax$function_close[[parent]] > 0L) parent else enclosing[[parent]]
+        }
+        scopes[pending] <- enclosing[rows[pending]]
+        return(scopes)
+    }
+    valid <- hits[syntax$function_close[hits$scope] > 0L, , drop = FALSE]
+    valid <- valid[order(syntax$order_rank[valid$scope], decreasing = TRUE), , drop = FALSE]
+    scopes[pending] <- c(0L, valid$scope)[match(rows[pending], valid$site, nomatch = 0L) + 1L]
+    scopes
 }
 
 rename_target_scope <- function(parsed, name, key) {

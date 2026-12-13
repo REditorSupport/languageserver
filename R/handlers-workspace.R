@@ -117,6 +117,9 @@ workspace_did_change_configuration <- function(self, params) {
     current_hints <- roxygen_hint_mode()
     hints_changed <- previous_hints != current_hints
     advisory_changed <- hints_changed && previous_hints != "off" && current_hints != "off"
+    if (hints_changed && is.function(self$refresh_closed_catalog)) {
+        for (workspace in self$workspaces$values()) self$refresh_closed_catalog(workspace)
+    }
     if ((providers_changed || hints_changed) && !is.null(self$resolve_task_manager)) {
         for (workspace in self$workspaces$values()) {
             if (!is.null(workspace$s3_hint_workers)) {
@@ -194,6 +197,7 @@ workspace_did_change_watched_files <- function(self, params) {
         # The workspace root has a NAMESPACE poller; nested packages receive
         # their manifest changes through the client's file watcher.
         if (basename(path) == "NAMESPACE" && !identical(dirname(path), workspace$root)) {
+            if (is.function(self$refresh_closed_catalog)) self$refresh_closed_catalog(workspace, dirname(path))
             directory <- index_normalize_path(file.path(dirname(path), "R"))
             for (doc in workspace$documents$values()) {
                 if (identical(index_normalize_path(dirname(path_from_uri(doc$uri))), directory)) {

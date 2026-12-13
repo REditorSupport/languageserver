@@ -1174,7 +1174,7 @@ Workspace <- R6::R6Class("Workspace",
                     !isFALSE(previous$cacheable)
                 }
                 summary <- self$index$update_content(
-                    uri, doc$content, cacheable = cacheable,
+                    uri, doc$content, metadata = doc$disk_metadata, cacheable = cacheable,
                     parse_data = if (isTRUE(parse_data$parse_error) ||
                             !is.null(parse_data$source_specs)) parse_data else NULL)
                 doc$index_content_hash <- summary$content_hash

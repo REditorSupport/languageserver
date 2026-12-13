@@ -436,3 +436,35 @@ test_that("subtype searches accept mixed indexed and XML snapshots and cache by 
     expect_identical(children("S4"), both)
     expect_length(children("S3"), 0L)
 })
+
+test_that("current and XML-only snapshots query class signatures without document XPath", {
+    f <- provider_fixture(c('setMethod("show", signature(x = "Special"), function(x) NULL)',
+        'Alias <- factory(R6::R6Class("Nested"))', 'unrelated'))
+    parsed <- f$document$parse_data
+    legacy <- list(xml_doc = parsed$xml_doc)
+    testthat::local_mocked_bindings(parse_data_xml = function(...) stop("unexpected document XPath"))
+    for (snapshot in list(parsed, legacy)) {
+        ws <- list(get_parse_data = function(...) snapshot)
+        lookup <- function(row, col) detect_type_definition(f$uri, ws, f$document, list(row = row, col = col), "")
+        method <- lookup(0L, 37L)
+        expect_identical(method$name, "Special")
+        expect_identical(method$classType, "S4")
+        expect_identical(lookup(1L, 35L)$name, "Nested")
+        expect_null(lookup(2L, 2L))
+    }
+})
+
+
+test_that("S3 hierarchy recognizes a named UseMethod argument", {
+    fixture <- provider_fixture(c(
+        'local.generic <- function(x) base::UseMethod(generic = "local.generic")',
+        'local.generic.Model <- function(x) x',
+        'unused <- function(x) UseMethod(other, object = "lookalike")',
+        'lookalike.Wrong <- function(x) x'
+    ))
+    lookup <- function(row) detect_type_definition(fixture$uri, fixture$workspace, fixture$document,
+        list(row = row, col = 1L), "")
+    expect_identical(lookup(1L)$name, "Model")
+    expect_identical(lookup(1L)$classType, "S3")
+    expect_null(lookup(3L))
+})

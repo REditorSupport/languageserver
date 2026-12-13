@@ -4,6 +4,7 @@
 #include <R.h>
 #include <Rinternals.h>
 
+SEXP metadata_syntax_c(SEXP node);
 SEXP member_binding_c(SEXP env, SEXP name, SEXP materialize, SEXP inspect);
 
 /* Extract row indexes needed to build document completion indexes. */

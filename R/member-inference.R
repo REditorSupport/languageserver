@@ -772,8 +772,10 @@ member_cacheable <- function(value, depth = 0L) {
 }
 
 member_assigned_names <- function(node) {
-    if (missing(node)) return(character())
-    calls <- .Call("member_assignment_calls_c", node, PACKAGE = "languageserver")
+    if (missing(node) || !(is.call(node) || is.expression(node))) return(character())
+    calls <- syntax_language_select(node, "
+        select(r_node('call', .text=c('<-', '=', ':='), .ancestor=absent(r_node('call', .text='function')))@site,
+            site=row(site))")
     if (!length(calls)) return(character())
     roots <- lapply(calls, function(call) member_write_root(call[[2L]]))
     unique(c(character(), unlist(roots)))

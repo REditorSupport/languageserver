@@ -126,7 +126,7 @@ run_embedded <- function(package_context = NULL) {
             }
             if (is.null(ws)) return(Response$new(id, params))
             if (!is.null(ws$package_context)) {
-                pkg <- if (identical(params$data$type, "package")) params$label else params$data$package
+                pkg <- if (identical(params$data$type, "package")) completion_matching_name(params) else params$data$package
                 if (length(pkg) == 1L && pkg %in% ws$package_context$unavailable) {
                     if (identical(params$data$type, "package")) {
                         params$documentation <- list(kind = "plaintext", value = sprintf(

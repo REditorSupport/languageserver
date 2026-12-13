@@ -11,14 +11,14 @@ package_open_alias <- function(workspace, uri) {
     if (length(alias) && !is.na(alias) && alias != uri) workspace$documents$get(unname(alias))
 }
 
-# Closed plain-declaration files already have complete workspace symbol records.
-# Opaque calls, control flow and class declarations need the full R index.
+# Plain declarations and certified full-derived summaries can serve catalog
+# reads. Materialize other closed sources, and all requested sources in full mode.
 #' @inheritParams server-objects
 #' @noRd
 package_load_document <- function(workspace, uri) {
     if (!identical(workspace$index$package_documents, "catalog") || workspace$documents$has(uri)) return(TRUE)
     summary <- workspace$index$summaries$get(uri, NULL)
-    !is.null(summary) && !isTRUE(summary$catalog_declarations)
+    !is.null(summary) && !isTRUE(summary$catalog_declarations) && !isTRUE(summary$closed_catalog_admitted)
 }
 
 # These methods consult workspace bindings, member owners or call sites.
@@ -114,8 +114,20 @@ package_request_uses_context <- function(request, document, capabilities, worksp
     }
     if (identical(method, "textDocument/codeAction")) {
         only <- request$params$context$only
-        if (length(only) && !code_action_kind_requested(CodeActionKind$RefactorExtract, only) &&
-                !code_action_kind_requested(CodeActionKind$RefactorInline, only)) return(FALSE)
+        area <- request$params$range
+        extract <- code_action_kind_requested(CodeActionKind$RefactorExtract, only) &&
+            !identical(area$start, area$end)
+        inline <- code_action_kind_requested(CodeActionKind$RefactorInline, only)
+        if (!extract && !inline) return(FALSE)
+        parsed <- document$parse_data
+        if (is.null(parsed) || !identical(document$version, parsed$version) ||
+                !identical(document$content, document$parsed_content)) return(NA)
+        if (!extract && !is.null(area$start)) {
+            point <- document$from_lsp_position(area$start)
+            i <- refactor_occurrence_at_range(parsed$reference_index, list(start = point))
+            return(!is.null(i) && identical(parsed$reference_index$definition_kind[[i]], "variable") &&
+                    startsWith(parsed$reference_index$definition_key[[i]], paste0("local:", document$uri, ":")))
+        }
     }
     if (identical(method, "textDocument/inlayHint") && !is.null(document) && !is.null(request$params$range)) {
         parsed <- document$parse_data
@@ -167,8 +179,10 @@ package_definition_candidate <- function(index, document, position) {
             !length(index$s4_declaration_uris(name)) && is.null(member_hover_location(document, point))) {
         return(character())
     }
-    if (syntax$token[[token]] != "SYMBOL_FUNCTION_CALL" ||
-            length(syntax_children(syntax, syntax$parent_row[[token]])) != 1L) return(NULL)
+    direct <- syntax_query_rows(syntax,
+        "select(r_node('SYMBOL_FUNCTION_CALL', .parent=r_node(), .prev=absent(r_node()),
+            .next=absent(r_node()))@name, at=row(name))", roots = token)
+    if (!length(direct$at)) return(NULL)
     if (index$multiple_definition_files(name)) return(NULL)
     owners <- package_named_sources(index, document, name, function_only = TRUE)
     if (length(owners) == 1L && isTRUE(index$summaries$get(owners[[1L]], NULL)$catalog_declarations)) owners
@@ -187,12 +201,33 @@ package_named_sources <- function(index, document, name, function_only) {
     unique(vapply(found, `[[`, character(1L), "uri"))
 }
 
+# Describe both eligible receivers with the same identifier capture. Immediate
+# sibling constraints keep arguments, qualified constructors and extra operands
+# out of the narrow package lookup.
+package_r6_receiver_queries <- local({
+    symbol <- "r_node(.child=r_node('SYMBOL', .prev=absent(r_node()), .next=absent(r_node()))@id)"
+    receiver <- paste0("r_node(.prev=absent(r_node()), .child=r_node('SYMBOL',",
+        " .prev=absent(r_node()), .next=absent(r_node()))@id)")
+    generator <- paste0("r_node(.prev=absent(r_node()), .child=r_node(.text='$', .prev=", receiver,
+        ", .next=r_node(.text='new', .next=absent(r_node()))))")
+    instance <- paste0("r_node(.child=r_node(.text='(', .prev=", generator,
+        ", .next=r_node(.text=')', .next=absent(r_node()))))")
+    lhs <- paste0("either(", symbol, ",", instance, ")")
+    statement <- "r_node(.parent=absent(r_node()))@root"
+    # A complete method call places the same access in the callee position
+    # of the top-level statement. Its arguments may continue on later lines.
+    callee <- paste0("r_node(.prev=absent(r_node()), .next=r_node(.text='('), .parent=", statement, ")")
+    prefix <- paste0("select(r_node(.text='$', .prev=", lhs, ", .next=r_node(.next=absent(r_node())), .parent=")
+    c(access = paste0(prefix, statement, ")@operator, name=text(id), where=ordinal(operator)==2 & line(root)==end_line(root))"),
+        call = paste0(prefix, callee, ")@operator, name=text(id), where=ordinal(operator)==2)"))
+})
+
 # Read the concrete receiver of a top-level generator or instance access.
 # Checking the containing parsed statement excludes strings, nested scopes,
 # computed receivers, assignments and earlier bindings that shadow the class.
 #' @inheritParams server-objects
 #' @noRd
-package_r6_member_candidate <- function(index, document, position) {
+package_r6_member_candidate <- function(index, document, position, call = FALSE) {
     parsed <- document$parse_data
     if (is.null(parsed) || !identical(parsed$version, document$version) || document$is_rmarkdown ||
             is.null(position)) return(NULL)
@@ -214,22 +249,11 @@ package_r6_member_candidate <- function(index, document, position) {
     } else {
         syntax <- parsed$syntax_data
         row <- navigation_token(parsed, point$row + 1L, cursor$operator, prefer_start = "'$'")
-        if (!row || syntax$token[[row]] != "'$'") return(NULL)
-        root <- syntax$parent_row[[row]]
-        if (!root || syntax$parent_row[[root]] || syntax$line1[[root]] != syntax$line2[[root]]) return(NULL)
-        parts <- syntax_children(syntax, root)
-        if (length(parts) != 3L || parts[[2L]] != row) return(NULL)
-        lhs <- class_literal_row(syntax, parts[[1L]], "SYMBOL")
-        if (!lhs) {
-            # The only call with a source-local owner proved here is Class$new().
-            call <- syntax_children(syntax, parts[[1L]])
-            if (length(call) != 3L || !identical(syntax$text[call[-1L]], c("(", ")"))) return(NULL)
-            generator <- syntax_children(syntax, call[[1L]])
-            if (length(generator) != 3L || !identical(syntax$text[generator[-1L]], c("$", "new"))) return(NULL)
-            lhs <- class_literal_row(syntax, generator[[1L]], "SYMBOL")
-        }
-        if (!lhs) return(NULL)
-        name <- reference_symbol_names(syntax$text[[lhs]])
+        if (!row) return(NULL)
+        query <- package_r6_receiver_queries[[if (call) "call" else "access"]]
+        shape <- syntax_query_rows(syntax, query, roots = row)
+        if (length(shape$name) != 1L) return(NULL)
+        name <- reference_symbol_names(shape$name)
     }
     if (!length(name) || !is.null(data$bindings[[name]]) || index$multiple_definition_files(name) ||
             is.null(index$package_root_for_uri(document$uri)) || !index$has_definition(name, document$uri)) return(NULL)

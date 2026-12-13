@@ -1,5 +1,7 @@
 # Provider performance
 
+The [syntax query review](syntax-query-results.md) compares provider latency, workspace indexing, and end-to-end References before and after the native query migration.
+
 The [real-world provider audit](real-world-providers.md) covers the top 100
 ranked CRAN packages and example code from the R6, S7 and Polars websites.
 
@@ -482,6 +484,11 @@ packages. The script separates first namespace loading, uncached preparation,
 cache creation, warm disk hits and loaded-namespace validation. It records CPU
 and elapsed time and checks returned metadata; parsing and provider requests are
 not included. Run revisions serially with isolated libraries on the same host.
+
+A server upgrade rebuilds persistent package metadata once. Its cache key
+includes the loaded server files and the live implementation. The fingerprint
+uses function formals and bodies, argument tags, and constants, with source
+references and internal evaluator flags removed.
 
 Validation still inspects mutable namespace bindings and captured values.
 Canonical function syntax and unchanged binding facts are reused within a

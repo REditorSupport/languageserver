@@ -171,8 +171,7 @@ s4_definition_at <- function(uri, workspace, document, point) {
         name <- syntax$text[[token]]
         if (kind %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL")) {
             # Qualified names, slots and member calls belong to their receiver.
-            parent <- syntax$parent_row[[token]]
-            if (length(syntax_children(syntax, parent)) != 1L) return(NULL)
+            if (!navigation_bare_symbol(syntax, token)) return(NULL)
             name <- reference_symbol_names(name)
         } else if (!kind %in% s4_definition_operators) {
             return(NULL)
@@ -323,7 +322,7 @@ symbol_definition_reply <- function(id, uri, workspace, document, point,
         if (project_helpers && length(workspace$index$helper_rules) &&
                 identical(token_result$accessor, "") && length(token_name) &&
                 token_name %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL")) {
-            bare <- if (!is.null(syntax)) length(syntax_children(syntax, syntax$parent_row[[token]])) == 1L else
+            bare <- if (!is.null(syntax)) navigation_bare_symbol(syntax, token) else
                 xml_find_lgl_(token, "count(../*) = 1")
             if (bare || isTRUE(mask$env)) {
                 reply <- project_helper_definition(id, workspace, context_uri, token_result$token)

@@ -144,9 +144,9 @@ signature_reply <- function(id, uri, workspace, document, point, client_capabili
     sig <- NULL
 
     if (nzchar(result$token)) {
-        parse_data <- workspace$get_parse_data(uri)
-        syntax <- parse_data$syntax_data
-        if (result$accessor == "" && !is.null(syntax)) {
+        parse_data <- if (result$accessor == "") navigation_snapshot(workspace$get_parse_data(uri))
+        if (!is.null(parse_data)) {
+            syntax <- parse_data$syntax_data
             found <- navigation_definitions(parse_data, point$row + 1L, point$col + 1L,
                 result$token, "signature", last = TRUE)
             if (length(found)) {
@@ -157,52 +157,6 @@ signature_reply <- function(id, uri, workspace, document, point, client_capabili
                 activeSignature <- 0
             }
         }
-        xdoc <- if (is.null(syntax)) parse_data_xml(parse_data)
-        if (result$accessor == "" && !is.null(xdoc)) {
-            row <- point$row + 1
-            col <- point$col + 1
-            xpath <- glue(signature_xpath, row = row,
-                token_quote = xml_single_quote(result$token))
-            all_defs <- xdoc_find_definitions(xdoc, row, col, result$token, xpath)
-            if (length(all_defs)) {
-                last_def <- all_defs[[length(all_defs)]]
-                func_line1 <- as.integer(xml_attr(last_def, "line1"))
-                sig <- local_function_signature(document, last_def, result$token)
-                documentation <- ""
-
-                doc_line1 <- detect_comments(document$content, func_line1 - 1) + 1
-                if (doc_line1 < func_line1) {
-                    comment <- document$content[doc_line1:(func_line1 - 1)]
-                    doc <- analysis_documentation(document, comment)
-                    doc_string <- NULL
-
-                    if (is.character(doc)) {
-                        doc_string <- doc
-                    } else if (is.list(doc)) {
-                        if (is.null(doc$markdown)) {
-                            doc_string <- doc$description
-                        } else {
-                            doc_string <- doc$markdown
-                        }
-                    }
-
-                    if (is.null(doc_string)) {
-                        doc_string <- ""
-                    }
-
-                    documentation <- list(kind = "markdown", value = doc_string)
-                }
-
-                parameters <- parse_signature_parameters(sig)
-                SignatureInformation <- list(list(
-                    label = sig,
-                    documentation = documentation,
-                    parameters = parameters
-                ))
-                activeSignature <- 0
-            }
-        }
-
         if (is.null(sig)) {
             sig <- call_with_optional_uri(
                 workspace$get_signature,

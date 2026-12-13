@@ -41,7 +41,7 @@ roxygen_class_factories <- c("R6Class", "setClass", "new_class", "new_generic")
 roxygen_helper_shadowed <- function(s, name, token, memo = NULL) {
     shadows <- memo$helper_shadows
     if (is.null(shadows)) {
-        writes <- .Call("symbol_assignment_rows_c", s, s, PACKAGE = "languageserver")$name
+        writes <- symbol_assignment_rows(s, s)$name
         rows <- c(writes, which(s$token == "SYMBOL_FORMALS"))
         labels <- reference_symbol_names(s$text[rows])
         keep <- labels %in% c(roxygen_class_factories, names(roxygen_registration_argument))

@@ -251,33 +251,45 @@ class_binding_value <- function(syntax, navigation, token) {
 
 class_source_declarations <- function(syntax, content, uri, incomplete_lines = integer(),
     namespace_imports = member_namespace_imports(uri), attachment_exclusions = NULL, navigation = NULL, class_index = NULL) {
-    calls <- which(syntax$token == "SYMBOL_FUNCTION_CALL")
+    calls <- syntax_query_rows(syntax, "
+        select(r_node('SYMBOL_FUNCTION_CALL')@callee, symbol=row(callee))")$symbol
+    if (is.null(calls)) calls <- syntax$order[syntax$token[syntax$order] == "SYMBOL_FUNCTION_CALL"]
     call_names <- reference_symbol_names(syntax$text[calls])
     if (!is.null(class_index)) class_index$candidates <- calls[syntax$text[calls] %in% class_index_helpers]
     has_bridge <- "S4_contains" %in% call_names
     helpers <- which(call_names %in% names(class_call_helpers))
-    binds <- if (":=" %in% syntax$text) which(syntax$token == "LEFT_ASSIGN" & syntax$text == ":=")
+    binds <- syntax_query_rows(syntax, "select(r_node('LEFT_ASSIGN', .text=':=')@op, op=row(op))")$op
+    if (is.null(binds)) binds <- which(syntax$token == "LEFT_ASSIGN" & syntax$text == ":=")
     if (length(binds)) {
         rows <- syntax$parent_row[binds]
         binds <- binds[vapply(rows, function(row) class_top_level_statement(syntax, row), logical(1L))]
     }
     if (!length(helpers) && !length(binds)) return(list())
-    assignments <- syntax$token %in% c("LEFT_ASSIGN", "EQ_ASSIGN", "RIGHT_ASSIGN")
-    variables <- which(syntax$token == "SYMBOL")
-    variable_names <- reference_symbol_names(syntax$text[variables])
-    helper_names <- variables[variable_names %in% c(names(class_call_helpers), names(class_s7_property_formals),
-            ":=", "method<-", "S4_contains", "prop", "library", "require")]
-    shadowed <- integer()
-    for (token in helper_names) {
-        i <- syntax$parent_row[syntax$parent_row[token]]
-        if (!length(i) || !i) next
-        parts <- syntax_children(syntax, i)
-        parts <- parts[syntax$token[parts] != "COMMENT"]
-        if (length(parts) != 3L || !assignments[parts[[2L]]]) next
-        lhs <- if (syntax$token[parts[[2L]]] == "RIGHT_ASSIGN") 3L else 1L
-        if (identical(class_literal_row(syntax, parts[[lhs]], "SYMBOL"), token) &&
-                (!length(syntax$function_scope) || !syntax$function_scope[[token]])) shadowed <- c(shadowed, token)
+    targets <- syntax_query_rows(syntax, "
+        select(r_node(c('LEFT_ASSIGN','EQ_ASSIGN','RIGHT_ASSIGN'),
+            .parent=r_node(.child=r_node('expr', .child=r_node('SYMBOL', .prev=absent(r_node()),
+                .next=absent(r_node()))@name)@operand))@op,
+            token=row(name), operand=row(operand), op=row(op), operator=kind(op))")
+    if (is.null(targets)) {
+        # Both assignment directions can mask a constructor. Only a bare
+        # symbol in its own expression can be a candidate operand.
+        symbol <- which(syntax$token == "SYMBOL" & syntax$parent_row > 0L)
+        operand <- syntax$parent_row[symbol]
+        bare <- syntax$token[operand] == "expr" & syntax$child_start[operand] == syntax$child_end[operand]
+        symbol <- symbol[bare]
+        operand <- operand[bare]
+        operators <- which(syntax$token %in% c("LEFT_ASSIGN", "EQ_ASSIGN", "RIGHT_ASSIGN") & syntax$parent_row > 0L)
+        op <- operators[match(syntax$parent_row[operand], syntax$parent_row[operators])]
+        keep <- !is.na(op)
+        targets <- list(token = symbol[keep], operand = operand[keep], op = op[keep], operator = syntax$token[op[keep]])
     }
+    before <- syntax$order_rank[targets$operand] < syntax$order_rank[targets$op]
+    local <- targets$operator != "RIGHT_ASSIGN"
+    shadowed <- targets$token[before == local]
+    if (length(syntax$function_scope)) shadowed <- shadowed[syntax$function_scope[shadowed] == 0L]
+    helpers_to_mask <- c(names(class_call_helpers), names(class_s7_property_formals),
+        ":=", "method<-", "S4_contains", "prop", "library", "require")
+    shadowed <- shadowed[reference_symbol_names(syntax$text[shadowed]) %in% helpers_to_mask]
     shadows <- if (length(shadowed)) split(syntax$order_rank[shadowed], reference_symbol_names(syntax$text[shadowed]))
     is_masked <- function(name, row) any(shadows[[name]] < syntax$order_rank[[row]])
     s7_scope <- NULL

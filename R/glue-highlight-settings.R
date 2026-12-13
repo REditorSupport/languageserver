@@ -123,21 +123,13 @@ glue_registered_template_calls <- function(syntax, config, lines) {
     # A backticked syntactic callee has the same R name as its unquoted form.
     spellings <- c(config$callees, paste0("`", config$callees, "`"))
     symbols <- which(syntax$token == "SYMBOL_FUNCTION_CALL" & syntax$text %in% spellings)
-    heads <- syntax$parent_row[symbols]
-    heads <- heads[heads > 0L]
-    rows <- syntax$parent_row[heads]
-    valid <- which(rows > 0L)
-    if (!is.null(lines)) valid <- valid[syntax$line1[rows[valid]] <= lines[[2L]] + 1L & syntax$line2[rows[valid]] >= lines[[1L]] + 1L]
-    calls <- lapply(valid, function(i) {
-        head <- heads[[i]]
-        row <- rows[[i]]
+    sites <- glue_call_sites(syntax, symbols)
+    rows <- sites$site
+    if (!is.null(lines)) rows <- rows[syntax$line1[rows] <= lines[[2L]] + 1L & syntax$line2[rows] >= lines[[1L]] + 1L]
+    calls <- lapply(rows, function(row) {
         call <- syntax_call_arguments(syntax, row)
         if (is.null(call)) return(NULL)
-        key <- call$name
-        if (!is.null(call$package)) {
-            if (!"NS_GET" %in% syntax$token[syntax_children(syntax, head)]) return(NULL)
-            key <- paste(call$package, key, sep = "::")
-        }
+        key <- if (is.null(call$package)) call$name else paste(call$package, call$name, sep = "::")
         selector <- config$functions[[key]]
         if (is.null(selector) || identical(selector, FALSE)) return(NULL)
         values <- syntax_pipe_arguments(syntax, row, call)$values

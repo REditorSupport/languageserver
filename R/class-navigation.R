@@ -7,11 +7,13 @@ class_navigation_symbol <- function(document, parsed, point) {
     if (is.null(s)) return(NULL)
     row <- member_navigation_token(parsed, point)
     if (!row || !s$token[[row]] %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL") || s$line1[[row]] != s$line2[[row]]) return(NULL)
-    parent <- s$parent_row[[row]]
-    if (!parent) return(NULL)
-    head <- syntax_children(s, parent)
-    qualified <- length(head) == 3L && head[[3L]] == row && s$token[[head[[2L]]]] %in% c("NS_GET", "NS_GET_INT")
-    if (length(head) != 1L && !qualified) return(NULL)
+    bare <- syntax_query_rows(s, "select(r_node(.parent=r_node(), .prev=absent(r_node()),
+        .next=absent(r_node()))@name, at=row(name))", roots = row)
+    qualifier <- if (!length(bare$at)) syntax_query_rows(s, "select(r_node(.next=absent(r_node()),
+        .prev=r_node(c('NS_GET','NS_GET_INT'), .prev=r_node(.prev=absent(r_node()))@pkg)@op),
+        package=text(pkg), accessor=text(op))", roots = row)
+    qualified <- length(qualifier$package) == 1L
+    if (!length(bare$at) && !qualified) return(NULL)
     name <- reference_symbol_names(s$text[[row]])
     line <- s$line1[[row]] - 1L
     start <- s$col1[[row]] - 1L
@@ -21,15 +23,13 @@ class_navigation_symbol <- function(document, parsed, point) {
         cursor = list(operator_row = line, operator = start + 1L, start = start, end = end, token = name,
             before = substr(document$line0(line), 1L, start)))
     if (s$token[[row]] != "SYMBOL_FUNCTION_CALL") return(list(location = location))
-    call_row <- s$parent_row[[parent]]
-    if (!call_row) return(list(location = location))
-    kids <- syntax_children(s, call_row)
-    kids <- kids[s$token[kids] != "COMMENT"]
-    if (length(kids) < 2L || kids[[1L]] != parent || s$token[[kids[[2L]]]] != "'('") return(list(location = location))
-    opening <- kids[[2L]]
+    opening <- syntax_query_rows(s, "select(r_node(.parent=r_node(.parent=r_node(),
+        .prev_code=absent(r_node()), .next_code=r_node(.text='(')@opening)),
+        at=row(opening))", roots = row)$at
+    if (length(opening) != 1L) return(list(location = location))
     call <- list(token = name, full_token = name,
-        package = if (qualified) reference_symbol_names(s$text[[head[[1L]]]]),
-        accessor = if (qualified) s$text[[head[[2L]]]] else "",
+        package = if (qualified) reference_symbol_names(qualifier$package),
+        accessor = if (qualified) qualifier$accessor else "",
         opening = list(row = s$line1[[opening]] - 1L, col = s$col1[[opening]] - 1L),
         callee = location$point, symbol_location = location)
     list(location = location, call = call)

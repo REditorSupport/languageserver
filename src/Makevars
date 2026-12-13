@@ -8,3 +8,6 @@ tree-sitter-runtime.o: tree-sitter-alloc.h vendor/tree-sitter/*.[ch] vendor/tree
   vendor/tree-sitter/unicode/*.h vendor/tree-sitter/include/tree_sitter/api.h
 document-tree.o: document-tree.h vendor/tree-sitter/include/tree_sitter/api.h
 encoding.o: encoding.h vendor/tree-sitter/unicode.h vendor/tree-sitter/unicode/*.h vendor/tree-sitter/portable/*.h
+
+syntax-query-project.o syntax-query-vm.o document-tree.o: syntax-query.h
+syntax-query-language.o: syntax-query-language.h syntax-query.h

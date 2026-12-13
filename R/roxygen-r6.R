@@ -12,7 +12,7 @@ roxygen_r6_set_function_row <- function(s, row, memo = NULL) {
     if (!receiver) return(0L)
     assignments <- memo$r6_assignments
     if (is.null(assignments)) {
-        writes <- .Call("symbol_assignment_rows_c", s, s, PACKAGE = "languageserver")
+        writes <- symbol_assignment_rows(s, s)
         global <- if (length(s$function_scope)) s$function_scope[writes$name] == 0L else rep(TRUE, length(writes$name))
         assignments <- split(writes$operator[global], class_token_text(s$text[writes$name[global]]))
         if (!is.null(memo)) memo$r6_assignments <- assignments

@@ -466,7 +466,7 @@ glue_cursor_request <- function(self, id, params, method, workspace, document, p
     if (completion && !is.null(document$glue_edit_line)) {
         verified <- glue_identifier_context(workspace, document, point)
         if (!is.null(verified) && (!opener || verified$point$col == 0L) && !source_context_waiting(workspace, document)) {
-            reply <- glue_completion_reply(id, uri, workspace, verified, self$ClientCapabilities$textDocument$completion, opener)
+            reply <- glue_completion_reply(id, uri, workspace, verified, completion_client_capabilities(self), opener)
             reply$result$isIncomplete <- length(reply$result$items) > 0L || !opener
             self$deliver(reply)
             return(TRUE)
@@ -487,7 +487,7 @@ glue_cursor_request <- function(self, id, params, method, workspace, document, p
         return(TRUE)
     }
     reply <- switch(method,
-        "textDocument/completion" = glue_completion_reply(id, uri, workspace, context, self$ClientCapabilities$textDocument$completion, opener),
+        "textDocument/completion" = glue_completion_reply(id, uri, workspace, context, completion_client_capabilities(self), opener),
         "textDocument/hover" = glue_hover_reply(id, uri, workspace, context),
         "textDocument/signatureHelp" = glue_signature_reply(id, uri, workspace, context, self$ClientCapabilities),
         "textDocument/definition" = glue_definition_reply(id, uri, workspace, context,
@@ -563,14 +563,12 @@ glue_inserted_fragment <- function(document, point, start, previous, line, name)
     s <- parsed$syntax_data
     literal <- navigation_token(parsed, point$row + 1L, start, prefer_start = "STR_CONST")
     if (!length(literal) || !literal || s$token[[literal]] != "STR_CONST") return(NULL)
-    value <- s$parent_row[[literal]]
-    if (!value) return(NULL)
-    row <- s$parent_row[[value]]
-    if (!row) return(NULL)
-    head <- s$children[[s$child_start[[row]]]]
-    if (s$child_start[[head]] > s$child_end[[head]]) return(NULL)
-    symbol <- s$children[[s$child_end[[head]]]]
-    if (s$token[[symbol]] != "SYMBOL_FUNCTION_CALL") return(NULL)
+    hit <- syntax_query_rows(s, "select(r_node('STR_CONST', .parent=r_node(.parent=r_node(
+        .child=r_node(.prev=absent(r_node()), .child=r_node('SYMBOL_FUNCTION_CALL',
+            .next=absent(r_node()))@symbol))@site)), site=row(site), symbol=row(symbol))", roots = literal)
+    if (NROW(hit) != 1L) return(NULL)
+    row <- hit$site
+    symbol <- hit$symbol
     calls <- glue_template_calls(s, symbol)
     if (!length(calls) || !calls[[1L]]$all_direct || !identical(calls[[1L]]$literals, literal)) return(NULL)
     first <- s$line1[[literal]]

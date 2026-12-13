@@ -1,5 +1,7 @@
 #include "semantic.h"
 
+/* Linear scans over accepted adjacency when a whole provider query exhausts
+ * its work or result budget. Bounds are proportional to the source tree. */
 #include <limits.h>
 #include <string.h>
 
@@ -10,9 +12,9 @@ typedef enum {
 } provider_token;
 
 typedef struct {
-    int n, max_id;
-    const int *id, *parent, *terminal;
-    int *row, *first, *next;
+    int n;
+    unsigned steps;
+    const int *parent, *first, *next;
     provider_token *kind;
 } provider_tree;
 
@@ -58,97 +60,93 @@ static provider_token provider_kind(SEXP value) {
     return P_OTHER;
 }
 
-/* Parse ids are dense integer identifiers, not data-frame row numbers.
- * Adjacency is built once and preserves source order amongst siblings. */
-static provider_tree provider_tree_init(SEXP data, SEXP syntax) {
-    SEXP ids = parse_column(data, "id", INTSXP);
-    SEXP parents = parse_column(data, "parent", INTSXP);
-    SEXP tokens = parse_column(data, "token", STRSXP);
-    SEXP terminal = parse_column(data, "terminal", LGLSXP);
-    R_xlen_t n = XLENGTH(ids);
-    if (n > INT_MAX || XLENGTH(parents) != n || XLENGTH(tokens) != n ||
-            XLENGTH(terminal) != n) Rf_error("Invalid parse data lengths");
+static provider_tree provider_tree_init(SEXP syntax) {
+    SEXP tokens = parse_column(syntax, "token", STRSXP);
+    SEXP parents = parse_column(syntax, "parent_row", INTSXP);
+    SEXP first = parse_column(syntax, "first_child", INTSXP);
+    SEXP next = parse_column(syntax, "next_sibling", INTSXP);
+    SEXP rank = parse_column(syntax, "order_rank", INTSXP);
+    R_xlen_t n = XLENGTH(tokens);
+    if (n > INT_MAX || XLENGTH(parents) != n || XLENGTH(first) != n ||
+            XLENGTH(next) != n || XLENGTH(rank) != n) Rf_error("Invalid shared provider syntax");
     provider_tree tree;
-    tree.n = (int) n;
-    tree.max_id = 0;
-    tree.id = INTEGER(ids);
+    tree.n = (int)n;
+    tree.steps = 0;
     tree.parent = INTEGER(parents);
-    tree.terminal = LOGICAL(terminal);
+    tree.first = INTEGER(first);
+    tree.next = INTEGER(next);
+    tree.kind = (provider_token *)R_alloc((size_t)n, sizeof(provider_token));
     for (int i = 0; i < tree.n; i++) {
-        if (tree.id[i] < 0 || tree.id[i] == INT_MAX || tree.parent[i] == INT_MAX) {
-            Rf_error("Invalid parse data id");
+        if ((i & 16383) == 0) R_CheckUserInterrupt();
+        int p = tree.parent[i], child = INTEGER(first)[i], sibling = INTEGER(next)[i];
+        if (p < 0 || p > tree.n || child < 0 || child > tree.n || sibling < 0 || sibling > tree.n ||
+                (p && INTEGER(rank)[p - 1] >= INTEGER(rank)[i]) ||
+                (child && tree.parent[child - 1] != i + 1) ||
+                (sibling && (tree.parent[sibling - 1] != p || INTEGER(rank)[sibling - 1] <= INTEGER(rank)[i]))) {
+            Rf_error("Invalid shared provider adjacency");
         }
-        if (tree.id[i] > tree.max_id) tree.max_id = tree.id[i];
-        if (tree.parent[i] > tree.max_id) tree.max_id = tree.parent[i];
-    }
-    if (syntax != R_NilValue) {
-        SEXP row = parse_column(syntax, "id_row", INTSXP);
-        SEXP first = parse_column(syntax, "id_first", INTSXP);
-        SEXP next = parse_column(syntax, "id_next", INTSXP);
-        if (XLENGTH(row) <= tree.max_id || XLENGTH(first) <= tree.max_id || XLENGTH(next) != n) Rf_error("invalid shared provider syntax");
-        tree.row = INTEGER(row);
-        tree.first = INTEGER(first);
-        tree.next = INTEGER(next);
-        for (int i = 0; i <= tree.max_id; ++i) {
-            if (tree.row[i] < -1 || tree.row[i] >= tree.n || tree.first[i] < -1 || tree.first[i] >= tree.n) Rf_error("invalid shared provider row");
-        }
-        for (int i = 0; i < tree.n; ++i) {
-            if (tree.next[i] < -1 || tree.next[i] >= tree.n) Rf_error("invalid shared provider adjacency");
-        }
-        tree.kind = (provider_token *) R_alloc((size_t) tree.n, sizeof(provider_token));
-        for (int i = 0; i < tree.n; ++i) tree.kind[i] = provider_kind(STRING_ELT(tokens, i));
-        return tree;
-    }
-    size_t capacity = (size_t) tree.max_id + 1;
-    tree.row = (int *) R_alloc(capacity, sizeof(int));
-    tree.first = (int *) R_alloc(capacity, sizeof(int));
-    int *last = (int *) R_alloc(capacity, sizeof(int));
-    tree.next = (int *) R_alloc((size_t) tree.n, sizeof(int));
-    tree.kind = (provider_token *) R_alloc((size_t) tree.n, sizeof(provider_token));
-    for (int i = 0; i <= tree.max_id; i++) {
-        tree.row[i] = tree.first[i] = last[i] = -1;
-    }
-    for (int i = 0; i < tree.n; i++) {
-        int id = tree.id[i], parent = tree.parent[i];
-        if (tree.row[id] >= 0) Rf_error("Parse data ids must be unique");
-        tree.row[id] = i;
-        tree.next[i] = -1;
         tree.kind[i] = provider_kind(STRING_ELT(tokens, i));
-        /* Negative comment parents are source references, not tree edges. */
-        if (parent > 0) {
-            if (tree.first[parent] < 0) tree.first[parent] = i;
-            else tree.next[last[parent]] = i;
-            last[parent] = i;
-        }
     }
     return tree;
 }
 
-static int next_non_comment(const provider_tree *tree, int row) {
-    int next = tree->next[row];
-    while (next >= 0 && tree->kind[next] == P_COMMENT) next = tree->next[next];
+static inline int first_child(const provider_tree *tree, int row) { return tree->first[row] - 1; }
+static inline int next_sibling(provider_tree *tree, int row) {
+    /* A single call, argument group or comment chain can span many rows. */
+    if ((++tree->steps & 16383u) == 0) R_CheckUserInterrupt();
+    return tree->next[row] - 1;
+}
+
+static int next_non_comment(provider_tree *tree, int row) {
+    int next = next_sibling(tree, row);
+    while (next >= 0 && tree->kind[next] == P_COMMENT) next = next_sibling(tree, next);
     return next;
 }
 
-static int simple_symbol(const provider_tree *tree, int row) {
-    int child = tree->first[tree->id[row]];
-    if (child >= 0 && tree->next[child] < 0 && tree->kind[child] == P_SYMBOL) return child;
+static int simple_symbol(provider_tree *tree, int row) {
+    int child = first_child(tree, row);
+    if (child >= 0 && next_sibling(tree, child) < 0 && tree->kind[child] == P_SYMBOL) return child;
     return -1;
+}
+
+static int *code_predecessors(provider_tree *tree) {
+    int n = tree->n;
+    int *previous = (int *) R_alloc((size_t) n, sizeof(int));
+    for (int i = 0; i < n; i++) {
+        if ((i & 16383) == 0) R_CheckUserInterrupt();
+        previous[i] = -1;
+    }
+    /* Build preceding-sibling links once; rescanning the containing block for
+     * every call would be quadratic in files containing many sibling calls. */
+    for (int i = 0; i < n; i++) {
+        if ((i & 16383) == 0) R_CheckUserInterrupt();
+        int before = -1;
+        for (int child = first_child(tree, i); child >= 0; child = next_sibling(tree, child)) {
+            previous[child] = before;
+            if (tree->kind[child] != P_COMMENT) before = child;
+        }
+    }
+    return previous;
 }
 
 static SEXP provider_rows(const int *rows, int n, int offset) {
     SEXP result = Rf_allocVector(INTSXP, n);
-    for (int i = 0; i < n; i++) INTEGER(result)[i] = rows[i] + offset;
+    for (int i = 0; i < n; i++) {
+        if ((i & 16383) == 0) R_CheckUserInterrupt();
+        INTEGER(result)[i] = rows[i] + offset;
+    }
     return result;
 }
 
-SEXP symbol_assignment_rows_c(SEXP data, SEXP syntax) {
-    provider_tree tree = provider_tree_init(data, syntax);
-    int *function_expr = (int *) R_alloc((size_t) tree.max_id + 1, sizeof(int));
-    memset(function_expr, 0, ((size_t) tree.max_id + 1) * sizeof(int));
+SEXP symbol_assignment_fallback_c(SEXP syntax) {
+    provider_tree tree = provider_tree_init(syntax);
+    int *function_expr = (int *) R_alloc((size_t) tree.n, sizeof(int));
+    memset(function_expr, 0, (size_t) tree.n * sizeof(int));
+    int *previous = code_predecessors(&tree);
     int capacity = 0;
     for (int i = 0; i < tree.n; i++) {
-        if (tree.kind[i] == P_FUNCTION && tree.parent[i] > 0) function_expr[tree.parent[i]] = 1;
+        if ((i & 16383) == 0) R_CheckUserInterrupt();
+        if (tree.kind[i] == P_FUNCTION && tree.parent[i] > 0) function_expr[tree.parent[i] - 1] = 1;
         if (tree.kind[i] == P_LEFT_ASSIGN || tree.kind[i] == P_RIGHT_ASSIGN ||
                 tree.kind[i] == P_EQ_ASSIGN) capacity++;
     }
@@ -161,25 +159,18 @@ SEXP symbol_assignment_rows_c(SEXP data, SEXP syntax) {
         provider_token kind = tree.kind[i];
         if (kind != P_LEFT_ASSIGN && kind != P_RIGHT_ASSIGN && kind != P_EQ_ASSIGN) continue;
         if (tree.parent[i] <= 0) continue;
-        int before = -1, after = -1, before_n = 0, after_n = 0, passed = 0;
-        for (int child = tree.first[tree.parent[i]]; child >= 0; child = tree.next[child]) {
-            if (tree.kind[child] == P_COMMENT) continue;
-            if (child == i) { passed = 1; continue; }
-            if (passed) { after = child; after_n++; }
-            else { before = child; before_n++; }
-        }
+        int before = previous[i], after = next_non_comment(&tree, i);
+        if (before < 0 || after < 0) continue;
         int lhs = kind == P_RIGHT_ASSIGN ? after : before;
-        int lhs_n = kind == P_RIGHT_ASSIGN ? after_n : before_n;
         int rhs = kind == P_RIGHT_ASSIGN ? before : after;
-        int rhs_n = kind == P_RIGHT_ASSIGN ? before_n : after_n;
-        if (lhs_n != 1 || rhs_n != 1 || tree.kind[lhs] != P_EXPR) continue;
+        if (tree.kind[lhs] != P_EXPR) continue;
         int symbol = simple_symbol(&tree, lhs);
         if (symbol < 0) continue;
         /* Unwrap only syntactic parentheses, ignoring comments inside them. */
         int depth = 0;
-        while (!function_expr[tree.id[rhs]]) {
+        while (!function_expr[rhs]) {
             int children[3], child_n = 0;
-            for (int child = tree.first[tree.id[rhs]]; child >= 0; child = tree.next[child]) {
+            for (int child = first_child(&tree, rhs); child >= 0; child = next_sibling(&tree, child)) {
                 if (tree.kind[child] == P_COMMENT) continue;
                 if (child_n < 3) children[child_n] = child;
                 child_n++;
@@ -191,7 +182,7 @@ SEXP symbol_assignment_rows_c(SEXP data, SEXP syntax) {
             if (++depth > tree.n) Rf_error("Cyclic parse data");
         }
         names[count] = symbol;
-        functions[count] = function_expr[tree.id[rhs]] ? rhs : -1;
+        functions[count] = function_expr[rhs] ? rhs : -1;
         operators[count++] = i;
     }
     const char *fields[] = {"name", "function_row", "operator", ""};
@@ -203,40 +194,40 @@ SEXP symbol_assignment_rows_c(SEXP data, SEXP syntax) {
     return result;
 }
 
-SEXP range_provider_index_c(SEXP data, SEXP syntax) {
-    provider_tree tree = provider_tree_init(data, syntax);
-    SEXP text = parse_column(data, "text", STRSXP);
+SEXP range_provider_fallback_c(SEXP syntax) {
+    provider_tree tree = provider_tree_init(syntax);
+    SEXP text = parse_column(syntax, "text", STRSXP);
     int n = tree.n;
     if (XLENGTH(text) != n) Rf_error("Invalid parse data text length");
-    int *previous = (int *) R_alloc((size_t) n, sizeof(int));
-    for (int i = 0; i < n; i++) previous[i] = -1;
-    /* Build preceding-sibling links once; rescanning the containing block for
-     * every call would be quadratic in files containing many sibling calls. */
-    for (int i = 0; i < n; i++) {
-        int before = -1;
-        for (int child = tree.first[tree.id[i]]; child >= 0; child = tree.next[child]) {
-            previous[child] = before;
-            if (tree.kind[child] != P_COMMENT) before = child;
-        }
-    }
+    int *previous = code_predecessors(&tree);
 
     enum { VARIABLES, CALLS, FUNCTIONS, PACKAGES, FIRST_ARG, LAST_ARG, PIPE, OPENING, MEMBER, IMPLICIT_ARG,
         ARG_CALL, ARG_FIRST, ARG_NAME, ARG_SYMBOL, FIELDS };
+    int variables_max = 0, calls_max = 0, args_max = 0;
+    for (int i = 0; i < n; i++) {
+        if ((i & 16383) == 0) R_CheckUserInterrupt();
+        if (tree.kind[i] == P_FORMAL || tree.kind[i] == P_SYMBOL) variables_max++;
+        if (tree.kind[i] == P_OPEN) calls_max++;
+        if (tree.kind[i] == P_COMMA || tree.kind[i] == P_CLOSE) args_max++;
+    }
     int *rows[FIELDS];
-    for (int i = 0; i < FIELDS; i++) rows[i] = (int *) R_alloc((size_t) n, sizeof(int));
+    for (int i = 0; i < FIELDS; i++) {
+        int capacity = i == VARIABLES ? variables_max : i <= IMPLICIT_ARG ? calls_max : args_max;
+        rows[i] = (int *)R_alloc((size_t)capacity, sizeof(int));
+    }
     int variables_n = 0, calls_n = 0, args_n = 0;
     for (int i = 0; i < n; i++) {
         if ((i & 16383) == 0) R_CheckUserInterrupt();
-        if (tree.kind[i] == P_FORMAL || (tree.kind[i] == P_SYMBOL &&
+        if ((tree.kind[i] == P_FORMAL || tree.kind[i] == P_SYMBOL) &&
                 (previous[i] < 0 || (tree.kind[previous[i]] != P_MEMBER &&
-                tree.kind[previous[i]] != P_NAMESPACE)))) rows[VARIABLES][variables_n++] = i;
+                tree.kind[previous[i]] != P_NAMESPACE))) rows[VARIABLES][variables_n++] = i;
         if (tree.kind[i] != P_EXPR) continue;
-        int callee_expr = tree.first[tree.id[i]];
+        int callee_expr = first_child(&tree, i);
         if (callee_expr < 0 || tree.kind[callee_expr] != P_EXPR) continue;
         int open = next_non_comment(&tree, callee_expr);
         if (open < 0 || tree.kind[open] != P_OPEN) continue;
         int callee = -1, package = -1, member = 0;
-        for (int child = tree.first[tree.id[callee_expr]]; child >= 0; child = tree.next[child]) {
+        for (int child = first_child(&tree, callee_expr); child >= 0; child = next_sibling(&tree, child)) {
             if (tree.kind[child] == P_CALL && callee < 0) callee = child;
             else if (tree.kind[child] == P_PACKAGE && package < 0) package = child;
             else if (tree.kind[child] == P_MEMBER) {
@@ -244,7 +235,7 @@ SEXP range_provider_index_c(SEXP data, SEXP syntax) {
                 member = 1;
             } else if (tree.kind[child] == P_LBB) {
                 int key = next_non_comment(&tree, child);
-                int literal = key < 0 ? -1 : tree.first[tree.id[key]];
+                int literal = key < 0 ? -1 : first_child(&tree, key);
                 if (literal >= 0 && tree.kind[literal] == P_STRING && next_non_comment(&tree, literal) < 0) {
                     callee = literal;
                     member = 1;
@@ -283,8 +274,8 @@ SEXP range_provider_index_c(SEXP data, SEXP syntax) {
                  * A dot inside a nested magrittr call still inserts the LHS. */
                 int value_expr = previous[child];
                 if (pipe >= 0 && first >= 0 && value_expr >= 0 && tree.kind[value_expr] == P_EXPR) {
-                    int value = tree.first[tree.id[value_expr]];
-                    if (value >= 0 && tree.next[value] < 0 &&
+                    int value = first_child(&tree, value_expr);
+                    if (value >= 0 && next_sibling(&tree, value) < 0 &&
                             ((tree.kind[pipe] == P_PIPE && name >= 0 && tree.kind[value] == P_PLACEHOLDER) ||
                              (tree.kind[pipe] == P_SPECIAL && tree.kind[value] == P_SYMBOL &&
                                 !strcmp(CHAR(STRING_ELT(text, value)), ".")))) {

@@ -1,7 +1,14 @@
-# Syntax summaries include defaults, which all.names() omits on pairlists.
-# The native walk deduplicates symbols without allocating per-node R lists.
+# Formal defaults are part of the language view. Formal tags and arbitrary
+# attributes are separate from lexical references. Inferred hint types are
+# added explicitly because downstream member inference consumes those too.
 member_syntax_names <- function(expr) {
-    .Call("member_syntax_names_c", expr, PACKAGE = "languageserver")
+    if (is.pairlist(expr) || typeof(expr) == "list") return(character())
+    names <- syntax_language_select(expr, "select(r_node('symbol')@x, name=text(x))")
+    types <- attr(expr, "member_type_names", exact = TRUE)
+    if (is.null(types) && is.expression(expr) && length(expr) == 1L) {
+        types <- attr(expr[[1L]], "member_type_names", exact = TRUE)
+    }
+    unique(c(names, if (is.character(types)) types))
 }
 
 #' @inheritParams server-objects document

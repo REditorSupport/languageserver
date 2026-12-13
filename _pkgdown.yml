@@ -62,6 +62,9 @@ reference:
   - languageserver-capabilities
   - languageserver-settings
   - languageserver-backends
+- title: Query R syntax
+  contents:
+  - syntax_query_run
 - title: Run the server
   contents:
   - run

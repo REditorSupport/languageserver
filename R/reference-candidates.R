@@ -9,16 +9,13 @@ reference_package_formal <- function(document, formal, name) {
     row <- member_navigation_token(parsed, document$from_lsp_position(formal$range$start))
     syntax <- parsed$syntax_data
     if (!row) return(NULL)
-    fn <- syntax$parent_row[[row]]
-    assignment <- syntax$parent_row[[fn]]
-    if (!assignment || syntax$parent_row[[assignment]] != 0L) return(NULL)
-    children <- syntax_children(syntax, assignment)
-    children <- children[syntax$token[children] != "COMMENT"]
-    if (length(children) != 3L || children[[3L]] != fn ||
-            !syntax$text[[children[[2L]]]] %in% c("<-", "=")) return(NULL)
-    lhs <- syntax_children(syntax, children[[1L]])
-    if (length(lhs) != 1L || syntax$token[[lhs]] != "SYMBOL") return(NULL)
-    callee <- syntax$text[[lhs]]
+    owner <- syntax_query_rows(syntax, "select(r_node(.parent=r_node(
+        .parent=r_node(.parent=absent(r_node())), .next_code=absent(r_node()),
+        .prev_code=r_node(.text=c('<-','='), .prev_code=r_node(.prev_code=absent(r_node()),
+            .child=r_node('SYMBOL', .prev=absent(r_node()), .next=absent(r_node()))@name)))),
+        callee=text(name))", roots = row)
+    if (length(owner$callee) != 1L) return(NULL)
+    callee <- owner$callee
     if (!grepl("^[a-zA-Z.][a-zA-Z0-9._]*$", callee)) return(NULL)
     query <- new.env(parent = emptyenv())
     query$callee <- callee
@@ -226,15 +223,11 @@ package_lens_candidates <- function(workspace, document, lens) {
     uri <- lens$data$uri
     name <- lens$data$symbol
     if (is.null(document) || !identical(document$uri, uri) || !is.null(lens$data$memberDefinition) ||
-            !is.character(name) || length(name) != 1L || is.na(name) ||
-            !grepl("^[A-Za-z.][A-Za-z0-9._]*$", name)) return(NULL)
-    parsed <- document$parse_data
-    if (is.null(parsed) || !identical(document$version, parsed$version) ||
-            !identical(document$content, document$parsed_content) || isTRUE(parsed$parse_error) ||
-            !identical(parsed$definitions[[name]]$type, "function")) return(NULL)
-    root <- workspace$index$package_root_for_uri(uri)
-    if (is.null(root) || isTRUE(workspace$index$truncated) || workspace$index$multiple_definition_files(name)) return(NULL)
-    package_lexical_source_candidates(workspace, document, root, name)
+            !is.character(name) || length(name) != 1L || is.na(name)) return(NULL)
+    # An ordinary lens counts unqualified lexical calls. Different owners of
+    # the spelling, roxygen inheritance and source edges don't invalidate a
+    # negative call-name filter in an otherwise unrelated file.
+    package_display_sources(workspace, document, calls = name)
 }
 
 #' @inheritParams server-objects

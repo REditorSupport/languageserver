@@ -21,8 +21,15 @@ member_navigation_syntax <- function(parsed) {
         if (is.null(name) || !nzchar(name)) return()
         records$push(list(row = row, name = name, expr = expr, kind = kind, value = value))
     }
-    for (op in which(tok %in% c("'$'", "'@'", "'['", "LBB"))) {
-        expr <- s$parent_row[[op]]
+    access <- syntax_query_rows(s, r"(select(r_node(c("'$'","'@'","'['","LBB"),
+        .parent=r_node()@access)@op, op=row(op), expr=row(access)))")
+    if (is.null(access)) {
+        op <- s$order[tok[s$order] %in% c("'$'", "'@'", "'['", "LBB") & s$parent_row[s$order] > 0L]
+        access <- list(op = op, expr = s$parent_row[op])
+    }
+    for (i in seq_along(access$op)) {
+        op <- access$op[[i]]
+        expr <- access$expr[[i]]
         kids <- children(expr)
         if (tok[[op]] %in% c("'['", "LBB")) {
             args <- kids[-1L]

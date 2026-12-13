@@ -89,3 +89,40 @@ test_that("deep multi-cursor expansion stays inside the native JSON and traversa
     expect_true(ncol(q[[1L]]) <= selection_range_limit(1L))
     expect_true(q[[1L]][2L, 1L] <= 720L && q[[1L]][4L, 1L] >= 721L)
 })
+
+test_that("semantic selections bound distinct deep cursors during traversal", {
+    tokens <- paste0("value", seq_len(64L))
+    content <- paste0("x; ", strrep("(", 18L), "list(", paste(tokens, collapse = ", "), ")", strrep(")", 18L))
+    fixture <- provider_fixture(content)
+    syntax <- fixture$document$parse_data$syntax_data
+    starts <- match(tokens, syntax$text)
+    expect_false(anyNA(starts))
+    points <- lapply(starts, function(i) list(row = 0L, col = syntax$col1[[i]]))
+    limit <- selection_range_limit(points)
+    expected <- lapply(starts, function(row) {
+        parents <- integer()
+        while (row) {
+            parents <- c(parents, row)
+            row <- syntax$parent_row[[row]]
+        }
+        expect_gt(length(parents), limit)
+        chain <- NULL
+        for (i in rev(c(head(parents, limit - 1L), tail(parents, 1L)))) {
+            chain <- list(range = navigation_range(fixture$document, syntax, i), parent = chain)
+        }
+        chain
+    })
+    # An unrestricted ancestry query here would materialize all 64 paths.
+    local_mocked_bindings(syntax_query_rows = function(...) stop("unexpected ancestry query"))
+    reply <- selection_range_reply(1L, fixture$uri, fixture$workspace, fixture$document, points)
+    expect_identical(reply$result, expected)
+})
+
+test_that("semantic selections retain their chain when a shallow ancestry query exhausts", {
+    fixture <- provider_fixture(c("# header", "a + b"))
+    points <- list(list(row = 0L, col = 1L), list(row = 1L, col = 4L))
+    select <- function() selection_range_reply(1L, fixture$uri, fixture$workspace, fixture$document, points)$result
+    expected <- select()
+    local_mocked_bindings(syntax_query_rows = function(...) NULL)
+    expect_identical(select(), expected)
+})
