@@ -22,6 +22,14 @@ Request suggestions while typing a name. The editor asks the server for candidat
 
 In the first call, type `ar` and look for the local function `area`. Inside `area(`, request suggestions for its named arguments. For an installed package, try `stats::med` to see matching exports. Other contexts offer different candidates, including literal choices from parameter defaults and filenames inside `source()`. [Try argument and value completion](writing-r.html#match-arguments-as-you-type)
 
+### Package names and exports {#completion-packages}
+
+A package suggestion in an R expression includes the namespace operator. For example, accepting the package after `sta` inserts `stats::`. VS Code then opens the list of exports. Inside a package argument such as `library(package = sta)`, the suggestion inserts the plain name `stats`. [Try package completion](writing-r.html#discover-a-package-function)
+
+### Replacing a typed name {#completion-edits}
+
+Completion tells the editor which part of the R name to replace, including dots. If the cursor is in the middle of a name, editors with insert and replace modes can either keep the suffix or replace the whole name. The edit also accounts for operator spelling. Choosing `%in%` after `contains <- %in` produces `` contains <- `%in%` ``. [Try a dotted name in an R chunk](literate.html#complete-a-dotted-name)
+
 ### Fields and methods {#completion-members}
 
 In the last line, replace `draw` with `dr` and request completion. The suggestion for `draw` comes from the fields of `canvas`. Inside an empty `canvas$draw()` call, completion offers `width` and `height` from that field's function. The server can also suggest keys inside a quoted `[[` subscript and slots or properties after `@` on supported classes. [How member indexing finds candidates](member-indexing.html)
@@ -48,6 +56,16 @@ Request **Signature Help** inside a call (`textDocument/signatureHelp`). Place t
 
 For a generic, the server can use an inferred dispatch class to show method-specific parameters. For example, a call to a source S3 generic can expose different arguments for a data frame and a numeric vector. If the class is unknown, the generic's signature is still useful. [Try S3 method signatures](writing-r.html#find-the-arguments-for-an-s3-method)
 
+### Calls with backticked names {#signature-help-backticks}
+
+```r
+`label score` <- function(score, prefix = "Score") paste(prefix, score)
+`label score`(8, "Round")
+base::`%in%`(8, c(7, 8, 9))
+```
+
+Request Signature Help just after the first comma in each call. In the call to `label score`, the active parameter is `prefix`. In the qualified call to the base R operator, the signature is `` `%in%`(x, table) `` and the active parameter is `table`.
+
 ### Calling a member {#signature-help-members}
 
 Inside `canvas[["draw"]](40, 20)`, request Signature Help after the comma. As in the `$` call, the active argument is `height` because the quoted key identifies the same stored function. The server needs enough information to identify what is callable on this object. [How the server identifies a member function](member-indexing.html)
@@ -61,6 +79,8 @@ In `glue::glue("Area: {area(4, 2)}")`, request Signature Help immediately after 
 Enable parameter inlay hints in the editor to see labels beside positional arguments (`textDocument/inlayHint`). In `area(4, 2)`, look for `width =` beside `4` and `height =` beside `2`. These labels leave the source text intact. An editor that resolves a hint can show the signature and the corresponding parameter documentation (`inlayHint/resolve`).
 
 By default, the server shows labels on calls with at least two supplied arguments and for parameter names at least two characters long. Explicitly named arguments and variables already spelled like their matching parameter need no label. [Inlay hint settings](../reference/languageserver-settings.html#completion-help-and-the-outline)
+
+In a package, try keeping the `area()` declaration in a closed `R/area.R` file and its call in an open `R/report.R` file. When you reopen the project with automatic indexing, the server can read the definition for the visible call and show `width =` and `height =` without first loading every package source. [Track package indexing](navigation.html#track-package-indexing)
 
 ### Labels for member arguments {#inlay-hints-members}
 

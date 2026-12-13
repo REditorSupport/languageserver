@@ -24,6 +24,17 @@ On the `mean(scores)` line, replace `scores` with `sco` and request completion j
 
 Now place the cursor on `scores` in the prose sentence. The R server treats this occurrence as Markdown text. The same boundary applies to document YAML, Quarto `#|` option lines, and cells written in another language. Use an executable R fence (three backticks followed by `{r}`) when you want language features in a code example.
 
+### Complete a dotted name
+
+Add these lines inside the R chunk. Request completion after the final `t` and choose `scores.total`. The editor replaces the entire `scores.t` prefix, including the dot.
+
+```r
+scores.total <- sum(scores)
+scores.t
+```
+
+To try completion in the middle of a name, change the last line to `scores.tmp` and put the cursor just after the `t`. Accept `scores.total` in your editor’s **replace** mode to replace the whole name. An editor using **insert** mode keeps the `mp` after the cursor. [How completion selects the text to replace](provider-assistance.html#completion-edits)
+
 ## Format a chunk
 
 With the default styler backend installed, select just the `scores<-c(3,7,8)` line and choose **Format Selection**. It becomes `scores <- c(3, 7, 8)`. Keep both ends of the selection inside the same R chunk, leaving the opening and closing fences outside it. Use separate selections for chunks separated by prose. [Diagnostics and formatting](diagnostics-formatting.html)

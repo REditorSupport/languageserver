@@ -13,6 +13,8 @@ An embedded editor requests `textDocument/diagnostic` for the open buffer. The s
 
 Open **Quick Fix** at the spacing finding and choose **Add spaces around `+`**. For `textDocument/codeAction`, the server uses the diagnostics and selection the editor sends. It can offer a direct fix, a `# nolint` suppression, or, when the editor requests **Fix All**, compatible edits for the auto-fixable lintr findings it supplied. [Apply or suppress a finding](editing-actions.html#fix-or-suppress-a-diagnostic)
 
+A spacing fix can still appear when the server cannot read another file in the same package. For a binding such as `total <- 2 + 3`, **Inline local variable** can require the server to check whether another package source file redefines `+`. [Track package indexing](navigation.html#track-package-indexing)
+
 Select an expression inside a function and open **Refactor** to extract it into a local variable. A selection of complete statements can be extracted into a nested function, with parameters for inputs and a return value for a local binding used later. **Inline local variable** is offered for a single assignment and use when the edit preserves the value and when it is evaluated. [Extract a function](editing-actions.html#extract-a-function) · [Inline a variable](editing-actions.html#inline-a-local-variable)
 
 ## Execute command {#execute-command}

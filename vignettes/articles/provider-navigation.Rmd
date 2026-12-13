@@ -95,7 +95,7 @@ Open Incoming Calls on the `meter` list's `read` method. The server groups its t
 
 ## CodeLens {#code-lens}
 
-Enable **CodeLens** in your editor to display call counts above source functions. The editor requests lens positions with `textDocument/codeLens` and can resolve a displayed count with `codeLens/resolve`. Each matched call site counts once. In VS Code, click a nonzero count to inspect the call locations. [Call-count walkthrough](navigation.html#read-call-counts-with-codelens)
+Enable **CodeLens** in your editor to display call counts above source functions. The editor requests lens positions with `textDocument/codeLens` and can resolve a displayed count with `codeLens/resolve`. Each matched call site counts once. In a package with automatic indexing, the count for an ordinary function can include callers in closed files. The server checks the files that might call that function and can leave unrelated ones unloaded. In VS Code, click a nonzero count to inspect the call locations. [Call-count walkthrough](navigation.html#read-call-counts-with-codelens)
 
 ### Count calls to one member {#code-lens-members}
 

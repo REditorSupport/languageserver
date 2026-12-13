@@ -13,7 +13,8 @@
 
 - Completion now tells the editor which text to replace. In R Markdown, accepting
   a name with a dot such as `is.na` no longer repeats the part before the dot
-  (REditorSupport/vscode-R#821).
+  (REditorSupport/vscode-R#821). Names following an infix operator such as
+  `%>%` can still complete when an older native lexer is loaded (#951).
 
 - Document highlights now wait for the current editor text after opening or
   editing a file. Clicking a lexical name can highlight its occurrences while

@@ -20,7 +20,7 @@ Meter <- R6::R6Class("Meter", public = list(
 
 ## Workspace symbols {#workspace-symbols}
 
-Use **Go to Symbol in Workspace** when you know part of a name and want to find its declaration across files. For example, save the script above and search for `Meter` from a second file. For `workspace/symbol`, the server matches names in open files and the workspace index. A query can trigger broader discovery of closed project files. Index settings control which directories and files it searches. [Workspace search and indexing](navigation.html#find-symbols-across-a-workspace)
+Use **Go to Symbol in Workspace** when you know part of a name and want to find its declaration across files. For example, save the script above and search for `Meter` from a second file. For `workspace/symbol`, the server matches names in open files and the workspace index. When you reopen a package with the default index settings, the search can return names from validated summaries of closed files. A query can also trigger discovery of additional project files. Index settings control which directories and files it searches. [Workspace search and indexing](navigation.html#find-symbols-across-a-workspace)
 
 ### Find a member by name {#workspace-symbols-members}
 
@@ -60,7 +60,7 @@ Place the cursor on `prices` in `sum(prices * 2)` and choose **Expand Selection*
 
 ## Document links {#document-links}
 
-Save `rounds.csv` in the workspace root, then use **Open Link** on the filename in `read.csv("rounds.csv")`. For `textDocument/documentLink`, the server detects quoted paths to existing regular files. For `source(file.path("R", "helpers.R"))`, it can link the entire statically known path expression to the helper. When the editor sends `documentLink/resolve`, the server checks the target still exists and is within `link_file_size_limit`, then supplies its file URI. [Follow a file link](reading-code.html#follow-a-file-link)
+Save `rounds.csv` in the workspace root, then use **Open Link** on the filename in `read.csv("rounds.csv")`. For `textDocument/documentLink`, the server detects quoted paths to existing regular files. For `source(file.path("R", "helpers.R"))`, it can link the entire statically known path expression to the helper. In a package, the server checks whether another source file redefines `source` or `file.path` before treating the call as a base R file link. When the editor sends `documentLink/resolve`, the server checks the target still exists and is within `link_file_size_limit`, then supplies its file URI. [Follow a file link](reading-code.html#follow-a-file-link)
 
 ## Document colors {#document-colors}
 

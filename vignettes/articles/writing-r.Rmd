@@ -7,13 +7,15 @@ description: "Find function arguments, inspect completion and hover help, and ex
 
 ## Discover a package function
 
-In an R file, type `stats::med` and request completion. Choose `median` and hover over it. The server looks up the installed package’s function and help. To inspect the parameters while writing a call, put the cursor after the opening parenthesis and request **Signature Help**.
+In an R file, type `sta`, request completion, and choose the package suggestion **stats::**. VS Code immediately offers the package’s exports. In another editor, request completion after `::` if the list is closed. Type `med` to narrow the list to names such as `median`. Choose `median` and finish the call below.
+
+Hover over `median` for the installed function’s help. To see its parameters, put the cursor after the opening parenthesis and request **Signature Help**.
 
 ```r
 stats::median(c(1, 5, 8), na.rm = TRUE)
 ```
 
-Package suggestions depend on the packages installed in the R library the server uses. With a long completion list, typing a few more letters narrows the results.
+On a new line, enter `library(package = sta)`, put the cursor immediately after `sta`, and choose **stats**. The result is `library(package = stats)`. A quoted argument keeps its quotes, as in `requireNamespace("stats")`. If you complete the package name before an existing `::` or `:::`, the editor keeps that operator. Package suggestions come from the R library the server uses. [Package names and exports](provider-assistance.html#completion-packages)
 
 ## Inspect a completion
 

@@ -35,5 +35,6 @@ center(</code></pre>
 | Configure the server | [Look up a setting](reference/languageserver-settings.html) or [supply a custom formatting style or backend](reference/languageserver-backends.html). |
 | Edit a glue string | [Complete a name, follow its definition, and rename it inside braces](articles/glue-expressions.html). |
 | Integrate an editor | [Connect a notebook editor to an embedded R server](articles/embedded.html). |
+| Build an R source tool | [Query R syntax](reference/syntax_query_compile.html) to find matching calls and their locations without running the code. |
 
 To check which features are available in an older installation, use the [release compatibility guide](articles/development.html#compare-feature-availability). For help matching a package that ships these guides, open `vignette("quick-start", package = "languageserver")` or `help("languageserver-settings", package = "languageserver")` in R.
