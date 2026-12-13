@@ -13,7 +13,8 @@
 
 - Completion now tells the editor which text to replace. In R Markdown, accepting
   a name with a dot such as `is.na` no longer repeats the part before the dot
-  (REditorSupport/vscode-R#821).
+  (REditorSupport/vscode-R#821). Names following an infix operator such as
+  `%>%` can still complete when an older native lexer is loaded (#951).
 
 - Document highlights now wait for the current editor text after opening or
   editing a file. Clicking a lexical name can highlight its occurrences while
@@ -244,6 +245,10 @@
 - Metadata worker time limits can be raised on slow or heavily loaded machines
   by setting the `R_LANGSVR_TIMEOUT_SCALE` environment variable to a multiplier
   greater than one. The defaults are unchanged.
+
+- The README and website now organize editor features by provider. The guides
+  show how completion, hover, navigation, and other providers use the same
+  member declarations and expressions inside glue strings.
 
 # languageserver 0.3.22
 

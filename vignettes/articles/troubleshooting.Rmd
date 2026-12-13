@@ -48,7 +48,11 @@ Run this in the R environment your editor uses.
 packageDescription("languageserver")[c("Version", "Repository", "RemoteSha")]
 ```
 
-A development build can share a version number with a CRAN release. Use the repository and commit fields, when recorded, to identify which source your editor uses. After installing an update, restart the server so it loads the new package. [Compare feature availability](development.html#compare-feature-availability)
+Compare `Version` with the package version shown in the site navigation. The fourth component in `0.3.22.9000` identifies a development build after release 0.3.22. Earlier checkouts of `master` also reported `0.3.22`. When several builds share a number, the repository and commit fields, if recorded, identify the source. After updating, restart the server so your editor loads the new package. [Compare feature availability](development.html#compare-feature-availability)
+
+## A package is slow to reopen
+
+If your editor shows indexing progress, **Indexing R workspace** reports how many file summaries the server reused. **R package metadata** tracks work on installed packages. With automatic indexing, opening a definition or asking for a method signature can load additional source files after workspace indexing finishes. To investigate a delay, enable debug logging and repeat the editor action. The log distinguishes time waiting for a worker from time spent running the request. [Track package indexing](navigation.html#track-package-indexing) · [Capture a server log](#capture-a-server-log)
 
 ## Capture a server log
 

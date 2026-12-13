@@ -9,10 +9,11 @@ The home page at `https://reditorsupport.github.io/languageserver/` starts with 
 | Server launch and host integration | The roxygen blocks on `run()` in `R/languageserver.R` and `run_embedded()` in `R/embedded.R` |
 | Settings, backends, and editor capabilities | `R/doc-settings.R`, `R/doc-backends.R`, and `R/doc-capabilities.R`. These topics appear in installed R help, CRAN and R-universe manuals, and the pkgdown reference. |
 | Installed walkthrough | `vignettes/quick-start.Rmd`, available with `vignette("quick-start", package = "languageserver")` |
-| Web guides | `vignettes/articles/*.Rmd` |
+| Provider descriptions and worked examples | `vignettes/articles/provider-*.Rmd`, linked by provider from the capabilities topic and the README |
+| Shared features and task guides | `vignettes/articles/*.Rmd`. A shared feature such as member indexing links to the relevant subsection of each provider, and each subsection links back. |
 | Homepage, navigation, and release notes | `pkgdown/index.md`, `_pkgdown.yml`, and `NEWS.md` |
 
-Use ordinary fenced R code for editor examples so building the docs preserves what readers should type. For new providers, document the protocol method, which server supports it, and a worked example. For new settings, document the typed R default and what changing it does. Regenerate the Rd files with `roxygen2::roxygenise(roclets = "rd")` and commit the source and generated help together.
+Use ordinary fenced R code for editor examples so building the docs preserves what readers should type. For new providers, describe the editor action and its behavior in R, give a worked example, and list the protocol methods in inline code. The documentation check compares both the capabilities topic and the provider guides with the registered methods. For new settings, document the typed R default and what changing it does. Regenerate the Rd files with `roxygen2::roxygenise(roclets = "rd")` and commit the source and generated help together.
 
 ## Build and check
 

@@ -62,6 +62,17 @@ code <- vapply(inline, rd_text, character(1L))
 documented <- code[code %in% methods | grepl("^([[:alpha:]]+|\\$)(/[[:alnum:]]+)+$", code)]
 check_names("LSP methods in the capabilities topic", documented, methods)
 
+# Each editor request has a provider guide. Session startup and shutdown are
+# covered in the capabilities topic, and diagnostics use different methods
+# in workspace and embedded hosts.
+articles <- list.files("vignettes/articles", "^provider-.*[.]Rmd$", full.names = TRUE)
+lines <- unlist(lapply(articles, readLines), use.names = FALSE)
+providers <- c(setdiff(requests, c("initialize", "shutdown")), "textDocument/publishDiagnostics", pull_method)
+has_guide <- vapply(providers, function(method) {
+    any(grepl(paste0("`", method, "`"), lines, fixed = TRUE))
+}, logical(1))
+check_names("Provider methods in the editor guides", providers[has_guide], providers)
+
 settings <- tools::parse_Rd("man/languageserver-settings.Rd")
 groups <- rd_nodes(settings, "\\describe")
 items <- unlist(lapply(groups, rd_nodes, tag = "\\item"), recursive = FALSE)
@@ -85,5 +96,5 @@ for (i in seq_along(items)) {
     }
 }
 cat("Checked", length(requests), "native requests,", length(notifications), "notifications,",
-    length(outgoing), "outgoing messages, embedded pull diagnostics and refresh, and",
-    length(defaults), "setting defaults.\n")
+    length(outgoing), "outgoing messages, embedded pull diagnostics and refresh,",
+    length(providers), "provider methods in the editor guides, and", length(defaults), "setting defaults.\n")

@@ -4,36 +4,37 @@
 \alias{languageserver-capabilities}
 \title{Editor features and language server providers}
 \description{
-Choose an editor action below to see an R example. The workspace server started by
+Choose a provider below for its editor action, the R code it understands, and a worked example. The workspace server started by
 \code{\link[=run]{run()}} uses the capabilities negotiated with your editor. For open documents in an
 embedded host, see the features of \code{\link[=run_embedded]{run_embedded()}} below. To check a different
 package version, \href{https://reditorsupport.github.io/languageserver/articles/development.html#compare-feature-availability}{compare feature availability}.
 }
 \section{Which editor features can I use?}{
-For features built on these providers, see the guides to \href{https://reditorsupport.github.io/languageserver/articles/data-analysis.html}{data frames and Polars},
+Several providers use the same R source information. See \href{https://reditorsupport.github.io/languageserver/articles/member-indexing.html}{member indexing},
+\href{https://reditorsupport.github.io/languageserver/articles/glue-expressions.html}{R expressions in glue strings},
+\href{https://reditorsupport.github.io/languageserver/articles/data-analysis.html}{data frames and Polars},
 \href{https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html}{classes and methods},
 \href{https://reditorsupport.github.io/languageserver/articles/roxygen-type-hints.html}{roxygen type hints},
 and \href{https://reditorsupport.github.io/languageserver/articles/literate.html}{R Markdown and Quarto}.
 \subsection{Write and read R}{
 \itemize{
-\item \href{https://reditorsupport.github.io/languageserver/articles/writing-r.html}{Complete a name, argument, value, or member} and
-\href{https://reditorsupport.github.io/languageserver/articles/writing-r.html#inspect-a-completion}{inspect the selected suggestion}.
-\code{textDocument/completion}, \code{completionItem/resolve}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/writing-r.html#inspect-a-completion}{Hover over a symbol for its definition, signature, or documentation}.
-\code{textDocument/hover}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/writing-r.html#match-arguments-as-you-type}{See a call's signature and active parameter}.
-\code{textDocument/signatureHelp}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/reading-code.html#show-parameter-hints}{Show parameter names beside arguments and inspect a hint}.
-\code{textDocument/inlayHint}, \code{inlayHint/resolve}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/reading-code.html#highlight-a-symbol}{Highlight occurrences of the symbol under the cursor}.
-\code{textDocument/documentHighlight}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/reading-code.html#read-semantic-highlighting}{Color code by its role in R},
-across a file, after edits, or in a range. \code{textDocument/semanticTokens/full},
-\code{textDocument/semanticTokens/full/delta}, \code{textDocument/semanticTokens/range}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/reading-code.html#edit-a-color}{Show a swatch and choose a new color literal}.
-\code{textDocument/documentColor}, \code{textDocument/colorPresentation}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/reading-code.html#see-values-while-debugging}{See variable values beside the source during a debugging session}.
-\code{textDocument/inlineValue}.
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-assistance.html#completion}{Completion}.
+Suggest names, arguments, and members (\code{textDocument/completion}), then inspect a suggestion (\code{completionItem/resolve}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-assistance.html#hover}{Hover}.
+Read the signature, value, or help for the binding under the cursor (\code{textDocument/hover}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-assistance.html#signature-help}{Signature Help}.
+Show a call's signature and active parameter (\code{textDocument/signatureHelp}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-assistance.html#inlay-hints}{Inlay hints}.
+Label positional arguments and inspect their parameter help (\code{textDocument/inlayHint}, \code{inlayHint/resolve}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-document.html#document-highlights}{Document highlights}.
+Highlight occurrences of a binding in the current buffer (\code{textDocument/documentHighlight}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-document.html#semantic-tokens}{Semantic tokens}.
+Color R code by role across a file, after edits, or within a range
+(\code{textDocument/semanticTokens/full}, \code{textDocument/semanticTokens/full/delta}, \code{textDocument/semanticTokens/range}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-document.html#document-colors}{Document colors}.
+Show color swatches and replace a color literal (\code{textDocument/documentColor}, \code{textDocument/colorPresentation}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-document.html#inline-values}{Inline values}.
+Identify variables the debugger can display beside the paused code (\code{textDocument/inlineValue}).
 }
 }
 
@@ -41,59 +42,59 @@ across a file, after edits, or in a range. \code{textDocument/semanticTokens/ful
 
 \if{html}{\out{<a id="development-providers"></a>}}
 \itemize{
-\item \href{https://reditorsupport.github.io/languageserver/articles/reading-code.html#navigate-the-outline}{Open the outline and jump to a section or declaration}.
-\code{textDocument/documentSymbol}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/navigation.html#find-symbols-across-a-workspace}{Search for symbols across the workspace}.
-\code{workspace/symbol}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/navigation.html#follow-a-function-into-another-file}{Go to a source definition}.
-\code{textDocument/definition}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html#open-the-type-or-implementation}{Go to the source class of an object}.
-\code{textDocument/typeDefinition}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html#open-the-type-or-implementation}{Go to the selected implementation of a generic}.
-\code{textDocument/implementation}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/navigation.html#generated-package-definitions}{Inspect a generated definition for an installed package function}.
-\code{workspace/textDocumentContent}. The server can request
-\code{workspace/textDocumentContent/refresh} when the content changes.
-\item \href{https://reditorsupport.github.io/languageserver/articles/navigation.html#find-references-and-rename-a-binding}{Find references to a binding}.
-\code{textDocument/references}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/navigation.html#inspect-incoming-and-outgoing-calls}{Discover callers and callees in Call Hierarchy}.
-\code{textDocument/prepareCallHierarchy}, \code{callHierarchy/incomingCalls},
-\code{callHierarchy/outgoingCalls}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/navigation.html#read-call-counts-with-codelens}{Show and open a call-count CodeLens}.
-\code{textDocument/codeLens}, \code{codeLens/resolve}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/classes-and-methods.html#browse-a-type-hierarchy}{Browse parent and child classes in Type Hierarchy}.
-\code{textDocument/prepareTypeHierarchy}, \code{typeHierarchy/supertypes},
-\code{typeHierarchy/subtypes}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/reading-code.html#follow-a-file-link}{Detect a file link and open its target}.
-\code{textDocument/documentLink}, \code{documentLink/resolve}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/reading-code.html#fold-code-and-expand-a-selection}{Fold code or progressively expand a selection}.
-\code{textDocument/foldingRange}, \code{textDocument/selectionRange}.
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-document.html#document-symbols}{Document symbols}.
+Jump to a section or declaration from the outline (\code{textDocument/documentSymbol}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-document.html#workspace-symbols}{Workspace symbols}.
+Search for declarations across a project (\code{workspace/symbol}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#definition}{Go to Definition}.
+Locate the declaration of a binding or member (\code{textDocument/definition}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#type-definition}{Go to Type Definition}.
+Open the source class for an object (\code{textDocument/typeDefinition}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#implementation}{Go to Implementation}.
+Open the method selected for a generic call (\code{textDocument/implementation}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#generated-definitions}{Generated package definitions}.
+Read installed function source in a virtual document (\code{workspace/textDocumentContent}).
+The server can request \code{workspace/textDocumentContent/refresh} when its content changes.
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#references}{Find References}.
+List uses of the selected binding (\code{textDocument/references}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#call-hierarchy}{Call hierarchy}.
+Explore callers and callees (\code{textDocument/prepareCallHierarchy}, \code{callHierarchy/incomingCalls}, \code{callHierarchy/outgoingCalls}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#code-lens}{CodeLens}.
+Show and open call counts above functions (\code{textDocument/codeLens}, \code{codeLens/resolve}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#type-hierarchy}{Type hierarchy}.
+Browse parent and child classes (\code{textDocument/prepareTypeHierarchy}, \code{typeHierarchy/supertypes}, \code{typeHierarchy/subtypes}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-document.html#document-links}{Document links}.
+Open a linked file (\code{textDocument/documentLink}, \code{documentLink/resolve}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-document.html#folding-ranges}{Folding ranges}.
+Collapse code or document sections (\code{textDocument/foldingRange}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-document.html#selection-ranges}{Selection ranges}.
+Grow a selection through enclosing expressions (\code{textDocument/selectionRange}).
 }
 }
 
 \subsection{Change code}{
 \itemize{
-\item \href{https://reditorsupport.github.io/languageserver/articles/navigation.html#find-references-and-rename-a-binding}{Check a rename target and update its uses}.
-\code{textDocument/prepareRename}, \code{textDocument/rename}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/reading-code.html#link-a-parameter-to-its-documentation}{Edit a roxygen parameter tag and its formal together}.
-\code{textDocument/linkedEditingRange}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/editing-actions.html}{Fix or suppress a finding, Fix All, extract, or inline code}.
-\code{textDocument/codeAction}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/editing-actions.html#open-refactoring-help}{Open the refactoring guide from a code-action menu}.
-\code{workspace/executeCommand} with client support for \code{window/showDocument}.
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-navigation.html#rename}{Rename}.
+Check a rename target and update its uses (\code{textDocument/prepareRename}, \code{textDocument/rename}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-editing.html#linked-editing}{Linked editing}.
+Edit a roxygen parameter tag and its formal together (\code{textDocument/linkedEditingRange}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-editing.html#code-actions}{Code actions}.
+Fix or suppress a finding, apply Fix All, extract code, or inline a variable (\code{textDocument/codeAction}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-editing.html#execute-command}{Execute command}.
+Open refactoring help from the code-action menu (\code{workspace/executeCommand} with client support for \code{window/showDocument}).
 }
 }
 
 \subsection{Diagnose and format}{
 \itemize{
-\item \href{https://reditorsupport.github.io/languageserver/articles/diagnostics-formatting.html#read-a-lint-finding}{See lint findings in the buffer or the Problems list}.
-The server sends \code{textDocument/publishDiagnostics} to the editor.
-\item \href{https://reditorsupport.github.io/languageserver/articles/diagnostics-formatting.html}{Format an entire document}.
-\code{textDocument/formatting}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/diagnostics-formatting.html#format-one-or-more-selections}{Format a selection or multiple disjoint selections}.
-\code{textDocument/rangeFormatting}, \code{textDocument/rangesFormatting}.
-\item \href{https://reditorsupport.github.io/languageserver/articles/diagnostics-formatting.html#format-as-you-type}{Format while typing}.
-\code{textDocument/onTypeFormatting}.
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-editing.html#diagnostics}{Diagnostics}.
+Receive findings in the buffer and Problems list (\code{textDocument/publishDiagnostics}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-editing.html#document-formatting}{Document formatting}.
+Format an entire file (\code{textDocument/formatting}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-editing.html#range-formatting}{Range formatting}.
+Format one selection or several disjoint selections (\code{textDocument/rangeFormatting}, \code{textDocument/rangesFormatting}).
+\item \href{https://reditorsupport.github.io/languageserver/articles/provider-editing.html#on-type-formatting}{On-type formatting}.
+Format as you type a trigger character (\code{textDocument/onTypeFormatting}).
 }
 }
 }
@@ -104,8 +105,8 @@ and exchanges JSON-RPC strings with its editor. The host reads the response to
 \code{initialize} to discover which capabilities this server advertises.
 \itemize{
 \item \strong{Reading and writing.} Completion and item resolution, hover, Signature Help,
-document symbols and highlights, folding, and full-document semantic tokens are
-available. Embedded hosts use full token requests for semantic highlighting.
+document symbols and highlights, folding, and selection ranges are available.
+Embedded hosts can request semantic tokens for the full document or a range.
 \item \strong{Navigation and editing.} Go to Definition, Find References, and Rename use open
 documents in the same workspace folder. A client can negotiate generated read-only
 package definitions and Prepare Rename. A rename that could affect closed files needs
@@ -160,7 +161,7 @@ server's R profile and restart it. \href{https://reditorsupport.github.io/langua
 URL can show a documentation link in the refactoring menu. \href{https://reditorsupport.github.io/languageserver/articles/navigation.html}{Navigation and refactoring}
 \item \strong{Glue highlighting.} An editor that supports
 \code{workspace/semanticTokens/refresh} can recolor already-open documents when you change
-glue highlighting settings. \href{https://reditorsupport.github.io/languageserver/articles/development.html#edit-r-inside-a-glue-string}{Glue templates}
+glue highlighting settings. \href{https://reditorsupport.github.io/languageserver/articles/glue-expressions.html}{Glue templates}
 }
 }
 
