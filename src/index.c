@@ -30,7 +30,7 @@ static void collect_statements(SEXP node, SEXP ref, SEXP srcref, int keep_refs, 
         }
     }
     if (TYPEOF(node) == LANGSXP && CAR(node) == R_BraceSymbol && CDR(node) != R_NilValue) {
-        SEXP nested = keep_refs ? Rf_getAttrib(node, srcref) : R_NilValue;
+        SEXP nested = PROTECT(keep_refs ? Rf_getAttrib(node, srcref) : R_NilValue);
         /* A computed call to `{` need not have source references for the
          * arguments. Retain the whole call when child ranges are unavailable. */
         if (!keep_refs || (TYPEOF(nested) == VECSXP && XLENGTH(nested) == Rf_length(node))) {
@@ -40,8 +40,10 @@ static void collect_statements(SEXP node, SEXP ref, SEXP srcref, int keep_refs, 
                 collect_statements(CAR(args), keep_refs ? VECTOR_ELT(nested, i) : R_NilValue,
                     srcref, keep_refs, gaps, statements, refs, count);
             }
+            UNPROTECT(1);
             return;
         }
+        UNPROTECT(1);
     }
     if (incomplete) return;
     if (statements != R_NilValue) {
@@ -63,7 +65,7 @@ SEXP top_level_statements_c(SEXP expressions, SEXP gaps) {
     }
     if (i == n) return expressions;
     SEXP srcref = Rf_install("srcref");
-    SEXP original = Rf_getAttrib(expressions, srcref);
+    SEXP original = PROTECT(Rf_getAttrib(expressions, srcref));
     int keep_refs = TYPEOF(original) == VECSXP && XLENGTH(original) == n;
     R_xlen_t count = i;
     for (; i < n; ++i) {
@@ -78,6 +80,6 @@ SEXP top_level_statements_c(SEXP expressions, SEXP gaps) {
             srcref, keep_refs, gaps, statements, refs, &count);
     }
     if (keep_refs) Rf_setAttrib(statements, srcref, refs);
-    UNPROTECT(2);
+    UNPROTECT(3);
     return statements;
 }

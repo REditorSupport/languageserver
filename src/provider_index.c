@@ -130,11 +130,12 @@ static int *code_predecessors(provider_tree *tree) {
 }
 
 static SEXP provider_rows(const int *rows, int n, int offset) {
-    SEXP result = Rf_allocVector(INTSXP, n);
+    SEXP result = PROTECT(Rf_allocVector(INTSXP, n));
     for (int i = 0; i < n; i++) {
         if ((i & 16383) == 0) R_CheckUserInterrupt();
         INTEGER(result)[i] = rows[i] + offset;
     }
+    UNPROTECT(1);
     return result;
 }
 

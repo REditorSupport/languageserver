@@ -76,7 +76,6 @@ typedef struct {
     QuerySnapshot *snapshot;
     Instruction *program, *tests;
     Value *args;
-    SEXP prepared_owner;
     double remaining;
     unsigned int ticks;
     /* Row zero is valid, so hash slots contain the row number plus one. */
@@ -550,20 +549,20 @@ static void free_prepared(SEXP handle) {
     R_ClearExternalPtr(handle);
 }
 
-static Prepared *prepared_query(SEXP vm, SEXP cache, int portable, Machine *m) {
+static SEXP prepared_query(SEXP vm, SEXP cache, int portable, Machine *m) {
     if (TYPEOF(cache) != ENVSXP) Rf_error("Expected process-local query cache");
     /* Only the owning VM is retained. R copy-on-modify invalidates the key
      * when the caller edits its code, constants, parameter types or captures. */
     SEXP key = Rf_install("native_plans");
 #if R_VERSION >= R_Version(4, 5, 0)
-    SEXP entries = R_getVarEx(key,cache,FALSE,R_NilValue);
+    SEXP entries = PROTECT(R_getVarEx(key,cache,FALSE,R_NilValue));
 #else
-    SEXP entries = Rf_findVarInFrame(cache,key);
+    SEXP entries = PROTECT(Rf_findVarInFrame(cache,key));
 #endif
     if (TYPEOF(entries) != VECSXP || XLENGTH(entries) != PLAN_CACHE_SLOTS) {
+        UNPROTECT(1);
         entries = PROTECT(Rf_allocVector(VECSXP,PLAN_CACHE_SLOTS));
         Rf_defineVar(key,entries,cache);
-        UNPROTECT(1);
     }
     uint32_t which = mix((uint32_t)((uintptr_t)vm >> 4) + (uint32_t)portable);
     int first = (which % (PLAN_CACHE_SLOTS/PLAN_CACHE_WAYS))*PLAN_CACHE_WAYS;
@@ -577,8 +576,8 @@ static Prepared *prepared_query(SEXP vm, SEXP cache, int portable, Machine *m) {
             SET_VECTOR_ELT(entries,i,VECTOR_ELT(entries,first));
             SET_VECTOR_ELT(entries,first,handle);
         }
-        m->prepared_owner = handle;
-        return p;
+        UNPROTECT(1);
+        return handle;
     }
     SEXP code = plan_field(vm,"code"), pool = plan_field(vm,"pool"), tests = plan_field(vm,"tests");
     SEXP signature = plan_field(vm,"signature"), params = plan_field(vm,"params"), projection = plan_field(vm,"projection");
@@ -606,27 +605,24 @@ static Prepared *prepared_query(SEXP vm, SEXP cache, int portable, Machine *m) {
     decode_tests(m,tests,pool,signature);
     for (int i = first+PLAN_CACHE_WAYS-1; i > first; i--) SET_VECTOR_ELT(entries,i,VECTOR_ELT(entries,i-1));
     SET_VECTOR_ELT(entries,first,handle);
-    m->prepared_owner = handle;
-    UNPROTECT(1);
-    return p;
+    UNPROTECT(2);
+    return handle;
 }
 
 static int eq_type(const char *name, int type) {
     return type == STRING ? !strcmp(name,"string") : type == BOOLEAN ? !strcmp(name,"boolean") : !strcmp(name,"number");
 }
 
-static Prepared *prepare(Machine *m, SEXP vm, SEXP params, SEXP budget, SEXP cache) {
-    Prepared *p = prepared_query(vm,cache,m->snapshot != NULL,m);
-    /* Keep the program alive for this call even if an interrupt/finalizer
-     * runs another query and evicts the entry. The matcher releases it. */
-    PROTECT(m->prepared_owner);
+static Prepared *prepare(Machine *m, SEXP owner, SEXP params, SEXP budget) {
+    Prepared *p = R_ExternalPtrAddr(owner);
+    if (!p) Rf_error("Invalid prepared query");
     m->program = p->instructions; m->tests = p->instructions+p->ncode;
     m->width = p->width; m->projection = INTEGER(p->projection);
     m->ncode = p->ncode; m->ntests = p->ntests;
     int count = Rf_length(p->signature);
     if (count) {
         if (TYPEOF(params) != VECSXP) Rf_error("Expected named query parameters");
-        SEXP names = Rf_getAttrib(params,R_NamesSymbol);
+        SEXP names = PROTECT(Rf_getAttrib(params,R_NamesSymbol));
         if (TYPEOF(names) != STRSXP || XLENGTH(names) != XLENGTH(params)) Rf_error("Expected a scalar query value");
         m->args = ALLOC(count,Value);
         for (int i = 0; i < count; i++) {
@@ -639,6 +635,7 @@ static Prepared *prepare(Machine *m, SEXP vm, SEXP params, SEXP budget, SEXP cac
             if (*type != '?' && !eq_type(type,v.type)) Rf_error("Incompatible query parameter type");
             m->args[i] = v;
         }
+        UNPROTECT(1);
     }
     /* The common typed plan was checked at decode. Unconstrained equality
      * variables must additionally agree at execution, including on empty trees. */
@@ -831,7 +828,10 @@ SEXP ls_query_match(SEXP ptr, SEXP vm, SEXP args, SEXP budget, SEXP output, SEXP
     m.n = m.snapshot->count;
     packed_layout(&p, INTEGER(VECTOR_ELT(owned,1)), m.n);
     m.first = p.first; m.next = p.next; m.last = p.last; m.ordinal = p.ordinal;
-    Prepared *plan = prepare(&m,vm,args,budget,cache);
+    /* Keep the program alive for this call even if an interrupt/finalizer
+     * runs another query and evicts the entry. */
+    SEXP owner = PROTECT(prepared_query(vm,cache,1,&m));
+    Prepared *plan = prepare(&m,owner,args,budget);
     Candidates c = candidates(m.snapshot,&p,plan->seed,plan->pool,m.args,Rf_length(plan->params));
     for (int i = c.lo; i < c.hi; i++) {
         m.root = c.ids ? c.ids[i] : i+1;
@@ -840,7 +840,7 @@ SEXP ls_query_match(SEXP ptr, SEXP vm, SEXP args, SEXP budget, SEXP output, SEXP
         if (m.exhausted) break;
     }
     SEXP result = m.exhausted ? R_NilValue : result_columns(&m, output);
-    UNPROTECT(1); /* prepared_owner */
+    UNPROTECT(1); /* owner */
     return result;
 }
 
@@ -941,11 +941,11 @@ SEXP ls_query_cached_rows(SEXP syntax, SEXP cache) {
     if (TYPEOF(cache) != ENVSXP) return ls_query_rows_index(syntax);
     SEXP key = Rf_install("native_rows"), bytes_key = Rf_install("native_row_bytes");
 #if R_VERSION >= R_Version(4, 5, 0)
-    SEXP entries = R_getVarEx(key, cache, FALSE, R_NilValue);
+    SEXP entries = PROTECT(R_getVarEx(key, cache, FALSE, R_NilValue));
 #else
-    SEXP entries = Rf_findVarInFrame(cache, key);
+    SEXP entries = PROTECT(Rf_findVarInFrame(cache, key));
 #endif
-    SEXP sizes = TYPEOF(entries) == VECSXP ? Rf_getAttrib(entries,bytes_key) : R_NilValue;
+    SEXP sizes = PROTECT(TYPEOF(entries) == VECSXP ? Rf_getAttrib(entries,bytes_key) : R_NilValue);
     SEXP cols[RAW_INPUTS];
     for (int k = 0; k < RAW_INPUTS; k++)
         cols[k] = column(syntax, raw_columns[k], k <= RAW_TEXT ? STRSXP : INTSXP, -1);
@@ -967,16 +967,17 @@ SEXP ls_query_cached_rows(SEXP syntax, SEXP cache) {
                     SET_VECTOR_ELT(entries,0,ptr);
                     REAL(sizes)[0] = bytes;
                 }
+                UNPROTECT(2);
                 return ptr;
             }
         }
     } else {
+        UNPROTECT(2);
         entries = PROTECT(Rf_allocVector(VECSXP,ROW_CACHE_ENTRIES));
         sizes = PROTECT(Rf_allocVector(REALSXP,ROW_CACHE_ENTRIES));
         memset(REAL(sizes),0,ROW_CACHE_ENTRIES*sizeof(double));
         Rf_setAttrib(entries,bytes_key,sizes);
         Rf_defineVar(key,entries,cache);
-        UNPROTECT(2);
     }
     SEXP index = PROTECT(ls_query_rows_index(syntax));
     double cost = row_index_bytes(index), retained = cost;
@@ -996,7 +997,7 @@ SEXP ls_query_cached_rows(SEXP syntax, SEXP cache) {
     }
     SET_VECTOR_ELT(entries,0,index);
     REAL(sizes)[0] = cost;
-    UNPROTECT(1);
+    UNPROTECT(3);
     return index;
 }
 
@@ -1011,7 +1012,8 @@ static SEXP match_rows(SEXP ptr, SEXP vm, SEXP args, SEXP budget, SEXP output, S
     m.original = data + ORIGINAL*n; m.parent = data + UP*n; m.first = data + FIRST*n;
     m.prev = data + PREV*n; m.next = data + NEXT*n; m.last = data + LAST*n; m.ordinal = data + ORDINAL*n;
     for (int k = 0; k < 4; k++) m.coords[k] = INTEGER(VECTOR_ELT(input, LINE1+k));
-    Prepared *plan = prepare(&m,vm,args,budget,cache);
+    SEXP owner = PROTECT(prepared_query(vm,cache,0,&m));
+    Prepared *plan = prepare(&m,owner,args,budget);
     SEXP kinds = operand(plan->seed,1);
     if (roots != R_NilValue) {
         if (TYPEOF(roots) != INTSXP) Rf_error("Expected integer root rows");
@@ -1039,7 +1041,7 @@ static SEXP match_rows(SEXP ptr, SEXP vm, SEXP args, SEXP budget, SEXP output, S
         }
     }
     SEXP result = m.exhausted ? R_NilValue : result_columns(&m,output);
-    UNPROTECT(1); /* prepared_owner */
+    UNPROTECT(1); /* owner */
     return result;
 }
 

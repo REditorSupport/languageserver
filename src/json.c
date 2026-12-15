@@ -84,33 +84,42 @@ static int array_marker(SEXP value, int *force_array) {
 #endif
     if (!attribute_count) return 1;
     if (attribute_count > 2) return 0;
-    SEXP names = Rf_getAttrib(value, R_NamesSymbol);
-    SEXP classes = Rf_getAttrib(value, R_ClassSymbol);
-    if (attribute_count != (names != R_NilValue) + (classes != R_NilValue)) return 0;
-    if (names != R_NilValue && (TYPEOF(names) != STRSXP || deferred_vector(names) ||
-            XLENGTH(names) != XLENGTH(value))) return 0;
-    if (classes == R_NilValue) return 1;
-    if (TYPEOF(classes) != STRSXP || deferred_vector(classes) || XLENGTH(classes) < 1 ||
-            STRING_ELT(classes, 0) == NA_STRING) return 0;
-    const char *class_name = CHAR(STRING_ELT(classes, 0));
-    if (strcmp(class_name, "AsIs") == 0) {
-        if (XLENGTH(classes) != 1) return 0;
-        *force_array = 1;
-    } else if (strcmp(class_name, "scalar") == 0) {
-        if (XLENGTH(value) != 1 || TYPEOF(value) == VECSXP) return 0;
-        if (XLENGTH(classes) == 2) {
-            const char *base_class = TYPEOF(value) == INTSXP ? "integer" :
-                TYPEOF(value) == REALSXP ? "numeric" :
-                TYPEOF(value) == LGLSXP ? "logical" : "character";
-            if (STRING_ELT(classes, 1) == NA_STRING ||
-                    strcmp(CHAR(STRING_ELT(classes, 1)), base_class) != 0) return 0;
-        } else if (XLENGTH(classes) != 1) {
-            return 0;
+    SEXP names = PROTECT(Rf_getAttrib(value, R_NamesSymbol));
+    SEXP classes = PROTECT(Rf_getAttrib(value, R_ClassSymbol));
+    int ok = 1;
+    if (attribute_count != (names != R_NilValue) + (classes != R_NilValue)) {
+        ok = 0;
+    } else if (names != R_NilValue && (TYPEOF(names) != STRSXP || deferred_vector(names) ||
+            XLENGTH(names) != XLENGTH(value))) {
+        ok = 0;
+    } else if (classes != R_NilValue) {
+        if (TYPEOF(classes) != STRSXP || deferred_vector(classes) || XLENGTH(classes) < 1 ||
+                STRING_ELT(classes, 0) == NA_STRING) {
+            ok = 0;
+        } else {
+            const char *class_name = CHAR(STRING_ELT(classes, 0));
+            if (strcmp(class_name, "AsIs") == 0) {
+                if (XLENGTH(classes) != 1) ok = 0;
+                else *force_array = 1;
+            } else if (strcmp(class_name, "scalar") == 0) {
+                if (XLENGTH(value) != 1 || TYPEOF(value) == VECSXP) {
+                    ok = 0;
+                } else if (XLENGTH(classes) == 2) {
+                    const char *base_class = TYPEOF(value) == INTSXP ? "integer" :
+                        TYPEOF(value) == REALSXP ? "numeric" :
+                        TYPEOF(value) == LGLSXP ? "logical" : "character";
+                    if (STRING_ELT(classes, 1) == NA_STRING ||
+                            strcmp(CHAR(STRING_ELT(classes, 1)), base_class) != 0) ok = 0;
+                } else if (XLENGTH(classes) != 1) {
+                    ok = 0;
+                }
+            } else if (!protocol_class(value, classes, class_name)) {
+                ok = 0;
+            }
         }
-    } else if (!protocol_class(value, classes, class_name)) {
-        return 0;
     }
-    return 1;
+    UNPROTECT(2);
+    return ok;
 }
 
 static int simple_names(SEXP names) {
@@ -164,19 +173,21 @@ static int measure_value(SEXP value, json_measure *measure, int depth) {
     char number[11];
 
     if (TYPEOF(value) == VECSXP) {
-        SEXP names = Rf_getAttrib(value, R_NamesSymbol);
+        SEXP names = PROTECT(Rf_getAttrib(value, R_NamesSymbol));
         int named = names != R_NilValue;
-        if (named && !simple_names(names)) return 0;
-        if (!add_size(measure, 2 + (count ? (size_t) count - 1 : 0))) return 0;
-        for (R_xlen_t i = 0; i < count; i++) {
+        int ok = 1;
+        if (named && !simple_names(names)) ok = 0;
+        else if (!add_size(measure, 2 + (count ? (size_t) count - 1 : 0))) ok = 0;
+        for (R_xlen_t i = 0; ok && i < count; i++) {
             if (named) {
                 SEXP name = STRING_ELT(names, i);
-                if (!measure_string(name, measure)) return 0;
-                if (!add_size(measure, 1)) return 0;
+                if (!measure_string(name, measure)) { ok = 0; break; }
+                if (!add_size(measure, 1)) { ok = 0; break; }
             }
-            if (!measure_value(VECTOR_ELT(value, i), measure, depth + 1)) return 0;
+            if (!measure_value(VECTOR_ELT(value, i), measure, depth + 1)) { ok = 0; break; }
         }
-        return 1;
+        UNPROTECT(1);
+        return ok;
     }
 
     if (TYPEOF(value) != LGLSXP && TYPEOF(value) != INTSXP &&
@@ -266,7 +277,7 @@ static char *write_value(SEXP value, char *out, size_t *visited) {
     }
     R_xlen_t count = XLENGTH(value);
     if (TYPEOF(value) == VECSXP) {
-        SEXP names = Rf_getAttrib(value, R_NamesSymbol);
+        SEXP names = PROTECT(Rf_getAttrib(value, R_NamesSymbol));
         int named = names != R_NilValue;
         *out++ = named ? '{' : '[';
         for (R_xlen_t i = 0; i < count; i++) {
@@ -279,6 +290,7 @@ static char *write_value(SEXP value, char *out, size_t *visited) {
             out = write_value(VECTOR_ELT(value, i), out, visited);
         }
         *out++ = named ? '}' : ']';
+        UNPROTECT(1);
         return out;
     }
     int force_array;
