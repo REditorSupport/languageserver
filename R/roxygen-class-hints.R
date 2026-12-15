@@ -294,7 +294,7 @@ member_attach_class_hints <- function(parsed, classes, row_offset, col_offset) {
     depths <- lengths(paths)
     # Several documented classes may live in one brace or call. Rebuild their
     # shared ancestors once. Each source route is bounded to 128 levels.
-    attach <- function(node, ids, depth) {
+    attach_hints <- function(node, ids, depth) {
         at <- depths[ids] == depth
         added <- NULL
         for (i in ids[at]) {
@@ -311,7 +311,7 @@ member_attach_class_hints <- function(parsed, classes, row_offset, col_offset) {
             if (length(below) == 1L) {
                 slot <- paths[[below]][[depth + 1L]]
                 if (slot <= length(node) && !is.null(node[[slot]]) && !identical(node[[slot]], quote(expr = ))) {
-                    child <- attach(node[[slot]], below, depth + 1L)
+                    child <- attach_hints(node[[slot]], below, depth + 1L)
                     node[[slot]] <- child
                     added <- c(added, attr(child, "member_type_names", exact = TRUE))
                 }
@@ -324,7 +324,7 @@ member_attach_class_hints <- function(parsed, classes, row_offset, col_offset) {
                 for (j in seq_along(groups)) {
                     slot <- as.integer(names(groups)[[j]])
                     if (identical(parts[[slot]], quote(expr = ))) next
-                    child <- attach(parts[[slot]], groups[[j]], depth + 1L)
+                    child <- attach_hints(parts[[slot]], groups[[j]], depth + 1L)
                     parts[slot] <- list(child)
                     used[j] <- list(attr(child, "member_type_names", exact = TRUE))
                 }
@@ -337,5 +337,5 @@ member_attach_class_hints <- function(parsed, classes, row_offset, col_offset) {
         if (length(added)) attr(node, "member_type_names") <- union(attr(node, "member_type_names", exact = TRUE), added)
         node
     }
-    attach(parsed, which(depths > 0L), 0L)
+    attach_hints(parsed, which(depths > 0L), 0L)
 }

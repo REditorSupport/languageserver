@@ -84,11 +84,121 @@ def main():
     expected = read_source(RUNTIME, args.runtime_archive, runtime_files)
     expected.update(read_source(GRAMMAR, args.grammar_archive, grammar_files))
 
-    stack = RUNTIME_DIR / "stack.c"
-    upstream = b"  if (!f) f = stderr;"
-    if expected[stack].count(upstream) != 1:
-        raise ValueError("Review the stack.c debug graph patch for this runtime version")
-    expected[stack] = expected[stack].replace(upstream, b"  if (!f) return false;")
+    def patch(rel_path, old, new, label):
+        if expected[rel_path].count(old) != 1:
+            raise ValueError(f"Review the {label} patch for this vendored version")
+        expected[rel_path] = expected[rel_path].replace(old, new)
+
+    patch(
+        RUNTIME_DIR / "stack.c",
+        b"  if (!f) f = stderr;",
+        b"  if (!f) return false;",
+        "stack.c debug graph",
+    )
+    patch(
+        RUNTIME_DIR / "array.h",
+        (
+            b"\n#ifdef _MSC_VER\n#pragma warning(push)\n#pragma warning(disable : 4101)\n"
+            b"#elif defined(__GNUC__) || defined(__clang__)\n#pragma GCC diagnostic push\n"
+            b'#pragma GCC diagnostic ignored "-Wunused-variable"\n#endif\n'
+        ),
+        b"",
+        "runtime array.h pragma push",
+    )
+    patch(
+        RUNTIME_DIR / "array.h",
+        (
+            b"\n#ifdef _MSC_VER\n#pragma warning(pop)\n"
+            b"#elif defined(__GNUC__) || defined(__clang__)\n#pragma GCC diagnostic pop\n#endif\n"
+        ),
+        b"",
+        "runtime array.h pragma pop",
+    )
+    patch(
+        RUNTIME_DIR / "array.h",
+        b"  memcpy(new_contents, other_contents, *self_size * element_size);",
+        b"  if (new_contents && other_size > 0) {\n    memcpy(new_contents, other_contents, *self_size * element_size);\n  }",
+        "runtime array.h assign guard",
+    )
+    patch(
+        RUNTIME_DIR / "array.h",
+        b"  char *contents = (char *)new_contents;\n  if (*size > old_end) {",
+        b"  char *contents = (char *)new_contents;\n  if (contents && *size > old_end) {",
+        "runtime array.h splice memmove guard",
+    )
+    patch(
+        RUNTIME_DIR / "array.h",
+        b"  if (new_count > 0) {\n    if (elements) {",
+        b"  if (contents && new_count > 0) {\n    if (elements) {",
+        "runtime array.h splice copy guard",
+    )
+    patch(
+        RUNTIME_DIR / "wasm_store.c",
+        (
+            b"\n#ifdef _MSC_VER\n#pragma warning(push)\n#pragma warning(disable : 4100)\n"
+            b"#elif defined(__GNUC__) || defined(__clang__)\n#pragma GCC diagnostic push\n"
+            b'#pragma GCC diagnostic ignored "-Wunused-parameter"\n#endif\n'
+        ),
+        b"",
+        "wasm_store.c pragma push",
+    )
+    patch(
+        RUNTIME_DIR / "wasm_store.c",
+        (
+            b"\n#ifdef _MSC_VER\n#pragma warning(pop)\n"
+            b"#elif defined(__GNUC__) || defined(__clang__)\n#pragma GCC diagnostic pop\n#endif\n"
+        ),
+        b"",
+        "wasm_store.c pragma pop",
+    )
+    patch(
+        GRAMMAR_DIR / "parser.c",
+        (
+            b"\n#if defined(__GNUC__) || defined(__clang__)\n"
+            b'#pragma GCC diagnostic ignored "-Wmissing-field-initializers"\n#endif\n'
+        ),
+        b"",
+        "grammar parser.c pragma",
+    )
+    parser_c = GRAMMAR_DIR / "parser.c"
+    field_map_match = re.search(
+        rb"static const TSFieldMapEntry ts_field_map_entries\[\] = \{.*?\n\};",
+        expected[parser_c],
+        re.DOTALL,
+    )
+    if field_map_match is None:
+        raise ValueError("Review the grammar parser.c field map patch for this vendored version")
+    patched_block, field_map_count = re.subn(
+        rb"(    \{field_[a-z_]+, \d+)\},",
+        rb"\1, .inherited = false},",
+        field_map_match.group(0),
+    )
+    if field_map_count == 0:
+        raise ValueError("Review the grammar parser.c field map patch for this vendored version")
+    expected[parser_c] = (
+        expected[parser_c][: field_map_match.start()]
+        + patched_block
+        + expected[parser_c][field_map_match.end() :]
+    )
+    patch(
+        GRAMMAR_DIR / "tree_sitter/array.h",
+        (
+            b"\n#ifdef _MSC_VER\n#pragma warning(push)\n#pragma warning(disable : 4101)\n"
+            b"#elif defined(__GNUC__) || defined(__clang__)\n#pragma GCC diagnostic push\n"
+            b'#pragma GCC diagnostic ignored "-Wunused-variable"\n#endif\n'
+        ),
+        b"",
+        "grammar array.h pragma push",
+    )
+    patch(
+        GRAMMAR_DIR / "tree_sitter/array.h",
+        (
+            b"\n#ifdef _MSC_VER\n#pragma warning(pop)\n"
+            b"#elif defined(__GNUC__) || defined(__clang__)\n#pragma GCC diagnostic pop\n#endif\n"
+        ),
+        b"",
+        "grammar array.h pragma pop",
+    )
 
     local = local_files()
     changes = []
