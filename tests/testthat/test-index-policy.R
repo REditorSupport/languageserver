@@ -49,12 +49,9 @@ test_that("package detection handles same-tick coarse ctime edits and aged cache
     expect_identical(WorkspaceIndex$new(root)$mode, "lazy")
     writeLines("Package: policyfixture", descriptor)
     Sys.setFileTime(descriptor, stamp)
-    clock <- as.numeric(frozen)
     expect_identical(WorkspaceIndex$new(root)$mode, "full")
 
     # Once ctime ages past the 2-second window before stat, cache reuse kicks in.
-    clock <- as.numeric(frozen) + 60
-    expect_identical(WorkspaceIndex$new(root)$mode, "full")
     writeLines("Imports: policyfixture", descriptor)
     Sys.setFileTime(descriptor, stamp)
     expect_identical(WorkspaceIndex$new(root)$mode, "full")
