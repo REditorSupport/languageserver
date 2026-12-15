@@ -160,6 +160,26 @@ def main():
         b"",
         "grammar parser.c pragma",
     )
+    parser_c = GRAMMAR_DIR / "parser.c"
+    field_map_match = re.search(
+        rb"static const TSFieldMapEntry ts_field_map_entries\[\] = \{.*?\n\};",
+        expected[parser_c],
+        re.DOTALL,
+    )
+    if field_map_match is None:
+        raise ValueError("Review the grammar parser.c field map patch for this vendored version")
+    patched_block, field_map_count = re.subn(
+        rb"(    \{field_[a-z_]+, \d+)\},",
+        rb"\1, .inherited = false},",
+        field_map_match.group(0),
+    )
+    if field_map_count == 0:
+        raise ValueError("Review the grammar parser.c field map patch for this vendored version")
+    expected[parser_c] = (
+        expected[parser_c][: field_map_match.start()]
+        + patched_block
+        + expected[parser_c][field_map_match.end() :]
+    )
     patch(
         GRAMMAR_DIR / "tree_sitter/array.h",
         (
