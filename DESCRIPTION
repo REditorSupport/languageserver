@@ -6,12 +6,25 @@ Date: 2026-12-14
 Authors@R: 
     c(person(given = "Randy",
              family = "Lai",
-             role = c("aut", "cre"),
+             role = c("aut", "cre", "cph"),
              email = "randy.cs.lai@gmail.com"),
       person(given = "Kun",
              family = "Ren",
              role = "ctb",
-             email = "mail@renkun.me"))
+             email = "mail@renkun.me"),
+      person(given = "Max",
+             family = "Brunsfeld",
+             role = "cph",
+             comment = "vendored tree-sitter runtime and headers"),
+      person(given = "tree-sitter-r authors",
+             role = "cph",
+             comment = "vendored tree-sitter-r grammar"),
+      person(given = "Unicode, Inc.",
+             role = "cph",
+             comment = "vendored tree-sitter Unicode headers"),
+      person(given = "International Business Machines Corporation",
+             role = "cph",
+             comment = "vendored ICU Unicode headers in tree-sitter"))
 Description: An implementation of the Language Server Protocol
     for R. The Language Server protocol is used by an editor client to
     integrate features like auto completion. See
