@@ -510,6 +510,34 @@ test_that("files without a change time are verified by content at worker handoff
     expect_false(reopened$has_definition("first"))
 })
 
+test_that("restoring a disk summary detects same-tick coarse ctime in-place edits", {
+    workspace_loading_settings(index_mode = "full", index_persistent_cache = TRUE)
+    frozen <- Sys.time()
+    stat <- index_file_info
+    local_mocked_bindings(index_file_info = function(paths) {
+        info <- stat(paths)
+        info$ctime[] <- frozen
+        info
+    })
+    root <- withr::local_tempdir()
+    path <- file.path(root, "target.R")
+    stamp <- as.POSIXct("2024-01-01", tz = "UTC")
+    cache <- file.path(root, "index.rds")
+    writeLines("first <- 1", path)
+    Sys.setFileTime(path, stamp)
+    original <- WorkspaceIndex$new(root, cache_path = cache)
+    original$update_path(path)
+    original$save_cache()
+
+    writeLines("other <- 2", path)
+    Sys.setFileTime(path, stamp)
+    restored <- WorkspaceIndex$new(root, cache_path = cache)
+    restored$discover()
+    expect_identical(restored$restored_count, 0L)
+    expect_identical(unname(restored$pending), path_to_uri(path))
+    expect_null(restored$summaries$get(path_to_uri(path), NULL))
+})
+
 test_that("closed parse hits reuse their own validated summary and release the parse gate", {
     workspace_loading_settings(index_mode = "full", index_persistent_cache = TRUE)
     root <- withr::local_tempdir()

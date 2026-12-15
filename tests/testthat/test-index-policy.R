@@ -19,6 +19,27 @@ test_that("auto chooses package indexing and lazy standalone indexing", {
     expect_false(WorkspaceIndex$new(root)$enabled)
 })
 
+test_that("package detection handles same-tick coarse ctime edits", {
+    policy_settings()
+    root <- withr::local_tempdir()
+    descriptor <- file.path(root, "DESCRIPTION")
+    stamp <- as.POSIXct("2024-01-01", tz = "UTC")
+    frozen <- Sys.time()
+    stat <- index_file_info
+    testthat::local_mocked_bindings(index_file_info = function(paths) {
+        info <- stat(paths)
+        info$ctime[] <- frozen
+        info
+    }, .package = "languageserver")
+    dir.create(file.path(root, "R"))
+    writeLines("Imports: policyfixture", descriptor)
+    Sys.setFileTime(descriptor, stamp)
+    expect_identical(WorkspaceIndex$new(root)$mode, "lazy")
+    writeLines("Package: policyfixture", descriptor)
+    Sys.setFileTime(descriptor, stamp)
+    expect_identical(WorkspaceIndex$new(root)$mode, "full")
+})
+
 test_that("lazy startup avoids discovery and cached unrelated summaries", {
     policy_settings(index_persistent_cache = TRUE)
     root <- withr::local_tempdir()

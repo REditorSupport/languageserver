@@ -17,6 +17,17 @@ index_file_info <- function(paths) {
     info
 }
 
+# Status-change timestamps cannot distinguish two writes inside the same
+# filesystem clock tick (for example ~15.6 ms on Windows NTFS or 1-2 s on
+# coarse filesystems). Only trust ctime alone once it has aged past a tick
+# window so any later edit is guaranteed to produce a strictly newer ctime.
+index_ctime_trustworthy <- function(ctime, observed_at = as.numeric(Sys.time())) {
+    ctime <- as.numeric(ctime)
+    length(ctime) == 1L && is.finite(ctime) &&
+        length(observed_at) == 1L && is.finite(observed_at) &&
+        (observed_at - ctime) >= 2
+}
+
 # Use the fast codec when the running R supports it. Older R installations
 # write gzip; readRDS detects either stream on compatible versions.
 workspace_cache_connection <- local({
@@ -80,7 +91,10 @@ index_summary_current <- function(summary, size, mtime, ctime) {
     if (is.na(size) || !identical(as.numeric(size), summary$size)) return(FALSE)
     if (!is.null(summary$ctime)) {
         if (!identical(as.numeric(mtime), summary$mtime)) return(FALSE)
-        if (is.finite(summary$ctime) && is.finite(ctime)) return(identical(as.numeric(ctime), summary$ctime))
+        if (is.finite(summary$ctime) && is.finite(ctime)) {
+            if (!identical(as.numeric(ctime), summary$ctime)) return(FALSE)
+            if (!isFALSE(summary$stat_trustworthy) && index_ctime_trustworthy(ctime)) return(TRUE)
+        }
     }
     content <- tryCatch(read_text_lines(summary$path), error = function(e) NULL)
     !is.null(content) && identical(get_content_hash(content), summary$content_hash)
@@ -89,10 +103,14 @@ index_summary_current <- function(summary, size, mtime, ctime) {
 index_cache_match <- function(summary, file) {
     if (is.null(summary) || !identical(file$path, summary$path) ||
             !index_summary_current(summary, file$size, file$mtime, file$ctime)) return(NULL)
+    trustworthy <- index_ctime_trustworthy(file$ctime)
     if (!identical(summary$ctime, file$ctime)) {
         summary$mtime <- file$mtime
         summary$ctime <- file$ctime
+        summary$stat_trustworthy <- trustworthy
         summary$cache_upgrade <- TRUE
+    } else if (isFALSE(summary$stat_trustworthy) && trustworthy) {
+        summary$stat_trustworthy <- TRUE
     }
     summary
 }
@@ -117,11 +135,15 @@ index_is_package <- local({
         if (is.na(info$size) || isTRUE(info$isdir) || info$size > 65536L) return(FALSE)
         identity <- info[c("size", "mtime", "ctime")]
         previous <- get0(root, cached, inherits = FALSE)
-        if (is.finite(info$ctime[[1L]]) && identical(previous$identity, identity)) return(previous$package)
+        if (isTRUE(previous$trustworthy) && index_ctime_trustworthy(info$ctime[[1L]]) &&
+                identical(previous$identity, identity)) {
+            return(previous$package)
+        }
         value <- tryCatch(read.dcf(path, fields = "Package"), error = function(e) NULL)
         package <- !is.null(value) && nrow(value) == 1L && !is.na(value[[1L]]) && nzchar(value[[1L]])
+        trustworthy <- index_ctime_trustworthy(info$ctime[[1L]])
         if (length(cached) >= 64L) rm(list = ls(cached, all.names = TRUE), envir = cached)
-        assign(root, list(identity = identity, package = package), envir = cached)
+        assign(root, list(identity = identity, package = package, trustworthy = trustworthy), envir = cached)
         package
     }
 })
@@ -623,6 +645,11 @@ index_shallow_summary <- function(path, content, workspace_root, metadata = NULL
         size = as.numeric(size),
         mtime = as.numeric(mtime),
         ctime = if (is.data.frame(metadata) && nrow(metadata)) as.numeric(metadata$ctime[[1L]]) else NA_real_,
+        stat_trustworthy = if (is.data.frame(metadata) && nrow(metadata)) {
+            index_ctime_trustworthy(metadata$ctime[[1L]])
+        } else {
+            FALSE
+        },
         content_hash = get_content_hash(content),
         has_type_hints = length(hint_names) > 0L,
         roxygen_uri = if (!identical(hint_uri, uri)) hint_uri,
