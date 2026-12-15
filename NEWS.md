@@ -1,4 +1,4 @@
-# languageserver (development version)
+# languageserver 0.3.23
 
 - Signature help recognizes backticked function names, including calls such as
   ``base::`%in%`(1, 1:10)``.
