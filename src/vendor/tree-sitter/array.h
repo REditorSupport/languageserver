@@ -13,14 +13,6 @@ extern "C" {
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable : 4101)
-#elif defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-variable"
-#endif
-
 #define Array(T)       \
   struct {             \
     T *contents;       \
@@ -229,7 +221,9 @@ static inline void *_array__assign(void* self_contents, uint32_t *self_size, uin
                                  const void *other_contents, uint32_t other_size, size_t element_size) {
   void *new_contents = _array__reserve(self_contents, self_capacity, element_size, other_size);
   *self_size = other_size;
-  memcpy(new_contents, other_contents, *self_size * element_size);
+  if (new_contents && other_size > 0) {
+    memcpy(new_contents, other_contents, *self_size * element_size);
+  }
   return new_contents;
 }
 
@@ -271,14 +265,14 @@ static inline void *_array__splice(void *self_contents, uint32_t *size, uint32_t
   void *new_contents = _array__reserve(self_contents, capacity, element_size, new_size);
 
   char *contents = (char *)new_contents;
-  if (*size > old_end) {
+  if (contents && *size > old_end) {
     memmove(
       contents + new_end * element_size,
       contents + old_end * element_size,
       (*size - old_end) * element_size
     );
   }
-  if (new_count > 0) {
+  if (contents && new_count > 0) {
     if (elements) {
       memcpy(
         (contents + index * element_size),
@@ -322,12 +316,6 @@ static inline void *_array__splice(void *self_contents, uint32_t *size, uint32_t
 /// Helper macro for the `_sorted_by` routines below. This takes the left (existing)
 /// parameter by reference in order to work with the generic sorting function above.
 #define _compare_int(a, b) ((int)*(a) - (int)(b))
-
-#ifdef _MSC_VER
-#pragma warning(pop)
-#elif defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
 
 #ifdef __cplusplus
 }

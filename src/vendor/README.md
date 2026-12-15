@@ -1,6 +1,6 @@
 # Tree-sitter sources
 
-The native build uses the parser, tree and cursor portions of tree-sitter and the generated R parser and external scanner. All sources build with the package's C compiler. The local change to `stack.c` returns false when the debug graph printer has no output stream. Allocation goes through R's checked allocator.
+The native build uses the parser, tree and cursor portions of tree-sitter and the generated R parser and external scanner. All sources build with the package's C compiler. Local CRAN-compatibility patches return false from `stack.c` when the debug graph printer has no output stream, guard NULL pointers in `array.h` (`_array__assign` and `_array__splice`) against GCC LTO `-Wstringop-overflow`, and strip diagnostic-suppression pragmas from the vendored headers and parsers. Allocation goes through R's checked allocator.
 
 From the repository root, run the following to download the pinned release archives, verify their SHA-256 digests, and compare the vendored sources and license notices byte for byte.
 

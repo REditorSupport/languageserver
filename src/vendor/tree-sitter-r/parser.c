@@ -1,9 +1,5 @@
 #include "tree_sitter/parser.h"
 
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
-#endif
-
 #define LANGUAGE_VERSION 14
 #define STATE_COUNT 2112
 #define LARGE_STATE_COUNT 405
