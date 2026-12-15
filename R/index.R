@@ -1,7 +1,9 @@
-# Schema 31 records status-change time on Windows as well as POSIX.
-index_cache_version <- 31L
+# Schema 32 records only non-racy status-change times on Windows and POSIX.
+index_cache_version <- 32L
 
-index_file_info <- function(paths) {
+index_now <- function() as.numeric(Sys.time())
+
+index_raw_file_info <- function(paths) {
     info <- file.info(paths, extra_cols = FALSE)
     if (.Platform$OS.type == "windows" && length(paths)) {
         # Keep base R's exact mtime for callers comparing workspace and disk
@@ -13,6 +15,22 @@ index_file_info <- function(paths) {
         # its change time is unavailable.
         ctime[!is.finite(ctime) | ctime <= 0 | native$type %in% "symlink"] <- NA_real_
         info$ctime <- .POSIXct(ctime)
+    }
+    info
+}
+
+# Status-change timestamps cannot distinguish two writes inside the same
+# filesystem clock tick (for example ~15.6 ms on Windows NTFS or 1-2 s on
+# coarse filesystems). Mask recently changed ctime values to NA_real_ so
+# callers verify content until the timestamp has aged past a tick window.
+index_file_info <- function(paths) {
+    observed_at <- index_now()
+    info <- index_raw_file_info(paths)
+    if (nrow(info)) {
+        ctime <- as.numeric(info$ctime)
+        valid_now <- is.numeric(observed_at) && length(observed_at) == 1L && is.finite(observed_at)
+        racy <- if (valid_now) is.finite(ctime) & (observed_at - ctime) < 2 else is.finite(ctime)
+        if (any(racy)) info$ctime[racy] <- .POSIXct(NA_real_)
     }
     info
 }
@@ -47,7 +65,7 @@ index_cache_entries <- function(path, root) {
     if (is.null(path) || !file.exists(path)) return(NULL)
     saved <- tryCatch(readRDS(path), error = function(e) NULL)
     if (!is.list(saved) || !is.integer(saved$version) ||
-            !isTRUE(saved$version %in% c(29L, 30L, index_cache_version)) ||
+            !isTRUE(saved$version %in% c(29L, 30L, 31L, index_cache_version)) ||
             !identical(saved$root, root) || !is.list(saved$summaries)) return(NULL)
     if (!is.null(saved$settings) && !identical(saved$settings, index_cache_settings())) return(NULL)
     # Older caches have no setting provenance. Migrate only default hint
@@ -66,8 +84,9 @@ index_cache_entries <- function(path, root) {
     }, logical(1L))
     entries <- saved$summaries[keep]
     if (!identical(saved$version, index_cache_version)) {
-        # Older snapshots may carry a creation time or a stat taken after a
-        # delayed parse. Verify the source before adopting today's stamp.
+        # Older snapshots may carry a creation time, a stat taken after a
+        # delayed parse, or a same-tick status-change time. Verify the source
+        # before adopting today's stamp.
         entries <- lapply(entries, function(s) {
             s$ctime <- NULL
             s

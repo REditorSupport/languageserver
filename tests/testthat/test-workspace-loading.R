@@ -361,6 +361,7 @@ test_that("legacy package loading yields and preserves editor buffers", {
 
 test_that("reopen accepts unchanged snapshots without resaving or reindexing them", {
     workspace_loading_settings(index_mode = "full", index_persistent_cache = TRUE)
+    local_mocked_bindings(index_now = function() as.numeric(Sys.time()) + 60)
     root <- withr::local_tempdir()
     path <- file.path(root, c("unchanged.R", "changed.R"))
     for (f in path) writeLines("first <- 1", f)
@@ -461,16 +462,22 @@ test_that("restoring a disk summary detects an in-place edit with the original s
     }
     reopen()
 
-    # A schema-30 entry could have received today's stamp from a delayed
-    # parse of yesterday's source. Only the content can certify that entry.
-    old <- readRDS(cache)
-    old$version <- 30L
-    old$summaries <- lapply(old$summaries, function(s) {
-        s$ctime <- as.numeric(index_file_info(s$path)$ctime[[1L]])
-        s
+    # Schema 30/31 entries could carry a creation time, delayed-parse stat, or
+    # same-tick ctime. Only the content can certify them before upgrading.
+    local({
+        local_mocked_bindings(index_now = function() as.numeric(Sys.time()) + 60)
+        for (legacy_version in c(30L, 31L)) {
+            old <- readRDS(cache)
+            old$version <- legacy_version
+            old$summaries <- lapply(old$summaries, function(s) {
+                s$ctime <- as.numeric(index_file_info(s$path)$ctime[[1L]])
+                s
+            })
+            expect_true(all(vapply(old$summaries, function(s) is.finite(s$ctime), logical(1L))))
+            saveRDS(old, cache)
+            reopen()
+        }
     })
-    saveRDS(old, cache)
-    reopen()
 })
 
 test_that("files without a change time are verified by content at worker handoff", {
@@ -510,8 +517,108 @@ test_that("files without a change time are verified by content at worker handoff
     expect_false(reopened$has_definition("first"))
 })
 
+test_that("restoring a disk summary detects same-tick coarse ctime edits and promotes once aged", {
+    workspace_loading_settings(index_mode = "full", index_persistent_cache = TRUE)
+    frozen <- as.POSIXct("2026-01-01 00:00:00", tz = "UTC")
+    clock <- as.numeric(frozen)
+    raw_stat <- index_raw_file_info
+    local_mocked_bindings(
+        index_now = function() clock,
+        index_raw_file_info = function(paths) {
+            info <- raw_stat(paths)
+            info$ctime[] <- frozen
+            info
+        }
+    )
+    root <- withr::local_tempdir()
+    path <- file.path(root, "target.R")
+    stamp <- as.POSIXct("2024-01-01", tz = "UTC")
+    cache <- file.path(root, "index.rds")
+    writeLines("first <- 1", path)
+    Sys.setFileTime(path, stamp)
+    original <- WorkspaceIndex$new(root, cache_path = cache)
+    original$update_path(path)
+    original$save_cache()
+    expect_true(is.na(original$summaries$get(path_to_uri(path))$ctime))
+
+    # Same-tick edit with identical size and mtime is rejected even after clock ages.
+    writeLines("other <- 2", path)
+    Sys.setFileTime(path, stamp)
+    clock <- as.numeric(frozen) + 60
+    restored <- WorkspaceIndex$new(root, cache_path = cache)
+    restored$discover()
+    expect_identical(restored$restored_count, 0L)
+    expect_identical(unname(restored$pending), path_to_uri(path))
+    expect_null(restored$summaries$get(path_to_uri(path), NULL))
+
+    # Save a fresh racy summary, advance the clock, and verify one-time promotion
+    # persists finite ctime so subsequent clean reopens skip re-hashing.
+    clock <- as.numeric(frozen)
+    fresh <- WorkspaceIndex$new(root, cache_path = cache)
+    fresh$update_path(path)
+    fresh$save_cache()
+    expect_true(is.na(readRDS(cache)$summaries[[1L]]$ctime))
+
+    clock <- as.numeric(frozen) + 60
+    promoted <- WorkspaceIndex$new(root, cache_path = cache)
+    promoted$discover()
+    expect_identical(promoted$restored_count, 1L)
+    expect_true(promoted$cache_dirty)
+    expect_true(is.finite(promoted$summaries$get(path_to_uri(path))$ctime))
+    promoted$checkpoint_cache()
+    expect_true(is.finite(readRDS(cache)$summaries[[1L]]$ctime))
+
+    local_mocked_bindings(read_text_lines = function(...) stop("unexpected content read on aged cache"))
+    warm <- WorkspaceIndex$new(root, cache_path = cache)
+    warm$discover()
+    expect_identical(warm$restored_count, 1L)
+    expect_false(warm$cache_dirty)
+})
+
+test_that("index_worker_batch captures racy observation time before slow parsing", {
+    workspace_loading_settings(index_mode = "full", index_persistent_cache = TRUE)
+    frozen <- as.POSIXct("2026-01-01 00:00:00", tz = "UTC")
+    clock <- as.numeric(frozen)
+    raw_stat <- index_raw_file_info
+    shallow <- index_shallow_summary
+    root <- withr::local_tempdir()
+    path <- file.path(root, "target.R")
+    stamp <- as.POSIXct("2024-01-01", tz = "UTC")
+    writeLines("first <- 1", path)
+    Sys.setFileTime(path, stamp)
+    local_mocked_bindings(
+        index_now = function() clock,
+        index_raw_file_info = function(paths) {
+            info <- raw_stat(paths)
+            info$ctime[] <- frozen
+            info
+        },
+        index_shallow_summary = function(...) {
+            # Simulate a same-tick edit while parsing takes longer than 2 seconds.
+            writeLines("other <- 2", path)
+            Sys.setFileTime(path, stamp)
+            clock <<- as.numeric(frozen) + 60
+            shallow(...)
+        }
+    )
+    key <- paste0("racy-worker-test-", basename(root))
+    withr::defer(index_worker_release(key))
+    res <- index_worker_batch(
+        key = key,
+        root = index_normalize_path(root),
+        updates = list(),
+        requests = list(list(uri = path_to_uri(path), path = index_normalize_path(path))),
+        bootstrap = TRUE,
+        max_file_bytes = 1024L * 1024L,
+        time_budget_ms = Inf
+    )
+    expect_true(isTRUE(res$retry[[1L]]))
+    expect_null(res$summaries[[1L]])
+})
+
 test_that("closed parse hits reuse their own validated summary and release the parse gate", {
     workspace_loading_settings(index_mode = "full", index_persistent_cache = TRUE)
+    local_mocked_bindings(index_now = function() as.numeric(Sys.time()) + 60)
     root <- withr::local_tempdir()
     file <- file.path(root, "entry.R")
     lines <- "source('helper.R')"

@@ -19,6 +19,44 @@ test_that("auto chooses package indexing and lazy standalone indexing", {
     expect_false(WorkspaceIndex$new(root)$enabled)
 })
 
+test_that("package detection handles same-tick coarse ctime edits and aged cache hits", {
+    policy_settings()
+    root <- withr::local_tempdir()
+    descriptor <- file.path(root, "DESCRIPTION")
+    stamp <- as.POSIXct("2024-01-01", tz = "UTC")
+    frozen <- as.POSIXct("2026-01-01 00:00:00", tz = "UTC")
+    clock <- as.numeric(frozen)
+    raw_stat <- index_raw_file_info
+    advance_after_stat <- FALSE
+    testthat::local_mocked_bindings(
+        index_now = function() clock,
+        index_raw_file_info = function(paths) {
+            info <- raw_stat(paths)
+            info$ctime[] <- frozen
+            if (advance_after_stat) {
+                clock <<- as.numeric(frozen) + 60
+                advance_after_stat <<- FALSE
+            }
+            info
+        },
+        .package = "languageserver"
+    )
+    dir.create(file.path(root, "R"))
+    writeLines("Imports: policyfixture", descriptor)
+    Sys.setFileTime(descriptor, stamp)
+    # Advancing the clock after stat (e.g., slow read.dcf) must not trust a racy ctime.
+    advance_after_stat <- TRUE
+    expect_identical(WorkspaceIndex$new(root)$mode, "lazy")
+    writeLines("Package: policyfixture", descriptor)
+    Sys.setFileTime(descriptor, stamp)
+    expect_identical(WorkspaceIndex$new(root)$mode, "full")
+
+    # Once ctime ages past the 2-second window before stat, cache reuse kicks in.
+    writeLines("Imports: policyfixture", descriptor)
+    Sys.setFileTime(descriptor, stamp)
+    expect_identical(WorkspaceIndex$new(root)$mode, "full")
+})
+
 test_that("lazy startup avoids discovery and cached unrelated summaries", {
     policy_settings(index_persistent_cache = TRUE)
     root <- withr::local_tempdir()

@@ -453,6 +453,8 @@ test_that("unaccepted discovery tails preserve changed buffers and revalidate di
 
 test_that("warm checkpoints reuse only disk summaries accepted by the foreground", {
     discovery_worker_settings(index_persistent_cache = TRUE)
+    now <- as.numeric(Sys.time())
+    testthat::local_mocked_bindings(index_now = function() now, .package = "languageserver")
     root <- withr::local_tempdir()
     paths <- file.path(root, paste0(letters[1:6], ".R"))
     uris <- unname(vapply(paths, path_to_uri, ""))
