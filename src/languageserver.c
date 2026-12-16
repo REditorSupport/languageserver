@@ -50,6 +50,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"ls_query_match_rows", (DL_FUNC) &ls_query_match_rows, 7},
     {"ls_query_snapshot_tree", (DL_FUNC) &ls_query_snapshot_tree, 1},
     {"ls_query_snapshot_r", (DL_FUNC) &ls_query_snapshot_r, 2},
+    {"ls_query_accepted_r", (DL_FUNC) &ls_query_accepted_r, 2},
     {"ls_query_index", (DL_FUNC) &ls_query_index, 1},
     {"ls_query_match", (DL_FUNC) &ls_query_match, 6},
     {"ls_tree_new", (DL_FUNC) &ls_tree_new, 1},
@@ -59,6 +60,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"ls_tree_ready", (DL_FUNC) &ls_tree_ready, 1},
     {"ls_tree_edit", (DL_FUNC) &ls_tree_edit, 4},
     {"ls_tree_cursor", (DL_FUNC) &ls_tree_cursor, 2},
+    {"ls_tree_byte_offset", (DL_FUNC) &ls_tree_byte_offset, 2},
     {"ls_tree_body_statement", (DL_FUNC) &ls_tree_body_statement, 2},
     {"ls_tree_structure", (DL_FUNC) &ls_tree_structure, 1},
 

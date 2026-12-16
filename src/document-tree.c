@@ -161,6 +161,16 @@ static bool read_point(const DocumentTree *doc, SEXP value, TSPoint *point, uint
     return true;
 }
 
+/* Map an edited document point to the query VM's chunk-local UTF-8 offset
+ * using the same line-start table maintained by incremental edits. */
+SEXP ls_tree_byte_offset(SEXP ptr, SEXP value) {
+    DocumentTree *doc = get_document(ptr);
+    TSPoint point;
+    uint32_t byte;
+    if (!doc || !read_point(doc, value, &point, &byte)) return R_NilValue;
+    return Rf_ScalarInteger((int) byte);
+}
+
 SEXP ls_tree_edit(SEXP ptr, SEXP from, SEXP to, SEXP replacement) {
     DocumentTree *doc = get_document(ptr);
     TSInputEdit edit;

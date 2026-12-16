@@ -47,6 +47,8 @@ properties are computed in C after deduplicating underlying capture tuples.
 Ordering uses earliest matching root then captured nodes, all in preorder.
 Distinct occurrences of the same spelling stay distinct.
 
+The [declarative package manifest](language-spec/README.md#structural-queries-and-named-operands-syntax1) can use portable query text to select events and capture operands. The manifest also declares package ownership, dispatch and semantic effects.
+
 ## Internal concrete queries
 
 The concrete `r_node()` vocabulary addresses the full accepted parse data,

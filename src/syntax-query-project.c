@@ -28,12 +28,12 @@ typedef struct {
 } Raw;
 typedef struct { int parent, start, end, spelling; Kind kind; Field field; } Row;
 typedef struct {
-    bool ts;
+    bool ts, accepted;
     const char *src, *error;
     int bytes, count, capacity;
     Raw *raw;
     Row *rows;
-    int *children;
+    int *children, *origins;
 } Context;
 
 static bool eq(const char *a, const char *b) { return strcmp(a, b) == 0; }
@@ -49,7 +49,9 @@ static int emit(Context *c, int parent, Field field, Kind kind, int start, int e
     return id;
 }
 static int node(Context *c, int row, int parent, Field field, Kind kind, int spelling) {
-    return emit(c, parent, field, kind, c->raw[row].start, c->raw[row].end, spelling);
+    int id = emit(c, parent, field, kind, c->raw[row].start, c->raw[row].end, spelling);
+    if (id && c->origins) c->origins[id] = row;
+    return id;
 }
 static bool r_expr(const char *kind) { return eq(kind, "expr") || eq(kind, "expr_or_assign_or_help"); }
 static void visit(Context *c, int row, int parent, Field field, int depth);
@@ -201,7 +203,14 @@ static void r_visit(Context *c, int row, int parent, Field field, int depth) {
         return;
     }
     if (!r_expr(k) || !n) { c->error = "unsupported R node"; return; }
-    if (n == 1) { visit(c,items[0],parent,field,depth+1); return; }
+    if (n == 1) {
+        int id = c->count+1;
+        visit(c,items[0],parent,field,depth+1);
+        /* R binding indexes address the outer expr around a leaf. Preserve
+         * that identity directly even when token and expr have equal spans. */
+        if (c->origins && !c->error && c->count >= id) c->origins[id] = row;
+        return;
+    }
     int a = items[0], b = items[1], last = items[n-1];
     const char *first = c->raw[a].kind;
     if (eq(first,"FUNCTION") || text_is(c,a,"\\")) {
@@ -256,7 +265,7 @@ static Boundaries r_columns(Context *c) {
     int lines = 1, extra = 0;
     for (int i = 0; i < c->bytes; i++) {
         if (c->src[i] == '\n') lines++;
-        else if (c->src[i] == '\t') extra += 7;
+        else if (!c->accepted && c->src[i] == '\t') extra += 7;
     }
     Boundaries b = {(int*)R_alloc(lines+1,sizeof(int)), (int*)R_alloc(c->bytes+extra+1,sizeof(int)), lines, 0};
     b.lines[0] = b.map[0] = 0;
@@ -269,7 +278,7 @@ static Boundaries r_columns(Context *c) {
             b.lines[++line] = b.length;
             column = 0;
         } else {
-            if (ch == '\t') {
+            if (!c->accepted && ch == '\t') {
                 int padding = 7 - column % 8;
                 column += padding;
                 while (padding--) b.map[++b.length] = -1;
@@ -414,18 +423,37 @@ static SEXP project_rows(Context c, int *parents, int n) {
     }
     c.capacity = n*2+2 < MAX_ROWS ? n*2+2 : MAX_ROWS;
     c.rows = (Row*)R_alloc(c.capacity+1,sizeof(Row));
+    if (c.accepted) {
+        c.origins = (int*)R_alloc(c.capacity+1,sizeof(int));
+        memset(c.origins,0,(c.capacity+1)*sizeof(int));
+    }
     int root = emit(&c,0,ROOT,PROGRAM,0,c.bytes,0);
     Raw *program = &c.raw[c.ts ? 1 : 0];
     for (int i = 0; i < program->count && !c.error; i++)
         visit(&c,c.children[program->first+i],root,QUERY_BODY,0);
     if (c.error) return Rf_mkString(c.error);
-    return own_snapshot(&c);
+    if (!c.accepted) return own_snapshot(&c);
+    /* Only the accepted-R adapter exposes this private correspondence.
+     * Public portable captures remain local to their snapshot. */
+    SEXP out = PROTECT(Rf_allocVector(VECSXP,3));
+    SET_VECTOR_ELT(out,0,own_snapshot(&c));
+    SEXP rows = PROTECT(Rf_allocVector(INTSXP,c.count));
+    SEXP spellings = PROTECT(Rf_allocVector(INTSXP,c.count));
+    for (int i = 1; i <= c.count; i++) {
+        INTEGER(rows)[i-1] = c.origins[i];
+        INTEGER(spellings)[i-1] = c.rows[i].spelling;
+    }
+    SET_VECTOR_ELT(out,1,rows);
+    SET_VECTOR_ELT(out,2,spellings);
+    UNPROTECT(3);
+    return out;
 }
 
-SEXP ls_query_snapshot_r(SEXP source, SEXP data) {
+static SEXP snapshot_r(SEXP source, SEXP data, bool accepted) {
     if (TYPEOF(source) != STRSXP || XLENGTH(source) != 1 || STRING_ELT(source, 0) == NA_STRING)
         return Rf_mkString("expected source text");
     Context c = {0};
+    c.accepted = accepted;
     c.src = Rf_translateCharUTF8(STRING_ELT(source, 0));
     size_t bytes = strlen(c.src);
     if (bytes > MAX_BYTES) return Rf_mkString("source byte budget");
@@ -440,6 +468,10 @@ SEXP ls_query_snapshot_r(SEXP source, SEXP data) {
     if (!read_r(&c, data, parents, n)) return Rf_mkString(c.error ? c.error : "invalid parse data");
     return project_rows(c, parents, n);
 }
+
+SEXP ls_query_snapshot_r(SEXP source, SEXP data) { return snapshot_r(source,data,false); }
+
+SEXP ls_query_accepted_r(SEXP source, SEXP data) { return snapshot_r(source,data,true); }
 
 typedef struct { TSTreeCursor cursor; Context *ctx; int *parents; int total, visited; } CursorProjection;
 static void close_cursor(void *data) {

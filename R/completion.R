@@ -1702,15 +1702,24 @@ completion_namespace_access <- function(document, point) {
 #' @returns (`Response`) Completion items and an indication of whether the list is incomplete.
 #' @noRd
 completion_reply <- function(id, uri, workspace, document, point, capabilities, embedded = FALSE,
-    namespace = if (!embedded) completion_namespace_access(document, point), pending_namespaces = FALSE) {
+    namespace = if (!embedded) completion_namespace_access(document, point), pending_namespaces = FALSE, extensions = TRUE) {
     context <- if (!embedded && is.null(namespace)) glue_cursor_context(document, point, workspace)
     if (!is.null(context)) return(glue_completion_reply(id, uri, workspace, context, capabilities))
+    if (!embedded && is.null(namespace) && extensions && !isFALSE(lsp_settings$get("package_semantics")) &&
+            !length(lsp_settings$extension_providers)) {
+        result <- spec_completion(workspace, document, point, capabilities)
+        if (!is.null(result)) return(Response$new(id, result = result))
+    }
     if (is.null(namespace) && !check_scope(uri, document, point) &&
             (!isTRUE(lsp_settings$get("member_completion")) || is.null(member_cursor(document, point)))) {
         packages <- completion_quoted_packages(document, point, workspace)
         if (!is.null(packages)) return(Response$new(id, result = packages))
         paths <- source_path_completion(document, point, workspace)
         if (!is.null(paths)) return(Response$new(id, result = paths))
+        if (extensions && length(lsp_settings$extension_providers) && check_r_region(document, point)) {
+            site <- extension_analyze_site(workspace, document, point, lsp_settings$extension_providers)
+            if (!is.null(site)) return(Response$new(id, result = extension_completion_result(site)))
+        }
         quoted <- if (isTRUE(lsp_settings$get("member_completion")) && check_r_region(document, point)) {
             member_call_arguments(uri, workspace, document, point, "", document$detect_call(point, signature = TRUE), quoted = TRUE)
         }
