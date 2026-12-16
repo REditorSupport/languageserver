@@ -1,5 +1,3 @@
-skip_on_cran()
-
 test_that("auto chooses package indexing and lazy standalone indexing", {
     policy_settings()
     root <- withr::local_tempdir()
@@ -58,6 +56,8 @@ test_that("package detection handles same-tick coarse ctime edits and aged cache
     Sys.setFileTime(descriptor, stamp)
     expect_identical(WorkspaceIndex$new(root)$mode, "full")
 })
+
+skip_on_cran()
 
 test_that("lazy startup avoids discovery and cached unrelated summaries", {
     policy_settings(index_persistent_cache = TRUE)

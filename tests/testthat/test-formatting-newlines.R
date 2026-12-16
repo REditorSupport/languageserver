@@ -1,5 +1,3 @@
-skip_on_cran()
-
 skip_if_not_installed("styler", "1.5.1")
 
 newline_formatting_result <- function(content, row = length(content) - 1L,
@@ -40,6 +38,8 @@ test_that("Enter still indents bare headers when styling is unavailable", {
     literal <- c('if ("first', "inside)", "")
     expect_identical(newline_formatting_result(literal)$content, literal)
 })
+
+skip_on_cran()
 
 test_that("Enter preserves manual line breaks in complete and incomplete calls", {
     complete <- newline_formatting_result(c("tibble(a = 1:10, b = 2:11,", " )"))

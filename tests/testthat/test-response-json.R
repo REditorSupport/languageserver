@@ -1,5 +1,3 @@
-skip_on_cran()
-
 reference_response_json <- function(payload) {
     jsonlite::toJSON(payload, auto_unbox = TRUE, null = "null", force = TRUE)
 }
