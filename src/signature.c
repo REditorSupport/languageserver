@@ -90,6 +90,8 @@ static void signature_call_scan_line(signature_call_cache *cache,
                 special = 1;
                 continue;
             }
+            /* Outside literals, \( starts a shorthand function's formal list. */
+            if (ch == '\\' && text[i + 1] == '(') continue;
             if (ch == '%') {
                 special = strchr(text + i + 1, '%') != NULL;
                 cache->operator_col = current_col;

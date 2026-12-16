@@ -23,6 +23,22 @@ test_that("Enter indents bare headers without introducing delimiters", {
     }
 })
 
+test_that("Enter still indents bare headers when styling is unavailable", {
+    local_mocked_bindings(style_text = function(...) NULL)
+    indent <- text_edit(range(position(1L, 0L), position(1L, 0L)), "    ")
+    for (header in c("if (TRUE)", "while (TRUE)", "for (i in 1:3)", "f <- function(x)", "f <- \\(x)")) {
+        expect_equal(newline_formatting_result(c(header, ""))$edits, list(indent))
+    }
+
+    header <- c("outer <- function() {", "    f <- function(", "        x = list(1)) # body")
+    expect_equal(newline_formatting_result(c(header, ""))$content, c(header, "        "))
+    for (line in c("f(x)", "if (TRUE) f(x)", "foo.if(x)", "`if`(x)", "'if (TRUE)'", "x <- 1 # if (TRUE)")) {
+        expect_length(newline_formatting_result(c(line, ""))$edits, 0L)
+    }
+    literal <- c('if ("first', "inside)", "")
+    expect_identical(newline_formatting_result(literal)$content, literal)
+})
+
 test_that("Enter preserves manual line breaks in complete and incomplete calls", {
     complete <- newline_formatting_result(c("tibble(a = 1:10, b = 2:11,", " )"))
     expect_equal(complete$content, c("tibble(a = 1:10, b = 2:11,", ")"))
