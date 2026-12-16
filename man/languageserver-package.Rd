@@ -27,16 +27,20 @@ Useful links:
 
 }
 \author{
-\strong{Maintainer}: Randy Lai \email{randy.cs.lai@gmail.com}
+\strong{Maintainer}: Randy Lai \email{randy.cs.lai@gmail.com} [copyright holder]
 
 Authors:
 \itemize{
-  \item Randy Lai \email{randy.cs.lai@gmail.com}
+  \item Randy Lai \email{randy.cs.lai@gmail.com} [copyright holder]
 }
 
 Other contributors:
 \itemize{
   \item Kun Ren \email{mail@renkun.me} [contributor]
+  \item Max Brunsfeld (vendored tree-sitter runtime and headers) [copyright holder]
+  \item tree-sitter-r authors (vendored tree-sitter-r grammar) [copyright holder]
+  \item Unicode, Inc. (vendored tree-sitter Unicode headers) [copyright holder]
+  \item International Business Machines Corporation (vendored ICU Unicode headers in tree-sitter) [copyright holder]
 }
 
 }
