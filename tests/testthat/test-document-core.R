@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("Document changes handle whole files and multiline replacements", {
     uri <- "file:///document-core.R"
     document <- Document$new(uri, version = 1L, content = c("one", "two", "three"))

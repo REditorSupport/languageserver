@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("restored viewport hints load the owners of ordinary and member calls", {
     root <- withr::local_tempdir()
     dir.create(file.path(root, "R"))

@@ -1,3 +1,5 @@
+skip_on_cran()
+
 tree_provider_server <- function(fixture) {
     server <- new.env(parent = emptyenv())
     server$get_workspace <- function(...) fixture$workspace

@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("S4 references isolate source scopes, ordinary shadows, and ambiguous registrations", {
     root <- index_normalize_path(withr::local_tempdir())
     w <- Workspace$new(root)

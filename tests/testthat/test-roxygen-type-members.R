@@ -1,3 +1,5 @@
+skip_on_cran()
+
 hinted_members <- function(fixture, row, prefix) {
     point <- list(row = row, col = nchar(prefix))
     items <- member_completion(fixture$uri, fixture$workspace, fixture$document, point, TRUE, 200L)

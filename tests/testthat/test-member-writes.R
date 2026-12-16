@@ -1,3 +1,5 @@
+skip_on_cran()
+
 member_write_receiver <- function(lines, receiver = "box", local = FALSE, incomplete = FALSE) {
     query <- paste0(receiver, if (incomplete) "$fun(" else "$fun()")
     content <- c(lines, query)

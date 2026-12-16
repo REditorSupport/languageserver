@@ -1,3 +1,5 @@
+skip_on_cran()
+
 # These cases exercise aggregate references between out-of-root open buffers.
 # Give each client an empty workspace so global rename requests do not scan
 # the installed test suite.

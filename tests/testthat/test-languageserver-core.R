@@ -1,3 +1,5 @@
+skip_on_cran()
+
 BareLanguageServer <- R6::R6Class(
     "BareLanguageServer",
     inherit = LanguageServer,

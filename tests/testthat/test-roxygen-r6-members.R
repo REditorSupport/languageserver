@@ -1,3 +1,5 @@
+skip_on_cran()
+
 r6_doc_members <- function(lines) {
     row <- grep("@@", lines, fixed = TRUE)
     col <- regexpr("@@", lines[[row]], fixed = TRUE)[[1L]] - 1L

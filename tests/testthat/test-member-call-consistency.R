@@ -1,3 +1,5 @@
+skip_on_cran()
+
 member_consistency_probe <- function(code, line, provider, snapshots = list()) {
     cursor <- regexpr("|", line, fixed = TRUE)[[1L]]
     stopifnot(cursor > 0L)

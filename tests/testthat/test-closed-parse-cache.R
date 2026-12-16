@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("closed disk parses reuse native query-derived records across fresh reads", {
     root <- withr::local_tempdir()
     dir.create(file.path(root, "R"))

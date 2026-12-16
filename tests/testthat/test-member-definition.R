@@ -1,3 +1,5 @@
+skip_on_cran()
+
 member_definition_test <- function(fixture, row, member) {
     line <- fixture$document$line0(row)
     point <- list(row = row, col = as.integer(regexpr(member, line, fixed = TRUE)[[1L]]))

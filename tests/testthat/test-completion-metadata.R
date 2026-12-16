@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("Completion providers use precomputed document indexes", {
     fixture <- provider_fixture(c(
         "xvar0 <- rnorm(10)",

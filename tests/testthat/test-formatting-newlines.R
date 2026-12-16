@@ -39,6 +39,8 @@ test_that("Enter still indents bare headers when styling is unavailable", {
     expect_identical(newline_formatting_result(literal)$content, literal)
 })
 
+skip_on_cran()
+
 test_that("Enter preserves manual line breaks in complete and incomplete calls", {
     complete <- newline_formatting_result(c("tibble(a = 1:10, b = 2:11,", " )"))
     expect_equal(complete$content, c("tibble(a = 1:10, b = 2:11,", ")"))

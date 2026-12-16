@@ -1,3 +1,5 @@
+skip_on_cran()
+
 refactor_test_range <- function(content, row, text) {
     start <- regexpr(text, content[[row + 1L]], fixed = TRUE)[[1L]] - 1L
     stopifnot(start >= 0L)

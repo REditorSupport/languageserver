@@ -1,3 +1,5 @@
+skip_on_cran()
+
 skip_if_not_installed("lintr", "3.3.0.1")
 
 test_that("diagnostics use nested configuration for saved and new buffers", {

@@ -1,3 +1,5 @@
+skip_on_cran()
+
 WorkspaceProgressServer <- R6::R6Class("WorkspaceProgressServer",
     inherit = LanguageServer,
     private = list(finalize = function() NULL),

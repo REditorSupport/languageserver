@@ -1,3 +1,5 @@
+skip_on_cran()
+
 analysis_s3_fixture <- local({
     state <- new.env(parent = emptyenv())
     function(content) {

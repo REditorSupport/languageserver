@@ -1,3 +1,5 @@
+skip_on_cran()
+
 shared_task_fixture <- function(key = "packages", callback = function(...) NULL,
     error = function(...) NULL, valid = function() TRUE, cacheable = function(...) TRUE,
     refresh = FALSE, delay = 0, current = NULL, invalidated = NULL, settled = NULL) {

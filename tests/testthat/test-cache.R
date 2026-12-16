@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("ByteLruCache is byte bounded and refreshes recency", {
     cache <- ByteLruCache$new(max_bytes = 10000, max_entries = 2L)
     cache$set("first", 1L)

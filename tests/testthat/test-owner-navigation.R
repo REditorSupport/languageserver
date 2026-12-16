@@ -1,3 +1,5 @@
+skip_on_cran()
+
 owner_reply <- function(f, fun, row, text, ...) {
     col <- regexpr(text, f$document$line0(row), fixed = TRUE)[[1L]]
     stopifnot(col > 0L)

@@ -1,3 +1,5 @@
+skip_on_cran()
+
 inherited_member_fixture <- function(lines, uri = "file:///inherited-members.R", workspace = NULL) {
     if (is.null(workspace)) workspace <- Workspace$new(NULL)
     doc <- Document$new(uri, language = "r", version = 1L, content = lines)

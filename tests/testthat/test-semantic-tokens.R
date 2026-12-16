@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("Unicode columns are converted once per line with scalar-equivalent positions", {
     alpha <- intToUtf8(0x03b1)
     content <- c(paste0('"', intToUtf8(0x1f600), '"; ', alpha, " <- 1; ", alpha, " + ", alpha), "plain <- plain", "é <- é")

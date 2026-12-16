@@ -1,3 +1,5 @@
+skip_on_cran()
+
 class_scope_fixture <- function(before, after = character(), token = "") {
     content <- c(before, paste0("  ", token), after)
     fixture <- provider_fixture(content)

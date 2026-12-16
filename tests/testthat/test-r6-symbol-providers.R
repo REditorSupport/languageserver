@@ -1,3 +1,5 @@
+skip_on_cran()
+
 r6_symbol_fixture <- function(lines, language = "r") {
     fixture <- provider_fixture(lines)
     if (language != "r") {

@@ -1,3 +1,5 @@
+skip_on_cran()
+
 binding_cache_fixture <- function(possible = TRUE) {
     index <- member_generic_index("step <- function(label = NULL) self")
     index$package <- "bindingfixture"

@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("member lookup follows visible literal source calls and the current target buffer", {
     root <- index_normalize_path(withr::local_tempdir())
     workspace <- Workspace$new(root)

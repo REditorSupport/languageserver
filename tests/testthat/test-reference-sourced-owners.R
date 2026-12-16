@@ -1,3 +1,5 @@
+skip_on_cran()
+
 source_owner_workspace <- function(scripts) {
     root <- index_normalize_path(withr::local_tempdir(.local_envir = parent.frame()))
     workspace <- Workspace$new(root)

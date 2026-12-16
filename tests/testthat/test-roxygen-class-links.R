@@ -1,3 +1,5 @@
+skip_on_cran()
+
 local_advisory_hints <- function() {
     old <- lsp_settings$get("roxygen_advisory_type_hints")
     withr::defer(lsp_settings$set("roxygen_advisory_type_hints", old), envir = parent.frame())

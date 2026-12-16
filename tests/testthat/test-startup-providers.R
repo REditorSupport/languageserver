@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("open-document providers remain available during package discovery and peer preparation", {
     policy_settings(diagnostics = FALSE)
     root <- withr::local_tempdir()

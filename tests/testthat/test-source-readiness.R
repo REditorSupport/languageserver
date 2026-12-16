@@ -1,3 +1,5 @@
+skip_on_cran()
+
 source_read_settings <- function(...) {
     values <- utils::modifyList(list(index_mode = "auto", index_persistent_cache = FALSE, diagnostics = FALSE), list(...))
     old <- stats::setNames(lapply(names(values), lsp_settings$get), names(values))

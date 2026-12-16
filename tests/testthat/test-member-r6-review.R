@@ -1,3 +1,5 @@
+skip_on_cran()
+
 r6_review_snapshot <- function(object) {
     ns <- new.env(parent = baseenv())
     ns$object <- object

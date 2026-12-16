@@ -1,3 +1,5 @@
+skip_on_cran()
+
 inherit_fixture <- function(code) {
     f <- provider_fixture(code)
     hints <- f$document$parse_data$member_data$type_hints

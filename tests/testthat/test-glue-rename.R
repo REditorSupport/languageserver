@@ -1,3 +1,5 @@
+skip_on_cran()
+
 glue_rename_lines <- function(content, line, col, new_name) {
     fixture <- provider_fixture(content)
     point <- list(row = line, col = col)

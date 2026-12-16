@@ -57,6 +57,8 @@ test_that("package detection handles same-tick coarse ctime edits and aged cache
     expect_identical(WorkspaceIndex$new(root)$mode, "full")
 })
 
+skip_on_cran()
+
 test_that("lazy startup avoids discovery and cached unrelated summaries", {
     policy_settings(index_persistent_cache = TRUE)
     root <- withr::local_tempdir()

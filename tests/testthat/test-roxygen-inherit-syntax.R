@@ -1,3 +1,5 @@
+skip_on_cran()
+
 inherit_syntax_index <- function(lines, uri = "file:///topics.R", row_offset = 0L, col_offset = 0L) {
     parsed <- parse(text = normalize_parse_content(lines), keep.source = TRUE)
     member_roxygen_type_index(lines, utils::getParseData(parsed), row_offset = row_offset,

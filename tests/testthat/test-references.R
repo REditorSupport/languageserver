@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("reference index distinguishes lexical and package scopes", {
     fixture <- provider_fixture(c(
         "value <- 1",

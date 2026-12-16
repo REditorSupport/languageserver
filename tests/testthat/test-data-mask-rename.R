@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("Rename keeps the outer binding, data.table columns and data-mask pronouns separate", {
     f <- provider_fixture(c(
         "v <- 99L",

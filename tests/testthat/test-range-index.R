@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("indexed viewport providers agree with XML for nested and Unicode calls", {
     content <- c(
         'label <- "\U0001f600"; target(éclair, βeta)',

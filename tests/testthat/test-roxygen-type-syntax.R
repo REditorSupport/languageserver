@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("type hints use a leading code span with nominal alternatives", {
     hints <- roxygen_type_block(c(
         "#' @param x,y (`Pipeline | pkg::Frame | Pipeline`) Input.",

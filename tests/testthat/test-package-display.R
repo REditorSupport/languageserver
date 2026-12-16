@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("automatic code actions keep closed package sources on demand", {
     root <- withr::local_tempdir()
     dir.create(file.path(root, "R"))

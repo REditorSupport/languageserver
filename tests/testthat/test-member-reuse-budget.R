@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("Package preparation reuses unchanged models and refreshes changed dependencies", {
     revisions <- c(cachefixture = 1L, dependencyfixture = 1L)
     prepared <- character()
