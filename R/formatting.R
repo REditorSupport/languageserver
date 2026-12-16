@@ -104,6 +104,32 @@ cancel_formatting_requests <- function(self, uri = NULL, id = NULL,
     invisible(NULL)
 }
 
+# A closing parenthesis can finish a control or function header whose body
+# will start on the next line. Use the R region's lexer to find its opener.
+formatting_header_row <- function(document, row, start_line) {
+    if (row < start_line - 1L) return(NULL)
+    line <- document$line0(row)
+    if (!grepl(")", line, fixed = TRUE)) return(NULL)
+    bounds <- c(start_line - 1L, row)
+    if (grepl("#", line, fixed = TRUE)) line <- document_uncomment_lines(document, row, bounds = bounds)
+    line <- trimws(line, which = "right")
+    if (!endsWith(line, ")")) return(NULL)
+
+    end <- nchar(line)
+    open <- document_open_bracket(document, list(row = row, col = end - 1L), bounds)
+    if (open[[2L]] != "(") return(NULL)
+    location <- open[[1L]]
+    # A ')' inside a multiline literal leaves the enclosing bracket open.
+    after <- document_open_bracket(document, list(row = row, col = end), bounds)
+    if (identical(after[[1L]], location)) return(NULL)
+
+    head <- document_call_callee(document, list(row = location[[1L]], col = location[[2L]]))
+    if (is.null(head) || head$row < start_line - 1L) return(NULL)
+    token <- document$find_token(head$row, head$col, forward = FALSE)$token
+    if (token %in% c("if", "while", "for", "function") ||
+            substr(document$line0(head$row), head$col, head$col) == "\\") head$row
+}
+
 #' Return a conservative indentation-only edit
 #' @inheritParams server-objects
 #' @param point Cursor with zero-based `row` and `col` in code points.
@@ -128,17 +154,13 @@ indentation_only_edits <- function(document, point, options,
         strrep(" ", tab_size)
     }
 
-    scoped_content <- document$content[seq.int(start_line, row + 1L)]
-    scoped_row <- row - start_line + 1L
-    result <- find_unbalanced_bracket(
-        scoped_content,
-        scoped_row,
-        nchar(line) - 1L
-    )
-    location <- result[[1L]]
-
-    if (all(location >= 0L)) {
-        context_row <- location[[1L]] + start_line - 1L
+    context_row <- formatting_header_row(document, row - 1L, start_line)
+    if (is.null(context_row)) {
+        scoped_content <- document$content[seq.int(start_line, row + 1L)]
+        location <- find_unbalanced_bracket(scoped_content, row - start_line + 1L, nchar(line) - 1L)[[1L]]
+        if (all(location >= 0L)) context_row <- location[[1L]] + start_line - 1L
+    }
+    if (!is.null(context_row)) {
         context_line <- document$line0(context_row)
         base <- leading_whitespace(context_line)
         indentation <- paste0(base, indent_unit)
