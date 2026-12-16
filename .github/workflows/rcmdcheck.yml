@@ -22,10 +22,10 @@ jobs:
         include:
           - os: ubuntu-latest
             log_file: /tmp/languageserver/ubuntu-log
-          - os: macos-latest
-            log_file: /tmp/languageserver/macos-log
-          - os: macos-latest
+          - os: ubuntu-latest
             r: oldrel-1
+            log_file: /tmp/languageserver/ubuntu-log
+          - os: macos-latest
             log_file: /tmp/languageserver/macos-log
           - os: windows-latest
             log_file: C:/tmp/languageserver/windows-log
