@@ -1,3 +1,5 @@
+skip_on_cran()
+
 lifecycle_settings <- function(...) {
     values <- list(...)
     old <- stats::setNames(lapply(names(values), lsp_settings$get), names(values))

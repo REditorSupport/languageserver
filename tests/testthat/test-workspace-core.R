@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("Workspace validates caches and resolves imported namespaces", {
     old_parse <- lsp_settings$get("parse_cache_max_mb")
     old_diagnostics <- lsp_settings$get("diagnostics_cache_max_mb")

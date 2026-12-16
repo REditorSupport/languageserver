@@ -1,3 +1,5 @@
+skip_on_cran()
+
 member_provider_fixture <- function(lines, snapshots = list(), language = "r") {
     uri <- if (language == "r") "file:///member-provider.R" else "file:///member-provider.qmd"
     document <- Document$new(uri, language = language, version = 1L, content = lines)

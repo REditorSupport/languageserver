@@ -1,3 +1,5 @@
+skip_on_cran()
+
 s3_fixture_catalogs <- local({
     cached <- list()
     function(packages) {

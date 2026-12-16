@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("Package metadata sorts paths returned in the native encoding", {
     paths <- file.path("caf\u00e9", c("b.rdb", "a.rdb"))
     native <- iconv(paths, from = "UTF-8", to = "", mark = FALSE)

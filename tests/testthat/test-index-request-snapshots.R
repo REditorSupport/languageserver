@@ -1,3 +1,5 @@
+skip_on_cran()
+
 request_snapshot_settings <- function() {
     values <- list(index_mode = "auto", index_persistent_cache = FALSE, diagnostics = FALSE)
     old <- stats::setNames(lapply(names(values), lsp_settings$get), names(values))

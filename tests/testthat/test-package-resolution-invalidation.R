@@ -1,3 +1,5 @@
+skip_on_cran()
+
 invalidation_workspace <- function(root) {
     workspace <- new.env(parent = emptyenv())
     workspace$root <- file.path(root, "workspace")

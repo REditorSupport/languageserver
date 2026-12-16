@@ -1,3 +1,5 @@
+skip_on_cran()
+
 type_rename_fixture <- function(lines, uri = "file:///typed-rename.R", workspace = Workspace$new(NULL)) {
     doc <- Document$new(uri, content = lines, version = 1L)
     workspace$documents$set(uri, doc)

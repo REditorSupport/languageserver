@@ -1,3 +1,5 @@
+skip_on_cran()
+
 readiness_catalogs <- provider_startup_s3
 
 readiness_fixture <- function(content, .local_envir = parent.frame()) {

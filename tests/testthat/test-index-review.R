@@ -1,3 +1,5 @@
+skip_on_cran()
+
 IndexReviewServer <- R6::R6Class("IndexReviewServer",
     inherit = LanguageServer,
     private = list(finalize = function() NULL),

@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("Incomplete namespace members retain syntax-confirmed package requests", {
     for (code in c("recoveryfixture::frame$", "recoveryfixture:::object@",
             "f(recoveryfixture::frame$", "recoveryfixture::frame$ # trailing comment",

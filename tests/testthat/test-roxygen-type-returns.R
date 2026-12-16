@@ -1,3 +1,5 @@
+skip_on_cran()
+
 roxygen_call_receiver <- function(definitions, expression) {
     fixture <- provider_fixture(c(definitions, paste0(expression, "$probe")))
     point <- list(row = length(definitions), col = nchar(expression) + 1L)

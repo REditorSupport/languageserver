@@ -1,3 +1,5 @@
+skip_on_cran()
+
 skip_if_not_installed("styler", "1.5.1")
 
 newline_formatting_result <- function(content, row = length(content) - 1L,

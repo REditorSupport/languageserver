@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("one highlight request waits for its own open or shifted document", {
     policy_settings(index_mode = "full", diagnostics = FALSE)
     root <- withr::local_tempdir()

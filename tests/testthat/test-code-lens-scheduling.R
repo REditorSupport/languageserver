@@ -1,3 +1,5 @@
+skip_on_cran()
+
 LensInputServer <- R6::R6Class("LensInputServer", inherit = PolicyServer,
     public = list(
         input = NULL,

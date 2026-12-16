@@ -1,3 +1,5 @@
+skip_on_cran()
+
 response_retry_fixture <- function(ready_after = 1L, response_delay = 0) {
     state <- new.env(parent = emptyenv())
     state$now <- as.POSIXct("2026-01-01", tz = "UTC")

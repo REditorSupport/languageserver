@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("source topology invalidates only affected workspace scopes", {
     root <- withr::local_tempdir()
     workspace <- Workspace$new(root)

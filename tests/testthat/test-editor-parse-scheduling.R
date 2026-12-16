@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("background parses leave an editor slot and cannot jump ahead by promotion", {
     manager <- TaskManager$new("parse", max_running_tasks = 3L, reserve_editor = TRUE)
     withr::defer(manager$stop())

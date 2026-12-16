@@ -1,3 +1,5 @@
+skip_on_cran()
+
 # Analyze independent expressions against the same namespace records the
 # server's worker supplies, without depending on the request time budget.
 s3_expression_analyzer <- function(catalogs = provider_startup_s3()) {

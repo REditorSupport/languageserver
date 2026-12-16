@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("auto chooses package indexing and lazy standalone indexing", {
     policy_settings()
     root <- withr::local_tempdir()

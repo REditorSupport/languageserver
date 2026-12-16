@@ -1,3 +1,5 @@
+skip_on_cran()
+
 local_index_settings <- function(...) {
     values <- list(...)
     old <- lapply(names(values), lsp_settings$get)

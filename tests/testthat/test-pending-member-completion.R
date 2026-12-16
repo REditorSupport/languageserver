@@ -1,3 +1,5 @@
+skip_on_cran()
+
 pending_member_fixture <- function(lines) {
     fixture <- provider_fixture(lines)
     fixture$document$did_open()

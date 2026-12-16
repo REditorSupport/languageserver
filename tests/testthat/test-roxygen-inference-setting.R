@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("turning type hints off invalidates provider answers on an unchanged buffer", {
     f <- provider_fixture(c('Box <- R6::R6Class("Box", public = list(value = 1L))',
         'paint <- function(x, ...) UseMethod("paint")', 'paint.Box <- function(x, brush) x',

@@ -1,3 +1,5 @@
+skip_on_cran()
+
 symbol_tree_fixture <- function(content, uri = "file:///symbol-tree.R") {
     document <- Document$new(uri, version = 1L, content = content)
     workspace <- Workspace$new(NULL)

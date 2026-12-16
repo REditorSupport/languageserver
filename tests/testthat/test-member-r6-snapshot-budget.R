@@ -1,3 +1,5 @@
+skip_on_cran()
+
 # Acceptance tests for the R6 snapshot-size root cause ("Namespace exceeds
 # snapshot budget", raised by member_index_freeze() above 32 MB of
 # utils::object.size()).

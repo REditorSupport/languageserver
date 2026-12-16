@@ -1,3 +1,5 @@
+skip_on_cran()
+
 finish_namespace_resolver <- function(server, uri) {
     task <- server$resolve_task_manager$tasks$pop(uri)$.__enclos_env__$private
     result <- callr::r(function(target, args) do.call(target, args),

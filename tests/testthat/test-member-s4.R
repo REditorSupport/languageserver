@@ -1,3 +1,5 @@
+skip_on_cran()
+
 s4_fixture <- function(lines, snapshots = list(), point = NULL, language = "r") {
     uri <- if (language == "r") "file:///s4-members.R" else "file:///s4-members.qmd"
     document <- Document$new(uri, language = language, version = 1L, content = lines)

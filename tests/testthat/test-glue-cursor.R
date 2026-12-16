@@ -1,3 +1,5 @@
+skip_on_cran()
+
 glue_cursor_fixture <- function(lines, filename = "example.R", files = list(), env = parent.frame()) {
     root <- normalizePath(withr::local_tempdir(.local_envir = env))
     writeLines(lines, file.path(root, filename))

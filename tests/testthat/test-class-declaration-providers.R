@@ -1,3 +1,5 @@
+skip_on_cran()
+
 class_provider_fixture <- function(lines, uri = "file:///class-providers.R", workspace = Workspace$new(NULL)) {
     document <- Document$new(uri, version = 1L, content = lines)
     workspace$documents$set(uri, document)

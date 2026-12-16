@@ -1,3 +1,5 @@
+skip_on_cran()
+
 class_navigation_fixture <- function(code) {
     f <- provider_fixture(code)
     catalogs <- provider_startup_s3()

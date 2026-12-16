@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("partial structure preserves physical ranges across an isolated syntax error", {
     content <- c('#line 500 "elsewhere.R"', "first = function(x) x", "broken <- )", "after <- 2")
     parsed <- parse_document("file:///partial.R", content)

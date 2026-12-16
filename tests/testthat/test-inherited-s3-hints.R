@@ -1,3 +1,5 @@
+skip_on_cran()
+
 inherited_s3_metadata <- function(workspace) {
     workspace$s3_metadata <- S3MetadataCache$new()
     for (snapshot in provider_startup_s3()) workspace$s3_metadata$set(snapshot$package, snapshot)

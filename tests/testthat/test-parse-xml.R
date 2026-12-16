@@ -1,3 +1,5 @@
+skip_on_cran()
+
 xml_reference <- function(content, include_text = NA) {
     parsed <- parse(text = content, keep.source = TRUE)
     data <- utils::getParseData(parsed, includeText = include_text)

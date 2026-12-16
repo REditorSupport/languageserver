@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("source discovery visits nested syntax without evaluating it", {
     expr <- parse(text = c(
         "source('first.R')",

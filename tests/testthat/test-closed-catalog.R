@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("closed worker facts preserve global labels and retain unproven effects", {
     uri <- "file:///opaque.R"
     parse <- function(lines) parse_document(uri, lines, include_xml = FALSE, keep_package_candidates = TRUE)

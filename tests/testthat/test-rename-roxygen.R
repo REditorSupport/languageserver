@@ -1,3 +1,5 @@
+skip_on_cran()
+
 rename_roxygen_fixture <- function(content, row, token, new_name) {
     fixture <- provider_fixture(content)
     col <- regexpr(token, content[[row + 1L]], fixed = TRUE)[[1L]] - 1L + nchar(token)

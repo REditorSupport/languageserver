@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("only template arguments of the standard glue and stringr functions contain R", {
     code <- c('glue("one {a}", "{b}", key = "{literal}")', 'glue::glue("{c}")',
         'glue_data("{data}", "{d}")', 'stringr::str_glue("{e}")',

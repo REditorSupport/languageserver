@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("inlay hints name non-obvious positional R arguments", {
     expect_true(ServerCapabilities$inlayHintProvider$resolveProvider)
     fixture <- provider_fixture(

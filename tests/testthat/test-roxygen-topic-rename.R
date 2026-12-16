@@ -1,3 +1,5 @@
+skip_on_cran()
+
 topic_rename_doc <- function(code, uri = "file:///topic-rename.R", workspace = Workspace$new(NULL)) {
     doc <- Document$new(uri, version = 1L, content = code)
     doc$did_open()

@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("embedded requests use current open editor text and retain original URIs", {
     local_mocked_bindings(workspace_startup_packages = function() stop("native package probe"),
         workspace_startup_members = function() stop("native member probe"),

@@ -1,3 +1,5 @@
+skip_on_cran()
+
 new_test_call_scan_cache <- function() {
     .Call("new_bracket_scan_cache_c", PACKAGE = "languageserver")
 }

@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("extract and inline preserve replacement assignment semantics", {
     actions <- function(lines, row, selection, kind) {
         fixture <- provider_fixture(lines)

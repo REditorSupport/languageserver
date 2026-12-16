@@ -1,3 +1,5 @@
+skip_on_cran()
+
 local_backend_settings <- function(..., .env = parent.frame()) {
     values <- list(...)
     previous <- lapply(names(values), lsp_settings$get)

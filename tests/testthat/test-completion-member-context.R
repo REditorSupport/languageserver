@@ -1,3 +1,5 @@
+skip_on_cran()
+
 member_context_fixture <- function(lines) {
     fixture <- provider_fixture(lines, formals_resolver = function(...) {
         list(`a$pos` = NULL, `a@pos` = NULL, pos = 1, mode = quote(c("auto", "manual")))

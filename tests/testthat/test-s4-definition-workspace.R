@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("definition follows sourced S4 declarations and uses the current editor buffer", {
     root <- withr::local_tempdir()
     paths <- file.path(root, c("main.R", "helper.R", "generic.R", "unrelated.R"))

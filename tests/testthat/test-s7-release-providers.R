@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("S7 named bindings expose the remaining formals at the factory call", {
     skip_if_not_installed("S7", "1.0.0")
     workspace <- Workspace$new(NULL)

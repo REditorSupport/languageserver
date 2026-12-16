@@ -1,3 +1,5 @@
+skip_on_cran()
+
 slot_hint_labels <- function(f, prefix) {
     line <- paste0(prefix, "probe")
     row <- match(line, f$document$content) - 1L

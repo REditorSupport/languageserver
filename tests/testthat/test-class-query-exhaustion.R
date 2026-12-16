@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("class query exhaustion preserves complete worker indexes and hierarchy replies", {
     # The constructors in this block exercise reconstruction from syntax.
     # Nested factories also have hierarchy records outside the declaration model.

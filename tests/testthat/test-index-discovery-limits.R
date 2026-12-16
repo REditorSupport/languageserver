@@ -1,3 +1,5 @@
+skip_on_cran()
+
 discovery_limits_settings <- function(...) {
     values <- utils::modifyList(list(index_mode = "auto", index_persistent_cache = FALSE,
             index_include = "**/*.R", index_exclude = character(), index_max_files = 10000L,

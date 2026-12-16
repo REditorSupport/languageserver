@@ -1,3 +1,5 @@
+skip_on_cran()
+
 roxygen_s3_call <- function(lines, member_metadata = NULL) {
     row <- grep("@@", lines, fixed = TRUE)
     col <- regexpr("@@", lines[[row]], fixed = TRUE)[[1L]] - 1L

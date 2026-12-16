@@ -1,3 +1,5 @@
+skip_on_cran()
+
 lazydata_fixture <- function(code, snapshots, startup = character(), point = NULL) {
     content <- strsplit(code, "\n", fixed = TRUE)[[1L]]
     document <- Document$new("file:///lazydata-members.R", "r", 1L, content)

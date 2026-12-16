@@ -1,3 +1,5 @@
+skip_on_cran()
+
 call_hierarchy_test_containers <- function(calls, definitions) {
     .Call("call_hierarchy_containers_c", calls, definitions,
         PACKAGE = "languageserver")

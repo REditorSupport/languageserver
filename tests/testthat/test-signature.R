@@ -1,3 +1,5 @@
+skip_on_cran()
+
 # Cross-file signature tests depend on the definition parse, not a fixed delay.
 signature_open_files <- function(client, definition, call) {
     did_open(client, definition)

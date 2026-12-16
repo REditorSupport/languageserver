@@ -1,3 +1,5 @@
+skip_on_cran()
+
 member_fixture <- function(code, snapshots = list(), point = NULL, language = "r") {
     content <- strsplit(code, "\n", fixed = TRUE)[[1L]]
     uri <- if (language == "r") "file:///members.R" else "file:///members.qmd"

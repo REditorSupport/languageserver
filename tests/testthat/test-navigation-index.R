@@ -1,3 +1,5 @@
+skip_on_cran()
+
 test_that("indexed token lookup preserves every cursor boundary", {
     content <- c(
         "# preceding comment",
