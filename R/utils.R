@@ -628,35 +628,99 @@ get_help <- function(hfile, format = c("html", "text")) {
     result
 }
 
-#' @param doc Rd content to render, including nested lists and tagged text fragments.
-#' @noRd
-convert_doc_to_markdown <- function(doc) {
-    unlist(lapply(doc, function(item) {
+# Rd divides sentences at both inline markup and source line breaks. Keep
+# the author's spacing around markup, then unwrap prose between blocks.
+rd_inline <- function(doc) {
+    paste0(vapply(doc, function(item) {
         tag <- attr(item, "Rd_tag")
-        if (is.null(tag)) {
-            if (length(item)) {
-                convert_doc_to_markdown(item)
-            }
-        } else if (tag == "\\R") {
-            "**R**"
-        } else if (tag == "\\dots") {
-            "..."
-        } else if (tag %in% c("\\code", "\\env", "\\eqn")) {
-            sprintf("`%s`", paste0(convert_doc_to_markdown(item), collapse = ""))
-        } else if (tag %in% c("\\ifelse", "USERMACRO")) {
-            ""
-        } else if (is.character(item)) {
-            trimws(item)
-        } else if (length(item)) {
-            convert_doc_to_markdown(item)
+        if (is.null(tag)) tag <- ""
+        if (tag == "\\R") return("**R**")
+        if (tag %in% c("\\dots", "\\ldots")) return("...")
+        if (tag %in% c("USERMACRO", "COMMENT")) return("")
+        if (tag == "\\cr") return("\n\n")
+        if (is.character(item)) return(item)
+        # These arguments describe alternatives, not consecutive fragments.
+        if (tag == "\\enc") return(rd_inline(item[[1L]]))
+        if (tag %in% c("\\if", "\\ifelse")) {
+            if (rd_inline(item[[1L]]) == "text") return(rd_inline(item[[2L]]))
+            return(if (tag == "\\ifelse") rd_inline(item[[3L]]) else "")
         }
-    }))
+        if (tag == "\\href") {
+            url <- rd_inline(item[[1L]])
+            label <- rd_inline(item[[2L]])
+            if (grepl("^https?://[^<>[:space:]]+$", url)) return(paste0(label, " (<", url, ">)"))
+            return(label)
+        }
+        equation <- tag %in% c("\\eqn", "\\deqn")
+        text <- if (equation && length(item) == 2L) rd_inline(item[[2L]]) else rd_inline(item)
+        if (equation || tag %in% c("\\code", "\\env", "\\verb")) {
+            # A code span can itself contain quoted R names.
+            runs <- gregexpr("`+", text)[[1L]]
+            fence <- strrep("`", 1L + max(0L, attr(runs, "match.length")))
+            if (startsWith(text, "`") || endsWith(text, "`")) text <- paste0(" ", text, " ")
+            return(paste0(fence, text, fence))
+        }
+        text
+    }, character(1L)), collapse = "")
+}
+
+rd_markdown_list <- function(doc, tag) {
+    # In itemize/enumerate, each item marker precedes its content as a
+    # sibling. In describe, each item contains a term and its definition.
+    starts <- which(vapply(doc, function(x) identical(attr(x, "Rd_tag"), "\\item"), logical(1L)))
+    if (!length(starts)) return(rd_markdown_prose(doc))
+    ends <- c(starts[-1L] - 1L, length(doc))
+    lines <- vapply(seq_along(starts), function(i) {
+        prefix <- if (tag == "\\enumerate") paste0(i, ". ") else "- "
+        if (tag == "\\describe") {
+            item <- doc[[starts[[i]]]]
+            body <- paste0("**", convert_doc_string(item[[1L]]), "** ", convert_doc_string(item[[2L]]))
+        } else {
+            body <- convert_doc_string(doc[seq_safe(starts[[i]] + 1L, ends[[i]])])
+        }
+        # Indent nested lists and continuation paragraphs under their marker.
+        indent <- strrep(" ", nchar(prefix))
+        paste0(prefix, gsub("\n(?=.)", paste0("\n", indent), body, perl = TRUE))
+    }, character(1L))
+    paste(lines, collapse = "\n")
+}
+
+rd_markdown_prose <- function(doc) {
+    lines <- trimws(strsplit(rd_inline(doc), "\n", fixed = TRUE)[[1L]])
+    prose <- trimws(paste(lines, collapse = "\n"))
+    prose <- gsub("\n{3,}", "\n\n", prose)
+    gsub("(?<!\n)\n(?!\n)", " ", prose, perl = TRUE)
 }
 
 #' @param doc Rd content to render, which can be a list, a text fragment or a missing section.
 #' @noRd
 convert_doc_string <- function(doc) {
-    paste0(convert_doc_to_markdown(doc), collapse = " ")
+    tags <- vapply(doc, function(x) {
+        tag <- attr(x, "Rd_tag")
+        if (is.null(tag)) "" else tag
+    }, character(1L))
+    block <- tags %in% c("\\itemize", "\\enumerate", "\\describe", "\\section", "\\subsection", "\\preformatted")
+    if (!any(block)) return(rd_markdown_prose(doc))
+
+    # Keep each block separate from adjacent runs of prose. Only the latter
+    # can be unwrapped without destroying Markdown indentation and newlines.
+    starts <- which(block | c(TRUE, block[-length(block)]))
+    ends <- c(starts[-1L] - 1L, length(doc))
+    blocks <- vapply(seq_along(starts), function(i) {
+        start <- starts[[i]]
+        if (!block[[start]]) return(rd_markdown_prose(doc[start:ends[[i]]]))
+        item <- doc[[start]]
+        tag <- tags[[start]]
+        if (tag %in% c("\\section", "\\subsection")) {
+            paste0("**", convert_doc_string(item[[1L]]), "**\n\n", convert_doc_string(item[[2L]]))
+        } else if (tag == "\\preformatted") {
+            text <- gsub("^\n|\n[ \t]*$", "", rd_inline(item))
+            paste0("    ", gsub("\n", "\n    ", text, fixed = TRUE))
+        } else {
+            rd_markdown_list(item, tag)
+        }
+    }, character(1L))
+    paste(blocks[nzchar(blocks)], collapse = "\n\n")
 }
 
 glue <- function(.x, ...) {
