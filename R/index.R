@@ -321,6 +321,12 @@ index_reference_tags <- function(expressions) {
         select(r_node(c('call','qualified_call','indirect_call'),
             .text=c('glue','glue_data','str_glue','str_glue_data'))@site, site=row(site))")
     if (length(templates)) return(FALSE)
+    index_indirect_tags(expressions)
+}
+
+# The lexical posting filter always loads a template host, so it can still
+# use the ordinary calls outside the strings to check indirect argument tags.
+index_indirect_tags <- function(expressions) {
     calls <- syntax_language_select(expressions, "
         select(r_node(c('qualified_call','indirect_call'))@site, site=row(site))")
     tags <- unlist(lapply(calls, names), use.names = FALSE)
@@ -668,6 +674,9 @@ index_shallow_summary <- function(path, content, workspace_root, metadata = NULL
         parse_error = parse_error,
         package_root = index_package_root(path, workspace_root)
     )
+    if (!parse_error && isFALSE(summary$reference_tags)) {
+        summary$indirect_tags <- if (is.null(parse_data)) index_indirect_tags(expressions) else parse_data$indirect_tags
+    }
     # Functions and nested expressions keep srcrefs to this shallow parse.
     # Their physical source is used by S3, but the full token table is only
     # needed while constructing the summary. Never mutate a caller's parse.
@@ -1869,7 +1878,9 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
             }
             if (!is.null(private$reference_blocks) && !is.null(summary$package_root)) {
                 entry <- private$reference_blocks$get(summary$package_root, NULL)
-                if (!is.null(entry) && (!identical(previous$reference_names, summary$reference_names) ||
+                tags_changed <- !is.null(entry$tags) && (!identical(previous$reference_tags, summary$reference_tags) ||
+                        !identical(previous$indirect_tags, summary$indirect_tags))
+                if (!is.null(entry) && (tags_changed || !identical(previous$reference_names, summary$reference_names) ||
                             !identical(isTRUE(previous$catalog_declarations), isTRUE(summary$catalog_declarations)) ||
                             (length(previous$sources) + length(previous$source_candidates) > 0L) !=
                                 (length(summary$sources) + length(summary$source_candidates) > 0L))) {
@@ -2283,7 +2294,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
         # Build posting blocks on first use. Replacing an individual file's
         # certificate dirties only its block. New package membership assigns
         # fresh file ordinals in the same order used by the provider.
-        lexical_candidates = function(root, keys, owner) {
+        lexical_candidates = function(root, keys, owner, parameters = NULL) {
             if (private$failed_parses$size()) {
                 failed <- private$failed_parses$keys()
                 if (any(vapply(failed, function(uri) identical(self$files$get(uri, NULL)$package_root, root),
@@ -2295,6 +2306,7 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                 entry <- file_postings(self$package_source_uris(root))
                 private$reference_blocks$set(root, entry)
             }
+            if (length(parameters) && posting_indirect_tags(entry, self$summaries, parameters)) return(NULL)
             posting_files(entry, self$summaries, keys, owner)
         },
 

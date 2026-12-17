@@ -935,6 +935,7 @@ parse_document <- function(uri, content, is_rmarkdown = FALSE,
         }
     }
     env$reference_tags <- if (env$parse_error || is_rmarkdown) FALSE else index_reference_tags(expr)
+    if (!env$parse_error && !is_rmarkdown && isFALSE(env$reference_tags)) env$indirect_tags <- index_indirect_tags(expr)
     env$syntax_data <- syntax_parse_data(data)
     assignments <- symbol_assignment_rows(data, env$syntax_data)
     env$nested_by_position <- outline_nested_functions(env$syntax_data, assignments)

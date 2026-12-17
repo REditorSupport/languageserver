@@ -14,9 +14,43 @@ invalidate_file_postings <- function(entry, uri) {
     if (!is.na(file)) {
         block <- (file - 1L) %/% 64L + 1L
         entry$blocks[block] <- list(NULL)
+        if (!is.null(entry$tags)) entry$tags[block] <- list(NULL)
         entry$dirty <- union(entry$dirty, block)
     }
     if (!is.null(entry$class_records)) entry$class_records$pop(uri, NULL)
+}
+
+# A computed call such as obj$run(arg = 1) can reach a package function
+# without spelling its name. Cache indirect argument tags only on demand,
+# sharing the posting block boundaries and their invalidation on edits.
+posting_indirect_tags <- function(entry, summaries, parameters) {
+    if (is.null(entry$tags)) entry$tags <- vector("list", length(entry$blocks))
+    for (b in seq_along(entry$tags)) {
+        tags <- entry$tags[[b]]
+        if (is.null(tags)) {
+            rows <- seq.int((b - 1L) * 64L + 1L, min(b * 64L, length(entry$uris)))
+            records <- lapply(entry$uris[rows], function(uri) {
+                summary <- summaries$get(uri, NULL)
+                # A template can contain additional argument tags. Only use
+                # its outer calls if this file must be examined in full.
+                if (isFALSE(summary$reference_tags) && is.null(summary$reference_names)) summary$indirect_tags
+                else summary$reference_tags
+            })
+            tags <- if (all(vapply(records, is.character, logical(1L)))) {
+                unique(as.character(unlist(records, use.names = FALSE)))
+            } else {
+                FALSE
+            }
+            entry$tags[[b]] <- tags
+        }
+        # Unavailable tags, partial matches and a rename that could capture
+        # another argument all need the complete package lookup.
+        if (isFALSE(tags) || anyNA(tags)) return(TRUE)
+        if (length(tags)) {
+            for (parameter in parameters) if (any(startsWith(parameter, tags))) return(TRUE)
+        }
+    }
+    FALSE
 }
 
 posting_definitions <- function(entry, summary) {
