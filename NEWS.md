@@ -1,5 +1,9 @@
 # languageserver (development version)
 
+- Find References and Rename for a package function's parameter can skip
+  files that cannot supply a named call. The server checks both the old
+  and proposed names for possible matches before returning edits.
+
 - Completion and Hover can show fields and methods of a simple R6 class
   from a closed package file while unrelated metadata jobs are running.
   This also works just after assigning an instance with `box <- Box$new()`.

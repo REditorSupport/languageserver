@@ -938,7 +938,8 @@ test_that("package formal references use caller readiness without waiting for pa
     writeLines("Package: formalfixture", file.path(root, "DESCRIPTION"))
     lines <- list(owner = "api <- function(long_arg) long_arg", caller = "caller <- function() api(long_arg = 2)",
         nested = "outer <- function() { inner <- function(no_peer) no_peer; inner(no_peer = 1) }",
-        other = "other <- function() NULL")
+        # An indirect tag requires the original buffer-based caller scan.
+        other = "other <- function() obj$method(long_arg = 1)")
     paths <- file.path(root, "R", paste0(names(lines), ".R"))
     names(paths) <- names(lines)
     for (i in seq_along(lines)) writeLines(lines[[i]], paths[[i]])
