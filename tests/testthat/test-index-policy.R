@@ -521,6 +521,110 @@ test_that("closed peer promotion preserves alternate-spelling editor overlays", 
     expect_equal(w$index$summaries$get(disk)$definitions$peer$range$start$line, 1)
 })
 
+test_that("local class navigation can finish before package discovery and unrelated metadata", {
+    policy_settings(diagnostics = FALSE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: navigationfixture", file.path(root, "DESCRIPTION"))
+    paths <- file.path(root, "R", c("owner.R", "other.R"))
+    code <- c('Widget <- R6::R6Class("Gadget")', "make <- function() Widget$new()", "make()")
+    writeLines(code, paths[[1L]])
+    writeLines("other <- function() 1", paths[[2L]])
+    w <- policy_workspace(root)
+    s <- PolicyServer$new(w)
+    s$register_handlers()
+    s$load_workspace(w)
+    doc <- policy_open(s, paths[[1L]])
+    ask <- function(id, method, line, col) {
+        s$handle_request(Request$new(id, paste0("textDocument/", method), list(
+            textDocument = list(uri = doc$uri), position = position(line, col))))
+    }
+    reply <- function(id) s$replies[[match(id, vapply(s$replies, `[[`, integer(1L), "id"))]]
+    ask(1L, "prepareTypeHierarchy", 0L, 2L)
+    ask(2L, "definition", 1L, 21L)
+    expect_length(s$replies, 0L)
+    s$parse_task_manager$finish()
+    s$process_index_requests(time_budget_ms = Inf)
+    expect_true(w$index$discovering)
+    expect_length(s$replies, 2L)
+    cls <- reply(1L)$result[[1L]]
+    expect_identical(cls$name, "Gadget")
+    expect_equal(cls$range, range(position(0L, 0L), position(0L, 6L)))
+    target <- reply(2L)$result
+    expect_identical(target$uri, doc$uri)
+    expect_equal(target$range, range(position(0L, 0L), position(0L, nchar(code[[1L]]))))
+    ask(3L, "prepareTypeHierarchy", 0L, 25L)
+    expect_identical(reply(3L)$result[[1L]], cls)
+
+    # A bare function call can also have S4 registrations. Wait for the
+    # catalog to rule them out, but leave unrelated files closed.
+    ask(4L, "definition", 2L, 1L)
+    expect_length(s$replies, 3L)
+    s$resolve_task_manager$has_work <- function() TRUE
+    s$resolve_task_manager$tasks$set(path_to_uri(paths[[2L]]), TRUE)
+    policy_drain(s)
+    expect_equal(reply(4L)$result$range$start, position(1L, 0L))
+    expect_identical(w$index$package_documents, "catalog")
+    expect_false(w$documents$has(path_to_uri(paths[[2L]])))
+
+    # A new request must wait for the changed document, even at the old
+    # class name's position. An intervening version cancels the request.
+    doc$set_content(2L, sub("Widget", "Second", code))
+    s$text_sync(doc$uri, doc, parse = TRUE)
+    ask(5L, "prepareTypeHierarchy", 0L, 2L)
+    expect_length(s$replies, 4L)
+    doc$set_content(3L, sub("Gadget", "Newest", code))
+    s$text_sync(doc$uri, doc, parse = TRUE)
+    ask(6L, "prepareTypeHierarchy", 0L, 2L)
+    policy_drain(s)
+    expect_identical(reply(5L)$error$code, ErrorCodes$RequestCancelled)
+    expect_identical(reply(6L)$result[[1L]]$name, "Newest")
+    expect_identical(w$index$package_documents, "catalog")
+})
+
+test_that("only a direct receiver bound to its R6 declaration qualifies during discovery", {
+    lines <- c('Widget <- R6::R6Class("Widget")', "Widget$new()", "object$Widget$new()",
+        "f <- function(Widget) Widget$new()", "Widget <- another", "Widget$new()")
+    p <- parse_document("file:///receiver.R", lines)
+    selected <- function(line, col) local_r6_generator(p, navigation_token(p, line, col))
+    expect_true(selected(2L, 2L))
+    expect_false(selected(2L, 9L))
+    expect_false(selected(3L, 9L))
+    expect_false(selected(4L, 25L))
+    expect_false(selected(6L, 2L))
+
+    registered <- provider_fixture(c(lines[[1L]],
+            'methods::setGeneric("Widget", function(x) standardGeneric("Widget"))', lines[[2L]]))
+    result <- definition_reply(1L, registered$uri, registered$workspace, registered$document,
+        list(row = 2L, col = 2L))$result
+    expect_equal(result$range$start, position(1L, 0L))
+})
+
+test_that("an S4 generic can promote a same-file function but cannot own an R6 receiver", {
+    policy_settings(diagnostics = FALSE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: promotionfixture", file.path(root, "DESCRIPTION"))
+    paths <- file.path(root, "R", c("owner.R", "registration.R"))
+    writeLines(c('Widget <- R6::R6Class("Widget")', "Widget$new()", "draw <- function(x) x", "draw(1)"), paths[[1L]])
+    writeLines(c('methods::setGeneric("Widget", function(x) standardGeneric("Widget"))',
+            'methods::setGeneric("draw", function(x) standardGeneric("draw"))'), paths[[2L]])
+    w <- policy_workspace(root)
+    s <- PolicyServer$new(w)
+    s$register_handlers()
+    s$load_workspace(w)
+    doc <- policy_open(s, paths[[1L]])
+    policy_drain(s)
+    for (line in c(3L, 1L)) {
+        s$handle_request(Request$new(line, "textDocument/definition", list(
+            textDocument = list(uri = doc$uri), position = position(line, 2L))))
+        policy_drain(s)
+    }
+    expect_identical(s$replies[[1L]]$result$uri, path_to_uri(paths[[2L]]))
+    expect_identical(s$replies[[2L]]$result$uri, doc$uri)
+    expect_equal(s$replies[[2L]]$result$range$start, position(0L, 0L))
+})
+
 test_that("literal source R6 classes preserve class/member records and promote their exact owner", {
     policy_settings(diagnostics = FALSE, member_completion = TRUE)
     root <- withr::local_tempdir()

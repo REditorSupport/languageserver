@@ -91,6 +91,14 @@ package_request_uses_context <- function(request, document, capabilities, worksp
         if (!is.null(completion_namespace_access(document, point))) return(FALSE)
     }
     if (package_local_provider(method, document, request$params$position, workspace)) return(FALSE)
+    if (identical(method, "textDocument/prepareTypeHierarchy") && isTRUE(document$is_open) &&
+            !is.null(request$params$position)) {
+        parsed <- document$parse_data
+        if (is.null(parsed) || !identical(document$version, parsed$version)) return(NA)
+        point <- document$from_lsp_position(request$params$position)
+        token <- member_navigation_token(parsed, point)
+        if (token && !is.null(type_hierarchy_declaration(parsed$class_data$declarations, token))) return(FALSE)
+    }
     if (identical(method, "textDocument/documentHighlight") && isTRUE(document$is_open) &&
             !highlight_parse_current(document)) return(FALSE)
     if (method %in% c("textDocument/definition", "textDocument/references", "textDocument/rename",
@@ -104,6 +112,8 @@ package_request_uses_context <- function(request, document, capabilities, worksp
         kinds <- if (highlight) c("SYMBOL", "SYMBOL_FUNCTION_CALL", "SYMBOL_FORMALS") else "SYMBOL"
         if (token && parsed$syntax_data$token[[token]] %in% kinds && is.null(data_mask_site(parsed, point))) {
             name <- parsed$syntax_data$text[[token]]
+            if (identical(method, "textDocument/definition") && isTRUE(document$is_open) &&
+                    local_r6_generator(parsed, token)) return(FALSE)
             ref <- reference_index_at(parsed$reference_index, point, name)
             if (ref && (highlight || (isTRUE(startsWith(parsed$reference_index$definition_key[[ref]], "local:")) &&
                             !identical(parsed$reference_index$definition_kind[[ref]], "formal"))) &&
@@ -178,6 +188,17 @@ package_definition_candidate <- function(index, document, position) {
     if (ref && isTRUE(startsWith(parsed$reference_index$definition_key[[ref]], "local:")) &&
             !length(index$s4_declaration_uris(name)) && is.null(member_hover_location(document, point))) {
         return(character())
+    }
+    # A top-level binding (including the receiver in Box$new()) has a global
+    # reference key even when the ordinary provider can resolve it in this
+    # file. The completed catalog lets us rule out competing S4 registrations.
+    if (isTRUE(document$is_open) && parsed$syntax_data$token[[token]] != "SYMBOL_FORMALS" &&
+            navigation_bare_symbol(parsed$syntax_data, token) &&
+            length(navigation_definitions(parsed, point$row + 1L, point$col + 1L, name, token = token, last = TRUE)) &&
+            is.null(member_hover_location(document, point)) && identical(document$detect_token(point)$accessor, "")) {
+        symbol <- reference_symbol_names(name)
+        if (!length(index$s4_declaration_uris(symbol)) && !length(s4_definition_groups(symbol)) &&
+                !s4_definition_replacement(parsed$syntax_data, token)) return(character())
     }
     direct <- syntax_query_rows(syntax,
         "select(r_node('SYMBOL_FUNCTION_CALL', .parent=r_node(), .prev=absent(r_node()),
