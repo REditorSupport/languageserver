@@ -89,7 +89,7 @@ definition_reply <- function(id, uri, workspace, document, point,
         return(Response$new(id))
     }
 
-    site <- data_mask_site(document$parse_data, point)
+    site <- data_mask_navigation_site(document, point)
     if (!is.null(site)) {
         if (site$env) return(symbol_definition_reply(id, uri, workspace, document, point,
                 rootPath, context_uri, text_document_content, project_helpers = TRUE, mask = site))

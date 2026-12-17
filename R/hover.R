@@ -42,6 +42,29 @@ argument_hover_contents <- function(doc, sig, parameter) {
     )
 }
 
+# Show the declaration selected by Go to Definition. A masked name may
+# belong to an unknown table, so a missing declaration does not prove that
+# the caller's variable or a package topic is the right source of help.
+#' @inheritParams server-objects document
+#' @inheritParams workspace-view
+#' @noRd
+data_column_hover <- function(id, workspace, document, site) {
+    proof <- data_column_definition(workspace, document, site, proof = TRUE)
+    if (is.null(proof)) return(Response$new(id))
+    syntax <- document$parse_data$syntax_data
+    value <- proof$value
+    first <- syntax$line1[[value]]
+    # Bound the preview even when a literal vector spans many lines.
+    start <- syntax$col1[[value]]
+    multiline <- syntax$line2[[value]] > first
+    end <- if (multiline) start + 300L else min(syntax$col2[[value]], start + 300L)
+    rhs <- substr(document$line(first), start, end)
+    name <- quote_completion_name(class_token_text(syntax$text[[site$row]]))
+    text <- str_trunc(paste0(name, " = ", rhs, if (multiline) "..."), 300L)
+    Response$new(id, list(contents = sprintf("```r\n%s\n```", text),
+            range = navigation_range(document, syntax, site$row)))
+}
+
 #' The response to a textDocument/hover Request
 #'
 #' When hovering on a symbol, if it is a function, return its help text
@@ -52,7 +75,12 @@ argument_hover_contents <- function(doc, sig, parameter) {
 hover_reply <- function(id, uri, workspace, document, point, embedded = FALSE) {
     context <- if (!embedded) glue_cursor_context(document, point, workspace)
     if (!is.null(context)) return(glue_hover_reply(id, uri, workspace, context))
-    if (isTRUE(lsp_settings$get("member_completion"))) {
+    site <- data_mask_navigation_site(document, point)
+    if (!is.null(site)) {
+        if (!identical(document$version, document$parse_data$version) || !check_r_region(document, point)) return(Response$new(id))
+        if (!site$env) return(data_column_hover(id, workspace, document, site))
+    }
+    if (is.null(site) && isTRUE(lsp_settings$get("member_completion"))) {
         location <- member_hover_location(document, point)
         if (is.null(location)) location <- member_argument_location(document, point)
         if (!is.null(location)) {
@@ -74,7 +102,7 @@ hover_reply <- function(id, uri, workspace, document, point, embedded = FALSE) {
         return(Response$new(id))
     }
 
-    s3 <- tryCatch(resolve_s3_call(uri, workspace, document, point, hover = TRUE),
+    s3 <- if (is.null(site)) tryCatch(resolve_s3_call(uri, workspace, document, point, hover = TRUE),
         error = function(e) {
             logger$info("S3 hover:", e)
             NULL
@@ -83,7 +111,8 @@ hover_reply <- function(id, uri, workspace, document, point, embedded = FALSE) {
         reply <- s3_hover_reply(id, workspace, document, point, s3)
         if (!is.null(reply)) return(reply)
     }
-    token_result <- document$detect_token(point)
+    token_result <- if (is.null(site)) document$detect_token(point) else
+        reference_token_at(document, document$parse_data, point, site)
     range <- token_result$range
 
     contents <- NULL
@@ -95,7 +124,8 @@ hover_reply <- function(id, uri, workspace, document, point, embedded = FALSE) {
     if (token_result$accessor == "") {
         parse_data <- navigation_snapshot(workspace$get_parse_data(uri))
         if (!is.null(parse_data)) {
-            local <- navigation_hover(uri, workspace, document, parse_data, point$row + 1L, point$col + 1L)
+            local <- navigation_hover(uri, workspace, document, parse_data, point$row + 1L, point$col + 1L,
+                env_row = site$row)
             contents <- local$contents
             resolved <- local$resolved
         }

@@ -316,15 +316,16 @@ navigation_after_dollar <- function(syntax, row) {
 #' @inheritParams server-objects document
 #' @inheritParams workspace-view
 #' @noRd
-navigation_hover <- function(uri, workspace, document, parse_data, line, col) {
+navigation_hover <- function(uri, workspace, document, parse_data, line, col, env_row = NULL) {
     syntax <- parse_data$syntax_data
-    row <- navigation_token(parse_data, line, col)
+    # The key of a verified .env$name reads the enclosing lexical scope.
+    row <- if (is.null(env_row)) navigation_token(parse_data, line, col) else env_row
     empty <- list(contents = NULL, resolved = FALSE)
     if (!row) return(empty)
     kind <- syntax$token[[row]]
     name <- syntax$text[[row]]
     if (kind %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL")) {
-        if (navigation_after_dollar(syntax, row)) return(empty)
+        if (is.null(env_row) && navigation_after_dollar(syntax, row)) return(empty)
         found <- navigation_definitions(parse_data, line, col, name, "hover", row, last = TRUE)
         if (!length(found)) return(empty)
         declaration <- found[[1L]]

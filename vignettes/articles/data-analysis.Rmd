@@ -36,7 +36,7 @@ Suggestions use the installed Polars package’s metadata and follow that versio
 
 ## Find the source of a column
 
-A bare name inside a data.table query can belong to the table even when the script defines a variable with the same name. Try this with **Go to Definition**.
+A bare name inside a data.table query can belong to the table even when the script defines a variable with the same name.
 
 ```r
 value <- 99L
@@ -46,6 +46,6 @@ first[, value]
 second[, value]
 ```
 
-Select `value` inside each pair of brackets. The first opens the named column in `first` and the second opens the one in `second`. Each jump selects that constructor’s `value` argument. A later operation such as `data.table::setnames()` can make the original target uncertain, so the editor may have no definition to open.
+Hover over `value` inside each pair of brackets. The first shows `value = 1:3` and the second shows `value = 4:6`. **Go to Definition** jumps to the corresponding constructor’s `value` argument. An operation such as `data.table::setnames()` can make the original declaration uncertain. In that case, the editor may have no preview or definition to show.
 
-The same lookup works for a known column inside `with()`, `subset()`, and supported dplyr verbs. In `dplyr::filter(scores, .data$score > .env$score)`, the first name refers to the declared column and the second to the enclosing R binding. Find References or Rename on the enclosing variable follows `.env$score`. The column keeps its name. [Try the data-mask rename example](development.html#rename-a-variable-used-beside-a-data-frame-column)
+The same lookup works for a known column inside `with()`, `subset()`, and supported dplyr verbs. In `dplyr::filter(scores, .data$score > .env$score)`, hover over `score` in `.data$score` for the column declaration and in `.env$score` for the enclosing R binding. Find References or Rename on the enclosing variable follows `.env$score`. The column keeps its name. [Try the data-mask rename example](development.html#rename-a-variable-used-beside-a-data-frame-column)
