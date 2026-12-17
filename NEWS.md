@@ -1,5 +1,10 @@
 # languageserver (development version)
 
+- Go to Definition can load just the file declaring a class generator in
+  another package source. Go to Type Definition and Prepare Type Hierarchy
+  can follow a unique R6 generator. Parent and child lookups use indexed
+  class declarations when available.
+
 - Completion help preserves paragraphs, lists and code from installed R
   documentation, including the selection helpers in `dplyr::select` (#527).
 
