@@ -1,5 +1,9 @@
 # languageserver (development version)
 
+- Completion and Hover can show fields and methods of a simple R6 class
+  from a closed package file while unrelated metadata jobs are running.
+  This also works just after assigning an instance with `box <- Box$new()`.
+
 - Go to Definition can load just the file declaring a class generator in
   another package source. Go to Type Definition and Prepare Type Hierarchy
   can follow a unique R6 generator. Parent and child lookups use indexed

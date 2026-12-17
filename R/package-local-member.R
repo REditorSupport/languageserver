@@ -1,3 +1,11 @@
+# Only an argument-free call on a named R6 generator has this shape.
+package_r6_instance_generator <- function(expr) {
+    if (!is.call(expr) || length(expr) != 1L) return(NULL)
+    head <- expr[[1L]]
+    if (member_head(head, "$") && length(head) == 3L && identical(head[[3L]], as.name("new")) &&
+            is.symbol(head[[2L]])) as.character(head[[2L]])
+}
+
 # A direct top-level member read following its literal declaration already
 # has an owner in this document. Adjacency excludes intervening mutation,
 # source() and dynamic calls. The ordinary provider still resolves the member.
@@ -62,10 +70,10 @@ package_local_member <- function(workspace, document, cursor) {
     }
     # Also support a directly constructed local instance bound on the
     # preceding line, with its class declaration just before that binding.
-    if (!instance && length(rhs) == 1L && member_head(rhs[[1L]], "$") && length(rhs[[1L]]) == 3L &&
-            identical(rhs[[1L]][[3L]], as.name("new")) && is.symbol(rhs[[1L]][[2L]])) {
+    generator <- if (!instance) package_r6_instance_generator(rhs)
+    if (!is.null(generator)) {
         if (i < 2L) return(FALSE)
-        name <- as.character(rhs[[1L]][[2L]])
+        name <- generator
         prior <- items[[i - 1L]]$expr
     }
     classes <- parsed$class_data$declarations

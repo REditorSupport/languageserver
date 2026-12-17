@@ -381,8 +381,10 @@ LanguageServer <- R6::R6Class("LanguageServer",
                             wait_metadata = !identical(request$method, "codeLens/resolve")))
                 }
             }
-            if (identical(index$package_documents, "catalog") ||
-                    request$method %in% c("textDocument/completion", "textDocument/definition")) {
+            member_display <- request$method %in% c("textDocument/completion", "textDocument/hover") &&
+                isTRUE(document$is_open) && isTRUE(lsp_settings$get("member_completion"))
+            member_lookup <- member_display || request$method %in% c("textDocument/completion", "textDocument/definition")
+            if (identical(index$package_documents, "catalog") || member_lookup) {
                 if (request$method %in% c("textDocument/definition", "textDocument/typeDefinition") &&
                         !is.null(document) && is.null(document$parse_failure) &&
                         !identical(document$version, document$parse_data$version)) return(FALSE)
@@ -399,8 +401,8 @@ LanguageServer <- R6::R6Class("LanguageServer",
                     target <- package_hierarchy_candidate(index, request$params$item,
                         parents = identical(request$method, "typeHierarchy/supertypes"))
                 }
-                if (is.null(target) && request$method %in% c("textDocument/completion", "textDocument/definition")) {
-                    target <- package_r6_member_candidate(index, document, request$params$position)
+                if (is.null(target) && member_lookup) {
+                    target <- package_r6_member_candidate(index, document, request$params$position, display = member_display)
                 }
                 if (!is.null(target)) {
                     if (!length(target)) return(TRUE)
