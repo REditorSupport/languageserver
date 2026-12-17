@@ -1,5 +1,9 @@
 # Provider performance
 
+The [cross-file regression checks](workspace-probes.md) compare cold startup,
+warm reopening, first and repeated editor requests, retained documents and
+peak memory across two installed revisions.
+
 The [syntax query review](syntax-query-results.md) compares provider latency, workspace indexing, and end-to-end References before and after the native query migration.
 
 The [real-world provider audit](real-world-providers.md) covers the top 100
