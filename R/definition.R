@@ -125,6 +125,34 @@ definition_reply <- function(id, uri, workspace, document, point,
         project_helpers = TRUE, mask = site)
 }
 
+# In Box$new(), Box is the receiver, even if another source registers an
+# S4 generic named Box. Check the actual preceding assignment so a shadowing
+# formal, reassignment or an unrelated field cannot claim the class.
+local_r6_generator <- function(parsed, token) {
+    s <- parsed$syntax_data
+    if (isTRUE(parsed$parse_error) || length(parsed$member_data$sources) ||
+            !length(parsed$class_data$declarations) || s$token[[token]] != "SYMBOL") return(FALSE)
+    receiver <- s$parent_row[[token]]
+    if (!receiver || !identical(syntax_children(s, receiver), token)) return(FALSE)
+    access <- s$parent_row[[receiver]]
+    if (!access) return(FALSE)
+    parts <- syntax_children(s, access)
+    if (length(parts) != 3L || parts[[1L]] != receiver ||
+            !identical(s$text[parts[2:3]], c("$", "new"))) return(FALSE)
+    name <- class_token_text(s$text[[token]])
+    # An explicit registration here can replace the binding in source order.
+    if (length(parsed$s4_declarations[[name]])) return(FALSE)
+    nav <- parsed$navigation_data
+    value <- class_binding_value(s, nav, token)
+    if (!value) return(FALSE)
+    matches <- nav$by_name[[name]]
+    binding <- nav$name[matches[nav$value[matches] == value]]
+    for (cls in parsed$class_data$declarations) {
+        if (cls$type == "R6" && cls$binding && cls$name_row %in% binding) return(TRUE)
+    }
+    FALSE
+}
+
 # Older parse snapshots have XML instead of the compact navigation index.
 #' @inheritParams server-objects
 #' @noRd
@@ -190,6 +218,7 @@ s4_definition_at <- function(uri, workspace, document, point) {
     }
     if (!length(targets)) return(NULL)
     if (kind != "STR_CONST") {
+        if (local_r6_generator(parsed, token)) return(NULL)
         binding <- s4_masking_definition(workspace, document, point, token, name, direct)
         if (!is.null(binding)) return(binding)
     }
