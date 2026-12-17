@@ -1,6 +1,9 @@
 # Server-side observation for workspace-reopen.py. Production indexing and
 # stdio dispatch run normally; this observer records completion timestamps.
 state <- Sys.getenv("LANGSVR_REOPEN_STATE")
+if (nzchar(Sys.getenv("LANGSVR_BENCH_STATE"))) {
+    jsonlite::write_json(list(server_pid = Sys.getpid()), file.path(state, "limits.json"), auto_unbox = TRUE)
+}
 metadata_idle <- identical(Sys.getenv("LANGSVR_REOPEN_METADATA"), "true")
 mark <- function(name, value) writeLines(as.character(value), file.path(state, name))
 options(languageserver.diagnostics = FALSE, languageserver.index_mode = "auto",
