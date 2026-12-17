@@ -90,10 +90,14 @@ glue_symbol_target <- function(workspace, context) {
     p <- context$point
     data <- inner$parse_data
     syntax <- data$syntax_data
-    row <- navigation_token(data, p$row + 1L, p$col + 1L)
+    # A data mask in the interpolation precedes the host's bindings. Only
+    # a verified .env access can refer through that mask to a glue binding.
+    site <- data_mask_site(data, p)
+    if (!is.null(site) && !site$env) return(list(kind = "inner"))
+    row <- if (is.null(site)) navigation_token(data, p$row + 1L, p$col + 1L) else site$row
     if (!length(row) || !row || !syntax$token[[row]] %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL") ||
-            navigation_after_dollar(syntax, row)) return(NULL)
-    detected <- reference_token_at(inner, data, p)
+            (is.null(site) && navigation_after_dollar(syntax, row))) return(NULL)
+    detected <- reference_token_at(inner, data, p, site)
     if (nzchar(detected$accessor) || !nzchar(detected$token)) return(NULL)
     if (syntax$token[[row]] == "SYMBOL_FUNCTION_CALL") return(glue_cursor_callee(workspace, context, detected$token, row))
     if (length(navigation_definitions(data, p$row + 1L, p$col + 1L, detected$token, token = row, last = TRUE))) {

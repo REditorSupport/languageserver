@@ -1,5 +1,9 @@
 # languageserver (development version)
 
+- Hover and Go to Definition now agree on known columns in data.table,
+  dplyr, `with()` and `subset()` expressions. Hovering over `.env$name`
+  in a dplyr expression shows the enclosing variable.
+
 - In package projects, Go to Definition can follow a name to its declaration
   in the same file without loading every source file. Preparing a type
   hierarchy at a class declaration can use the open document directly.

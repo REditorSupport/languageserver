@@ -1,3 +1,18 @@
+# Namespace-qualified tokens are protected from lexical edits by the mask
+# index. Hover and Definition can still follow an explicit package name.
+data_mask_navigation_site <- function(document, point) {
+    parsed <- document$parse_data
+    site <- data_mask_site(parsed, point)
+    if (is.null(site) || site$env) return(site)
+    s <- parsed$syntax_data
+    parent <- s$parent_row[[site$row]]
+    if (parent && any(s$token[syntax_children(s, parent)] %in% c("NS_GET", "NS_GET_INT"))) {
+        if (!is.null(document$detect_token(point)$package)) return(NULL)
+        site$receiver <- 0L
+    }
+    site
+}
+
 # Locate an explicit column in a constructor without evaluating a mask or
 # replaying its data pipeline. Unknown inputs have no definition target.
 #' @inheritParams server-objects document
@@ -19,7 +34,7 @@ data_column_definition <- function(workspace, document, site, proof = FALSE) {
     field <- match(name, names(call$values), nomatch = 0L)
     if (!field) return(NULL)
     target <- location(document$uri, navigation_range(document, syntax, call$tags[[field]]))
-    if (proof) list(target = target, constructor = constructor) else target
+    if (proof) list(target = target, constructor = constructor, value = call$values[[field]]) else target
 }
 
 # A fully named literal constructor supplies both a declaration target and
