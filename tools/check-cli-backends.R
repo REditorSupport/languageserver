@@ -31,6 +31,53 @@ check_cli_backends <- function() {
     document$set_content(4L, c(document$content, ""))
     stopifnot(length(namespace$run_backend(namespace$backend_request("formatting", uri, document, workspace))) == 0L)
     writeLines(c("[lint]", 'select = ["any_is_na"]'), file.path(nested, "jarl.toml"))
+
+    # Test literate stdin fixtures of jarl (see
+    # https://github.com/REditorSupport/languageserver/pull/871).
+    literate <- c(
+      "---",
+      "title: \"fixture\"",
+      "---",
+      "",
+      "```{r}",
+      "f <- function() {\"\U0001f600\"}; any(is.na(x))",
+      "```",
+      ""
+    )
+    loop_list <- list(
+      c("quarto", ".qmd"),
+      c("rmarkdown", ".Rmd"),
+      c("rmarkdown", ".rmarkdown")
+    )
+    for (entry in loop_list) {
+        literate_uri <- namespace$path_to_uri(file.path(nested, paste0("unsaved", entry[2])))
+        document <- namespace$Document$new(literate_uri, entry[1], 1L, literate)
+        invocation <- namespace$backend_request("diagnostics", literate_uri, document, workspace)
+        stopifnot(
+            identical(invocation$document_type, "literate"),
+            !file.exists(namespace$path_from_uri(literate_uri))
+        )
+        diagnostics <- namespace$run_backend(invocation)
+        if (entry[2] == ".rmarkdown") {
+            # In this case, jarl does not recognize the file suffix. Jarl
+            # assumes it is an ".R" file and checks it like this but
+            # rlanguageserver should return empty diagnostics instead of failing.
+            stopifnot(length(diagnostics) == 0L)
+        } else {
+            stopifnot(
+                length(diagnostics) == 1L,
+                diagnostics[[1L]]$code == "any_is_na",
+                # Checking the position ensures that UTF-16 range was correctly
+                # returned by jarl (on the command line it returns starting
+                # character == 33).
+                diagnostics[[1L]]$range$start$line == 5L,
+                diagnostics[[1L]]$range$end$line == 5L,
+                diagnostics[[1L]]$range$start$character == 24L,
+                diagnostics[[1L]]$range$end$character == 37L
+            )
+        }
+    }
+
     client <- namespace$LanguageClient$new(file.path(R.home("bin"), "R"),
         c("--no-echo", "--vanilla", "-e", paste0(
             "options(languageserver.diagnostics_backend = 'jarl', ",
