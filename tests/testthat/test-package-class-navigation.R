@@ -171,3 +171,45 @@ test_that("Go to Definition follows generator bindings whose class names differ"
     }
     expect_false(w$documents$has(path_to_uri(files[[3L]])))
 })
+
+test_that("hierarchy traversals reuse closed catalog keys and honor a live alias", {
+    policy_settings(diagnostics = FALSE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: typesfixture", file.path(root, "DESCRIPTION"))
+    w <- policy_workspace(root)
+    register <- function(file, line) {
+        path <- file.path(root, "R", file)
+        writeLines(line, path)
+        w$index$update_path(path)
+        path_to_uri(path)
+    }
+    base <- register("base.R", 'Base <- R6::R6Class("Parent")')
+    child <- register("child.R", 'Child <- R6::R6Class("Old", inherit = Base)')
+    peers <- vapply(seq_len(20L), function(i) {
+        register(paste0("unrelated ", i, ".R"), paste0("helper_", i, " <- function() 0"))
+    }, "")
+    parent <- class_hierarchy_item(class_workspace_declarations(w, base)[[1L]])
+    alias <- sub("child[.]R$", "%63hild.R", child)
+    doc <- Document$new(alias, version = 1L, content = 'Child <- R6::R6Class("Edited", inherit = Base)')
+    doc$did_open()
+    w$documents$set(alias, doc)
+    parsed <- parse_document(alias, doc$content)
+    parsed$version <- doc$version
+    w$update_parse_data(alias, parsed)
+
+    canonical <- index_canonical_uri
+    conversions <- 0L
+    testthat::local_mocked_bindings(index_canonical_uri = function(uri) {
+        if (uri %in% peers) conversions <<- conversions + 1L
+        canonical(uri)
+    }, .package = "languageserver")
+    children <- find_type_subtypes(w, parent)
+    expect_length(children, 1L)
+    expect_identical(children[[1L]]$name, "Edited")
+    expect_identical(children[[1L]]$uri, alias)
+    expect_identical(find_type_supertypes(w, children[[1L]]), list(parent))
+    expect_identical(conversions, 0L)
+    doc$set_content(2L, 'Child <- R6::R6Class("Edited")')
+    expect_length(find_type_subtypes(w, parent), 0L)
+})
