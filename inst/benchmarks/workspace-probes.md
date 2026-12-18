@@ -100,3 +100,49 @@ higher p95, particularly the three-request hierarchy sequence. Background
 work can continue during repeats, and a short run has few tail samples.
 Warm Rename also had a slightly higher peak family RSS. Recheck those
 metrics with more rounds before choosing limits for a specific runner.
+
+## Follow-up on warm package requests
+
+The follow-up compares `2dfddbdc` with `ff643a7d` on macOS arm64 and R
+4.6.1. Both ran against the same lintr checkout and the same inserted probe
+files as above. Each of three rounds alternated the revision order, with 20
+immediate repeats per fresh server. Each row shows baseline → candidate.
+The first operation and launch-to-first values are medians. Repeat p95
+uses all 60 repeats for the indicated operation and cache state.
+
+```sh
+python3 -B inst/benchmarks/workspace-reopen.py \
+  --baseline /path/to/base/library --candidate /path/to/candidate/library \
+  --package /path/to/lintr --probe all --rounds 3 --repeats 20
+```
+
+| Probe | Cache | First (ms) | Launch to first (ms) | Repeat p95 (ms) | Retained documents | Peak family RSS (MiB) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| definition | cold | 2025 → 1717 | 5144 → 4692 | 10.3 → 39.7 | 32 → 32 | 2,291 → 2,442 |
+| definition | warm | 1019 → 269 | 2192 → 1457 | 20.8 → 11.4 | 3 → 2 | 1,368 → 1,385 |
+| hierarchy | cold | 2172 → 2056 | 5377 → 5131 | 140.0 → 25.8 | 32 → 32 | 2,492 → 2,185 |
+| hierarchy | warm | 1071 → 280 | 2229 → 1451 | 123.8 → 14.4 | 3 → 2 | 2,099 → 1,397 |
+| completion | cold | 2075 → 1670 | 5143 → 4689 | 10.2 → 53.5 | 32 → 32 | 2,477 → 2,454 |
+| completion | warm | 1016 → 236 | 2236 → 1465 | 19.2 → 6.8 | 3 → 2 | 1,217 → 1,386 |
+| hover | cold | 2116 → 1741 | 5159 → 4592 | 9.8 → 55.4 | 32 → 32 | 2,539 → 2,475 |
+| hover | warm | 1145 → 381 | 2164 → 1493 | 19.9 → 16.2 | 3 → 2 | 1,291 → 1,351 |
+| references | cold | 3860 → 1774 | 6768 → 4568 | 117.4 → 20.4 | 91 → 32 | 3,064 → 1,719 |
+| references | warm | 3299 → 348 | 4325 → 1376 | 137.0 → 3.5 | 91 → 2 | 2,996 → 699 |
+| rename | cold | 4411 → 1768 | 7270 → 4621 | 105.2 → 21.8 | 100 → 32 | 3,457 → 1,772 |
+| rename | warm | 3768 → 357 | 4806 → 1393 | 114.3 → 3.7 | 100 → 2 | 3,213 → 698 |
+
+R6 instances can lose method bytecode when their environments are rebound.
+The server now keeps the large discovery, indexing and request handlers
+in package functions. It starts the disk worker during initialization and
+accepts cached summaries in small slices. For these examples the warm
+parameter queries kept just the function definition and caller loaded.
+Files with unresolved argument labels or ambiguous glue lookups can still
+require wider analysis.
+
+First operations and launch-to-first medians improved across the six cases.
+The warm first-operation medians for Definition and Completion were below
+300 ms, and those for References and Rename were below one second. The
+warm hierarchy sequence had a repeated p95 below 50 ms. On cold launches
+the repeated p95 rose for Definition, Completion and Hover. Warm Completion
+also used about 169 MiB more peak family RSS. These are local measurements
+of specific requests during startup. Timing and worker memory vary by host.
