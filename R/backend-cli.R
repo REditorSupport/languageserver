@@ -109,6 +109,18 @@ air_formatting <- function(request) {
 }
 
 jarl_diagnostics <- function(request) {
+    # Currently, jarl can only handle `*.qmd` and `*.rmd` literate file buffers.
+    # To circumvent issues, diagnostic request is aborted if other file types
+    # for literate documents are given. See
+    # https://github.com/REditorSupport/languageserver/pull/871 for a
+    # discussion.
+    if (
+        request$document_type == "literate" &&
+          !(endsWith(tolower(request$path), ".qmd") || endsWith(tolower(request$path), ".rmd"))
+    ) {
+        return(NULL)
+    }
+
     result <- backend_cli_run(request, c("check", "--stdin-file-path", request$path,
             "--output-format", "json"))
     # Jarl exits before emitting JSON when a virtual path is excluded.
