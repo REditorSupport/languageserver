@@ -1,5 +1,8 @@
 # languageserver (development version)
 
+- Repeated type hierarchy requests reuse indexed source paths while
+  continuing to prefer unsaved editor buffers.
+
 - Parameter References and Rename can skip more closed files by checking
   named arguments, including partial matches and quoted names. A glue
   expression containing a possible named call still receives full analysis.

@@ -589,20 +589,27 @@ class_workspace_sources <- function(workspace, uris = NULL) {
     if (is.null(uris)) uris <- unique(c(if (indexed) workspace$index$summaries$keys(), documents$keys()))
     if (!length(uris)) return(list())
     if (indexed) {
+        # Package membership and source closures already supply canonical
+        # summary keys. Normalize only unknown spellings, once per traversal.
+        summaries <- workspace$index$summaries
+        keys <- vapply(uris, function(uri) {
+            if (summaries$has(uri)) uri else index_canonical_uri(uri)
+        }, "", USE.NAMES = FALSE)
         # A live buffer can use a different URI spelling from the shallow
         # index (or a retained disk document) for the same physical file.
         open <- workspace_s4_open_uris(workspace, NULL, documents$keys())
         if (length(open)) {
-            aliases <- unname(open[vapply(uris, index_canonical_uri, character(1L))])
+            aliases <- unname(open[keys])
             uris[!is.na(aliases)] <- aliases[!is.na(aliases)]
         }
     }
-    lapply(unique(uris), function(uri) {
+    lapply(which(!duplicated(uris)), function(i) {
+        uri <- uris[[i]]
         document <- documents$get(uri, NULL)
         if (isTRUE(document$is_open) || !indexed) {
             if (!is.null(document)) current_parse_data(uri, workspace, document)
         } else {
-            summary <- workspace$index$summaries$get(index_canonical_uri(uri), NULL)
+            summary <- summaries$get(keys[[i]], NULL)
             if (is.null(summary) && !is.null(document)) {
                 current_parse_data(uri, workspace, document)
             } else if (!isFALSE(summary$cacheable)) {
