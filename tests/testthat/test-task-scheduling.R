@@ -138,3 +138,19 @@ test_that("worker pools dispatch with only base attached", {
     }, system_profile = FALSE, user_profile = FALSE, env = c(R_DEFAULT_PACKAGES = "NULL"))
     expect_true(completed)
 })
+
+test_that("a prepared session can retire without receiving its first task", {
+    skip_on_cran()
+    manager <- TaskManager$new("prepare", use_session = TRUE, min_idle_sessions = 0L,
+        max_running_tasks = 1L, session_idle_timeout = 0)
+    withr::defer(manager$stop())
+    manager$prepare_session()
+    sessions <- manager$.__enclos_env__$private
+    expect_length(sessions$sessions, 1L)
+    deadline <- Sys.time() + 5
+    while (length(sessions$sessions) && Sys.time() < deadline) {
+        manager$check_tasks()
+        Sys.sleep(0.02)
+    }
+    expect_length(sessions$sessions, 0L)
+})
