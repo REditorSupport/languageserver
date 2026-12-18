@@ -95,7 +95,7 @@ package_metadata_signature <- function(value) {
 # S3 context records contain the binding kind, owner, method syntax and
 # primitive name, or a dataset shape. Hash the entire inert record so the
 # persistent key tracks live registrations without deparsing each closure.
-package_metadata_validation_record <- function(token, name) {
+package_metadata_validation_record <- function(token, name = NULL) {
     digest::digest(.Call("metadata_syntax_c", token, PACKAGE = "languageserver"), algo = "xxhash64")
 }
 
