@@ -726,3 +726,31 @@ test_that("only a workspace requiring disk discovery starts an index session at 
     expect_false(manager$has_work())
     expect_false(server$get_workspace(path_to_uri(root))$index$discovering)
 })
+
+test_that("initialized dispatches cached package discovery before the next editor message", {
+    workspace_loading_settings(index_mode = "auto", index_persistent_cache = TRUE)
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: firstrequest", file.path(root, "DESCRIPTION"))
+    source <- file.path(root, "R", "model.R")
+    writeLines("model <- function() 1L", source)
+    w <- policy_workspace(root)
+    s <- WorkspaceLoadingServer$new(w)
+    dispatched <- NULL
+    manager <- s$index_task_manager
+    manager$run_tasks <- function() {
+        if (manager$tasks$size()) dispatched <<- manager$tasks$values()[[1L]]$.__enclos_env__$private
+    }
+    on_initialized(s, list())
+    expect_true(w$index$worker_running)
+    expect_equal(w$index$files$size(), 0L)
+    expect_false(is.null(dispatched))
+    # A didOpen between dispatch and the disk result owns the URI.
+    uri <- path_to_uri(source)
+    w$index$update_content(uri, "unsaved <- function() 2L", cacheable = FALSE)
+    dispatched$callback(do.call(dispatched$target, dispatched$args))
+    workspace_loading_drain(w$index, manager)
+    expect_true(w$index$has_definition("unsaved"))
+    expect_false(w$index$has_definition("model"))
+    expect_false(uri %in% w$index$pending)
+})
