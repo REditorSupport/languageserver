@@ -202,6 +202,19 @@ Task <- R6::R6Class("Task",
 # completion on retry unless its document generation is explicitly superseded.
 parse_fairness_burst <- 8L
 
+# A prepared session may never receive a task. Consume its nonblocking
+# startup reply during idle pruning too, so its idle timer can start.
+task_session_state <- function(session) {
+    tryCatch({
+        state <- session$get_state()
+        if (state == "starting") {
+            result <- session$read()
+            if (isTRUE(result$code == 201L)) state <- session$get_state()
+        }
+        state
+    }, error = function(e) e)
+}
+
 TaskManager <- R6::R6Class("TaskManager",
     private = list(
         pending_tasks = NULL,
@@ -380,19 +393,7 @@ TaskManager <- R6::R6Class("TaskManager",
 
             available <- list()
             for (s in private$sessions) {
-                state <- tryCatch(
-                    {
-                        state <- s$get_state()
-                        if (state == "starting") {
-                            res <- s$read()
-                            if (!is.null(res) && isTRUE(res$code == 201)) {
-                                state <- s$get_state()
-                            }
-                        }
-                        state
-                    },
-                    error = function(e) e
-                )
+                state <- task_session_state(s)
                 if (inherits(state, "error")) {
                     private$log_error(
                         private$name, " failed to poll task session: ", state)
@@ -408,7 +409,7 @@ TaskManager <- R6::R6Class("TaskManager",
         prune_sessions = function() {
             for (i in rev(seq_along(private$sessions))) {
                 session <- private$sessions[[i]]
-                state <- tryCatch(session$get_state(), error = function(e) e)
+                state <- task_session_state(session)
                 if (inherits(state, "error")) {
                     private$log_error(
                         private$name, " failed to inspect task session: ", state)
@@ -495,6 +496,11 @@ TaskManager <- R6::R6Class("TaskManager",
                 )
                 private$ensure_min_sessions()
             }
+        },
+        # Start asynchronously without reserving an idle worker permanently.
+        prepare_session = function() {
+            if (!length(private$sessions)) private$ensure_demand_sessions(1L)
+            invisible(NULL)
         },
         #' @returns (`Task | NULL`) The pending or running task for `id`, or `NULL` if absent.
         get_task = function(id) {

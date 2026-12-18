@@ -1,5 +1,9 @@
 # languageserver (development version)
 
+- Reopening a package starts the index worker alongside package metadata
+  preparation. Small cached summaries share a transfer while the server
+  continues to check for edits between batches.
+
 - Find References and Rename for a package function's parameter can skip
   files that cannot supply a named call. The server checks both the old
   and proposed names for possible matches before returning edits.
