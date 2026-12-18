@@ -333,6 +333,29 @@ index_indirect_tags <- function(expressions) {
     unique(c(character(), tags[nzchar(tags)]))
 }
 
+# A package formal can be referenced outside its own file only by a named
+# call. Keep a bounded set of argument tags for sources that the lexical
+# filter cannot rule out, including templates with no embedded arguments.
+index_formal_tags <- function(syntax, fragments, unmapped) {
+    if (is.null(syntax$token) || length(unmapped)) return(NULL)
+    if (length(fragments) && any(vapply(fragments, function(f) {
+        !isTRUE(f$complete) || any(grepl("=", f$content, fixed = TRUE))
+    }, logical(1L)))) return(NULL)
+    # Match the provider's physical syntax, including quoted or escaped
+    # names, argument tags in native pipes and comments before the equals.
+    tok <- syntax$token
+    equals <- which(tok == "EQ_SUB")
+    if (!length(equals)) return(character())
+    if (length(equals) > 2048L) return(NULL)
+    siblings <- syntax$children[tok[syntax$children] != "COMMENT"]
+    before <- match(equals, siblings) - 1L
+    if (anyNA(before) || any(before < 1L)) return(NULL)
+    keys <- siblings[before]
+    if (any(!tok[keys] %in% c("SYMBOL_SUB", "STR_CONST"))) return(NULL)
+    tags <- unique(class_token_text(syntax$text[keys]))
+    if (!anyNA(tags) && all(nzchar(tags)) && sum(nchar(tags, "bytes")) <= 32768L) tags
+}
+
 #' Open unconditional brace statements while preserving individual source ranges
 #' @noRd
 top_level_statements <- function(expressions, incomplete_lines = NULL) {
@@ -676,6 +699,21 @@ index_shallow_summary <- function(path, content, workspace_root, metadata = NULL
     )
     if (!parse_error && isFALSE(summary$reference_tags)) {
         summary$indirect_tags <- if (is.null(parse_data)) index_indirect_tags(expressions) else parse_data$indirect_tags
+    }
+    if (!parse_error && !length(incomplete_lines) && !length(parse_data$partial_incomplete_lines) &&
+            !isTRUE(parse_data$has_line_directive) && !identical(summary$reference_names$lexical_only, FALSE) &&
+            length(content) <= 65536L && sum(nchar(content, "bytes")) <= 1024^2) {
+        if (!is.null(parse_data)) {
+            fragments <- parse_data$glue_templates
+            summary$formal_tags <- index_formal_tags(parse_data$syntax_data, fragments, attr(fragments, "unmapped"))
+        } else if (!any(tabbed) && !any(startsWith(text, "#line"))) {
+            data <- utils::getParseData(expressions)
+            if (!is.null(data)) {
+                syntax <- syntax_parse_data(data)
+                glue <- if (isFALSE(summary$reference_tags)) glue_template_index(syntax, content)
+                summary$formal_tags <- index_formal_tags(syntax, glue$fragments, glue$unmapped)
+            }
+        }
     }
     # Functions and nested expressions keep srcrefs to this shallow parse.
     # Their physical source is used by S3, but the full token table is only
@@ -2309,7 +2347,18 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                 private$reference_blocks$set(root, entry)
             }
             if (length(parameters) && posting_indirect_tags(entry, self$summaries, parameters)) return(NULL)
-            posting_files(entry, self$summaries, keys, owner)
+            peers <- posting_files(entry, self$summaries, keys, owner)
+            if (is.null(peers) || !length(parameters)) return(peers)
+            # The proposed name can make an untouched tag match a different
+            # formal. Unknown or legacy records always need their source.
+            keep <- vapply(peers, function(uri) {
+                if (identical(uri, owner)) return(TRUE)
+                tags <- self$summaries$get(uri, NULL)$formal_tags
+                if (!is.character(tags) || anyNA(tags)) return(TRUE)
+                for (parameter in parameters) if (any(startsWith(parameter, tags))) return(TRUE)
+                FALSE
+            }, logical(1L))
+            peers[keep]
         },
 
         package_has_r6 = function(uri) {

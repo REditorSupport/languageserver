@@ -272,7 +272,7 @@ package_lexical_source_candidates <- function(workspace, document, root, name, n
         is.null(doc$parse_data) || index$document_pending(peer) ||
             !identical(doc$index_content_hash, index$summaries$get(peer, NULL)$content_hash)
     }, logical(1L))
-    # Template hosts always enter the candidate set. Once parsed, their
+    # A template host without a negative tag proof enters the candidate set. Its
     # decoded expressions can rule out named calls. If an argument tag
     # could be present, even a seemingly unrelated peer can change the
     # glue environment or supply a callable alias. Use the full lookup.

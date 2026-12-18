@@ -1,3 +1,64 @@
+test_that("formal lookup skips unrelated templates and dynamic calls only when argument labels rule them out", {
+    policy_settings()
+    root <- withr::local_tempdir()
+    dir.create(file.path(root, "R"))
+    writeLines("Package: callerfixture", file.path(root, "DESCRIPTION"))
+    index <- WorkspaceIndex$new(root)
+    path <- file.path(root, "R", "owner.R")
+    owner <- path_to_uri(path)
+    writeLines("api <- function(long_arg) long_arg", path)
+    index$update_path(path)
+    peer <- path_to_uri(file.path(root, "R", "other.R"))
+    lookup <- function(new = NULL) {
+        index$lexical_candidates(index$root, c("api", new), owner, c("long_arg", new))
+    }
+    for (expr in c('glue::glue("width = {x}")', "dplyr::mutate(df, xx = x + 1)",
+            "get('var')", "data.table::data.table(x = 1)[, x]")) {
+        index$update_content(peer, paste("other <- function() ", expr))
+        expect_identical(lookup(), owner, info = expr)
+        expect_identical(lookup("next_arg"), owner, info = expr)
+    }
+    # A newer server may have to consume a summary without the optional
+    # proof or one with invalid tag records. Both still need verification.
+    for (tags in list(NULL, NA_character_, 1L)) {
+        summary <- index$summaries$get(peer)
+        summary$formal_tags <- tags
+        index$set_summary(summary)
+        expect_setequal(lookup("next_arg"), c(owner, peer))
+    }
+    index$update_content(peer, paste0("other <- function() {glue::glue('{x}'); api(",
+            paste0("v", 1:2049, " = 1", collapse = ", "), ")}"))
+    expect_setequal(lookup(), c(owner, peer))
+    index$update_content(peer, c("other <- function() glue::glue('{x}')", rep("", 65536L)))
+    expect_setequal(lookup(), c(owner, peer))
+    # A full parse supplies the same proof as a shallow summary.
+    update <- function(code) {
+        parsed <- parse_document(peer, code, include_xml = FALSE)
+        index$update_content(peer, code, parse_data = parsed)
+    }
+    update("other <- function() glue::glue('{x}')")
+    expect_identical(lookup(), owner)
+    update("other <- function() glue::glue('{api(lon=1)}')")
+    expect_setequal(lookup(), c(owner, peer))
+    # An argument-only edit can change both partial and exact matches.
+    index$update_content(peer, "other <- function() {glue::glue('{x}'); api(zz = 1)}")
+    expect_identical(lookup(), owner)
+    index$update_content(peer, "other <- function() {glue::glue('{x}'); api(lon = 1)}")
+    expect_setequal(lookup(), c(owner, peer))
+    index$update_content(peer, "other <- function() {glue::glue('{x}'); api('ne' = 1)}")
+    expect_identical(lookup(), owner)
+    expect_setequal(lookup("next_arg"), c(owner, peer))
+    for (expr in c("api(long_arg = 1)", "api(`\\x6cong_arg` = 1)", "api('\\x6cong_arg' = 1)")) {
+        index$update_content(peer, paste("other <- function() {glue::glue('{x}');", expr, "}"))
+        expect_setequal(lookup(), c(owner, peer))
+    }
+    for (expr in c('glue::glue("{api(long_arg = 1)}")', 'glue::glue("{api(long_arg \\u003d 1)}")',
+            'glue::glue("{api(long_arg", " = 1)}")', 'glue::glue(r"({api(long_arg = 1)})")')) {
+        index$update_content(peer, paste("other <- function() ", expr))
+        expect_setequal(lookup(), c(owner, peer))
+    }
+})
+
 test_that("indirect tag screening follows tag-only edits, unavailable proofs and membership", {
     policy_settings()
     root <- withr::local_tempdir()
@@ -85,6 +146,7 @@ test_that("catalog formal References and Rename match full analysis while skippi
                 expect_identical(w$index$package_documents, "catalog")
                 expect_false(w$documents$has(uris[["spare"]]))
                 expect_false(w$documents$has(uris[["member"]]))
+                expect_false(w$documents$has(uris[["template"]]))
             }
         }
         results$references <- sort(vapply(results$references, member_navigation_key, ""))
