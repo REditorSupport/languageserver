@@ -495,8 +495,10 @@ uses function formals and bodies, argument tags, and constants, with source
 references and internal evaluator flags removed.
 
 Validation still inspects mutable namespace bindings and captured values.
-Canonical function syntax and unchanged binding facts are reused within a
-worker. Syntax memo keys are session-local, body/formals are checked on hits,
+Workers reuse canonical function syntax and unchanged member binding facts.
+S3 validation hashes up to 64 named bindings at a time, keeping full registry
+closures out of the bounded member cache. Syntax memo keys are session-local,
+body/formals are checked on hits,
 and namespace replacement or producer changes invalidate validation facts.
 The worker memos are bounded at 64 MiB for syntax and 32 MiB for facts; neither
 is a persistent cache of live functions or document state.

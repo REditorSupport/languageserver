@@ -537,3 +537,41 @@ test_that("S3 validation fingerprints canonical syntax together with its binding
     body(method) <- quote(x + 2L)
     expect_false(identical(record(method), initial))
 })
+
+test_that("checking startup S3 registries leaves reusable member validation records intact", {
+    # The worker checks its startup registries when imports change, between
+    # member requests. Rehashing unchanged member syntax can dominate a hit.
+    normalized <- 0L
+    observe <- function(token, name) {
+        normalized <<- normalized + 1L
+        package_metadata_namespace_record(token, name)
+    }
+    check <- function(fn) {
+        package_metadata_validation_records("startup-observer:members",
+            list(value = list(kind = "namespace_function", value = fn)), list(), observe)
+    }
+    fn <- function(x) x + 1
+    initial <- check(fn)
+    first <- s3_metadata_context(startup_packages)
+    expect_type(first, "character")
+    expect_identical(s3_metadata_context(startup_packages), first)
+    expect_identical(check(fn), initial)
+    expect_identical(normalized, 1L)
+    expect_false(identical(check(function(x) x + 2), initial))
+    expect_identical(normalized, 2L)
+})
+
+test_that("S3 fingerprints retain a late registration's spelling and implementation", {
+    registry <- get(".__S3MethodsTable__.", asNamespace("base"))
+    names <- paste0("zzz.", basename(tempfile()), c("_first", "_second"))
+    withr::defer(rm(list = intersect(names, ls(registry)), envir = registry))
+    assign(names[[1L]], function(x) 1L, registry)
+    original <- s3_metadata_context("base")
+    expect_type(original, "character")
+    assign(names[[2L]], get(names[[1L]], registry), registry)
+    rm(list = names[[1L]], envir = registry)
+    renamed <- s3_metadata_context("base")
+    expect_false(identical(renamed, original))
+    assign(names[[2L]], function(x) 2L, registry)
+    expect_false(identical(s3_metadata_context("base"), renamed))
+})

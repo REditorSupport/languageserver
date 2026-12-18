@@ -408,13 +408,17 @@ s3_metadata_context <- function(packages) {
                 methods = if (is.environment(table) && length(table)) {
                     describe(table, package_metadata_sort(ls(table, all.names = TRUE, sorted = FALSE)))
                 })
-            # Section-qualified names keep exported and registered aliases apart.
-            # Canonical function syntax is reused only while the current binding
-            # token and owning namespace are unchanged.
-            stats::setNames(lapply(names(tokens), function(section) {
-                package_metadata_validation_records(paste(package, "s3", section, sep = ":"), tokens[[section]],
-                    list(namespace = ns, metadata = s3_metadata_context, shapes = s3_runtime_shape))
-            }), names(tokens))
+            # Hash live S3 facts in bounded groups. Retaining every namespace
+            # closure would evict the member validation memo before the next
+            # pass. Slicing each named section preserves aliases and order.
+            lapply(tokens, function(section) {
+                if (is.null(section)) return(NULL)
+                if (!length(section)) return(character())
+                vapply(seq.int(1L, length(section), by = 64L), function(start) {
+                    block <- section[start:min(start + 63L, length(section))]
+                    package_metadata_validation_record(block)
+                }, "")
+            })
         }, error = function(e) list(error = conditionMessage(e)))
     })
     if (any(vapply(records, function(record) !is.null(record$error), logical(1L)))) return(NULL)
