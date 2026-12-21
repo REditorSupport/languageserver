@@ -1,5 +1,8 @@
 # languageserver (development version)
 
+- When a large package exceeds the member metadata limit, Completion and
+  Hover can still use its exported R6 classes and their inherited members.
+
 - Repeated type hierarchy requests reuse indexed source paths while
   continuing to prefer unsaved editor buffers.
 

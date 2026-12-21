@@ -1594,7 +1594,7 @@ member_infer <- function(
         private <- member_head(expr, ":::")
         root <- if (!private) member_lookup(index$namespace_roots, paste(package, name, sep = "::"))
         if (!is.null(root)) {
-            return(root)
+            return(member_resolve_root(root, index))
         }
         package_index <- member_namespace_index(index, package)
         if (private) {

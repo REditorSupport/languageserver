@@ -478,6 +478,40 @@ test_that("An installed package with a four-level super chain prepares within th
     expect_identical(r6_budget_labels("r6budgetchain::Chain2$new()$m8()$", snapshots), "level1")
 })
 
+test_that("a bounded namespace keeps one copy of exported generators for all lookup paths", {
+    library <- r6_budget_library()
+    withr::local_libpaths(c(library, .libPaths()))
+    withr::local_options(languageserver.package_cache_dir = withr::local_tempdir())
+    ns <- asNamespace("r6budgetchain")
+    withr::defer(unloadNamespace("r6budgetchain"))
+    # Enough for one copy of each class and its catalog, not three copies.
+    sizes <- vapply(paste0("Chain", 1:4), function(name) {
+        r6_budget_size(member_r6_runtime_shape(ns[[name]], member_generic_index("")))
+    }, numeric(1L))
+    limit <- 2 * sum(sizes)
+    testthat::local_mocked_bindings(member_snapshot_max_bytes = limit, .package = "languageserver")
+    snapshot <- member_prepare_package("r6budgetchain")
+    expect_lt(r6_budget_size(snapshot), limit)
+    expect_setequal(names(snapshot$roots), paste0("Chain", 1:4))
+    for (code in c("r6budgetchain::Chain4$new()$m1()$", "library(r6budgetchain)\nG <- Chain4\nG$new()$m1()$",
+            "r6budgetchain:::Chain4$new()$m1()$")) {
+        expect_identical(r6_budget_labels(code, list(r6budgetchain = snapshot)), "level1")
+    }
+    expect_length(r6_budget_labels("Chain4$new()$", list(r6budgetchain = snapshot)), 0L)
+
+    cache <- MemberMetadataCache$new(limit, max_entries = 1L)
+    cache$set("r6budgetchain", snapshot)
+    expect_true(member_bounded_class_snapshot(cache$catalog("r6budgetchain")))
+    previous <- cache$view("r6budgetchain")
+    cache$set("other", member_index_freeze(member_generic_index("")))
+    expect_false(cache$has("r6budgetchain"))
+    old <- list2env(previous, parent = emptyenv())
+    expect_identical(names(member_infer(quote(r6budgetchain::Chain4$new()$m1()), old)$fields), "level1")
+    cache$set("r6budgetchain", snapshot)
+    renewed <- list2env(cache$view("r6budgetchain"), parent = emptyenv())
+    expect_identical(names(member_infer(quote(r6budgetchain::Chain2$new()$m2()), renewed)$fields), "level1")
+})
+
 # ---------------------------------------------------------------------------
 # T3. Wide classes and stored instances
 # ---------------------------------------------------------------------------

@@ -519,7 +519,7 @@ test_that("A completed bounded public S7 snapshot is reused until its installati
         }
         result
     })
-    expect_true(member_bounded_s7_snapshot(fixture$workspace$member_metadata$catalog("callr")))
+    expect_true(member_bounded_class_snapshot(fixture$workspace$member_metadata$catalog("callr")))
     workers <- function() sum(vapply(fixture$state$processes, function(process) isTRUE(process$args$prepare), logical(1L)))
     package_reuse_document(fixture, "second")
     package_reuse_start(fixture)
