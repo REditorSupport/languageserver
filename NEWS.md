@@ -1,5 +1,9 @@
 # languageserver (development version)
 
+- Completion, Hover and Signature Help follow the instances returned by
+  `arrow::ReadableFile$create(path)` and `arrow::RecordBatchFileReader$create(f)`
+  when the installed Arrow 26.x factories match their known implementations.
+
 - Completion, Hover and Signature Help recognize custom methods on R6
   class generators from installed packages, including methods like `$create()`.
 

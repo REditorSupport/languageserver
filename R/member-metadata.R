@@ -1192,6 +1192,7 @@ member_prepare_package <- function(package, lib_paths = .libPaths(), context = N
     prepare <- function(input, preparation_error = NULL, full = NULL) {
         index <- member_package_index(input)
         member_prepare_r6_roots(index, input, ns)
+        if (is.null(preparation_error)) member_prepare_r6_factories(index, contracts)
         index$roots <- member_public_roots(index, input)
         index$r6_attached <- identical(package, "R6")
         if (!is.null(preparation_error)) {
@@ -1201,7 +1202,10 @@ member_prepare_package <- function(package, lib_paths = .libPaths(), context = N
             if (length(input$s7_roots)) {
                 index$bounded_s7_exports <- intersect(input$namespace_exports, names(index$roots))
             }
-            if (!is.null(full)) member_public_r6_roots(index, full, input$namespace_export_targets)
+            if (!is.null(full)) {
+                member_public_r6_roots(index, full, input$namespace_export_targets)
+                member_prepare_r6_factories(index, contracts)
+            }
         }
         for (name in names(index$roots)) index$namespace_roots[paste(package, name, sep = "::")] <- list(index$roots[[name]])
         index$identity <- identity
@@ -1210,6 +1214,7 @@ member_prepare_package <- function(package, lib_paths = .libPaths(), context = N
     input <- full <- NULL
     snapshot <- tryCatch({
         input <- member_namespace_input(ns)
+        contracts <- member_r6_factory_contracts(ns, package)
         full <- prepare(input)
         member_index_freeze(full)
     }, error = function(e) {

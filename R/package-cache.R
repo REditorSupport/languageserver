@@ -190,6 +190,9 @@ package_metadata_namespace_state <- function(ns, package = unname(getNamespaceNa
     } else {
         list(bindings = unname(records), lazydata = lazy_records, subsets = member_subset_registry(ns, package))
     }
+    # Identical syntax can resolve a different helper after a closure is
+    # rebound. Include the contracts verified against this live namespace.
+    state$r6_factories <- names(member_r6_factory_contracts(ns, package))
     digest::digest(list(state, lapply(c("digits", "scipen", "deparse.cutoff"), getOption)), algo = "xxhash64")
 }
 

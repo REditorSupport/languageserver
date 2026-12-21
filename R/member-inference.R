@@ -818,7 +818,9 @@ member_slot <- function(value, name, index, bindings, budget = NULL) {
 # Closures retain their receiver when selected from the object's stored fields.
 member_stored_field <- function(lhs, value, index = NULL, budget = NULL) {
     if (!is.null(value$r6_field_hint)) value <- member_r6_read_field(value, index, budget)
-    if (identical(value$r6_role, "clone")) {
+    # A verified factory needs its generator to select the return contract.
+    # Like clone(), it keeps that receiver when stored in another container.
+    if (identical(value$r6_role, "clone") || identical(value$r6_role, "factory")) {
         if (is.null(value$receiver_value)) {
             value$receiver_value <- if (is.null(lhs$r6_self)) lhs else lhs$r6_self
         }
@@ -1620,9 +1622,20 @@ member_infer <- function(
         lhs <- infer(expr[[2L]])
         out <- member_access(lhs, member_name(expr[[3L]]), index, bindings, budget)
         key <- member_key(expr)
-        if (!identical(lhs$reason, "type_hint_union") && !length(out$type) && is.null(out$function_key) && !is.null(key) &&
-                key %in% names(index$definitions) && !member_name(expr[[2L]]) %in% names(bindings)) {
-            return(member_value(function_key = key))
+        if (!identical(lhs$reason, "type_hint_union") && !length(out$type) && is.null(out$function_key) &&
+                is.null(out$function_expr) && !is.null(key) && key %in% names(index$definitions)) {
+            # Preserve the registry fallback for R6 controls such as new(),
+            # but never let a path override a local binding or stand in for
+            # a native factory. The latter must come from the actual receiver.
+            name <- member_name(expr[[2L]])
+            history <- member_lookup(index$document_bindings, name)
+            at <- bindings$.__member_position__
+            shadowed <- length(history) && (is.null(at) || member_history_position(history, at) > 0L)
+            root <- member_lookup(index$roots, name)
+            field <- member_lookup(root$fields, member_name(expr[[3L]]))
+            if (!is.null(name) && !name %in% names(bindings) && !shadowed && !identical(field$r6_role, "factory")) {
+                return(member_value(function_key = key))
+            }
         }
         return(member_extracted_callable(out))
     }
@@ -1764,6 +1777,7 @@ member_infer <- function(
     if (!intrinsic(head)) {
         callee <- infer(expr[[1L]])
         if (isTRUE(budget$exhausted)) return(member_value(reason = "budget"))
+        if (identical(callee$r6_role, "factory")) return(member_r6_factory_result(callee, args, index))
         if (!is.null(callee$function_key) && is.null(callee$metadata)) {
             self <- callee$receiver_value
             key <- if (is.null(self)) callee$function_key else paste(self$type, callee$function_key, sep = "|")
