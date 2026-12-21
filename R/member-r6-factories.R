@@ -7,32 +7,33 @@ member_r6_factory_contracts <- function(ns, package) {
         getNamespaceInfo(ns, "DLLs")[["arrow"]])
 }
 
+# Both factories have a single required argument. Match the complete
+# body, including the reader's input conversion, to exclude other exits.
+member_arrow_factory_patterns <- list(
+    ReadableFile = list(argument = "path", wrapper = "io___ReadableFile__Open", body = quote({
+        io___ReadableFile__Open(clean_path_abs(path))
+    })),
+    RecordBatchFileReader = list(argument = "file", wrapper = "ipc___RecordBatchFileReader__Open", body = quote({
+        if (inherits(file, c("raw", "Buffer"))) {
+            file <- BufferReader$create(file)
+        }
+        assert_is(file, "InputStream")
+        ipc___RecordBatchFileReader__Open(file)
+    }))
+)
+
 member_arrow_factory_contracts <- function(ns, version, dll) {
     if (!startsWith(version, "26.") || is.null(dll)) return(NULL)
     if (exists(".Call", ns, inherits = FALSE) || exists(".Call", parent.env(ns), inherits = FALSE)) {
         return(NULL)
     }
-    # Both factories have a single required argument. Match the complete
-    # body, including the reader's input conversion, to exclude other exits.
-    contracts <- list(
-        ReadableFile = list(argument = "path", wrapper = "io___ReadableFile__Open", body = quote({
-            io___ReadableFile__Open(clean_path_abs(path))
-        })),
-        RecordBatchFileReader = list(argument = "file", wrapper = "ipc___RecordBatchFileReader__Open", body = quote({
-            if (inherits(file, c("raw", "Buffer"))) {
-                file <- BufferReader$create(file)
-            }
-            assert_is(file, "InputStream")
-            ipc___RecordBatchFileReader__Open(file)
-        }))
-    )
     binding <- function(env, name) {
         record <- member_binding(env, name)
         if (identical(record[[1L]], "value")) record[[2L]]
     }
     verified <- list()
-    for (name in names(contracts)) {
-        contract <- contracts[[name]]
+    for (name in names(member_arrow_factory_patterns)) {
+        contract <- member_arrow_factory_patterns[[name]]
         generator <- binding(ns, name)
         if (!is.environment(generator) || !"R6ClassGenerator" %in% attr(generator, "class", exact = TRUE)) next
         factory <- binding(generator, "create")

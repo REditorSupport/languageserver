@@ -97,25 +97,25 @@ test_that("factory cache identity changes when identical syntax resolves a diffe
 test_that("Native factories use verified results without applying the initializer to the path", {
     snapshot <- r6_factory_fixture(reader = TRUE)$snapshot()
     index <- member_index_thaw(snapshot)
-    infer <- function(expr) member_infer(expr, index)
-    instance <- infer(quote(arrow::ReadableFile$create(path = "file")))
+    infer <- function(text) member_infer(str2lang(text), index)
+    instance <- infer('arrow::ReadableFile$create(path = "file")')
     expect_identical(instance$r6_class$name, "ReadableFile")
     expect_identical(instance$r6_role, "instance")
     expect_null(instance$fields$pointer$literal)
-    expect_identical(infer(quote(arrow::ReadableFile$new("ptr")))$fields$pointer$literal, "ptr")
-    expect_identical(infer(quote(arrow::ReadableFile$create(p = path)))$r6_role, "instance")
-    reader <- infer(quote(arrow::RecordBatchFileReader$create(arrow::ReadableFile$create(path))))
+    expect_identical(infer('arrow::ReadableFile$new("ptr")')$fields$pointer$literal, "ptr")
+    expect_identical(infer("arrow::ReadableFile$create(p = path)")$r6_role, "instance")
+    reader <- infer("arrow::RecordBatchFileReader$create(arrow::ReadableFile$create(path))")
     expect_identical(reader$r6_class$name, "RecordBatchFileReader")
     expect_true("get_batch" %in% names(reader$fields))
-    expect_null(infer(quote(arrow::RecordBatchFileReader$create(path = f)))$r6_role)
-    for (expr in list(quote(arrow::ReadableFile$create()), quote(arrow::ReadableFile$create(path = )),
-            quote(arrow::ReadableFile$create(unknown = path)), quote(arrow::ReadableFile$create(path, path)),
-            quote(arrow::ReadableFile$create(...)))) {
-        expect_null(infer(expr)$r6_role)
+    expect_null(infer("arrow::RecordBatchFileReader$create(path = f)")$r6_role)
+    for (text in c("arrow::ReadableFile$create()", "arrow::ReadableFile$create(path = )",
+            "arrow::ReadableFile$create(unknown = path)", "arrow::ReadableFile$create(path, path)",
+            "arrow::ReadableFile$create(...)")) {
+        expect_null(infer(text)$r6_role)
     }
     snapshot$definitions[["ReadableFile$create"]] <- quote(function(path) NULL)
     index <- member_index_thaw(snapshot)
-    expect_null(infer(quote(arrow::ReadableFile$create(path)))$r6_role)
+    expect_null(infer("arrow::ReadableFile$create(path)")$r6_role)
 })
 
 test_that("A cached factory cannot replace an unbound or locally shadowed callable", {
