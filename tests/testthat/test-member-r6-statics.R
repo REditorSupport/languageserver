@@ -57,6 +57,20 @@ test_that("Package R6 generators expose custom methods without invoking their bi
     expect_false(file.exists(marker))
 })
 
+test_that("generator methods retain their caller's self argument", {
+    Box <- R6::R6Class("Box")
+    Box$create <- function(self) self
+    index <- r6_static_fixture(list(Box = Box))
+    for (code in list(
+        "staticfixture::Box$create(list(other = 1))$",
+        c("library(staticfixture)", "Box$create(self = list(other = 1))$"),
+        c("open <- staticfixture::Box$create", "open(list(other = 1))$"),
+        c("api <- list(open = staticfixture::Box$create)", "api$open(list(other = 1))$")
+    )) {
+        expect_identical(names(r6_static_items(index, code)), "other")
+    }
+})
+
 test_that("Package R6 generator overrides and named functions retain their own signatures", {
     Box <- R6::R6Class("Box", public = list(payload = 1L))
     Box$new <- function(other) list(replacement = other)
