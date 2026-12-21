@@ -480,10 +480,10 @@ member_definition_location <- function(uri, workspace, document, point, audit = 
     }
     if (is.null(origin) && !is.null(resolved$value$function_key) && !is.null(resolved$value$metadata)) {
         owner <- member_package_context(resolved$index, resolved$value$metadata)
-        key <- resolved$value$function_key
+        key <- resolved$value$r6_static_id %s3_or% resolved$value$function_key
         origin <- member_lookup(owner$locations, key)
         if (isTRUE(origin) && !isTRUE(resolved$value$possible_receiver) && !isTRUE(resolved$budget$exhausted)) {
-            fn <- member_lookup(owner$definitions, key)
+            fn <- member_definition(owner$definitions, resolved$value$function_key)
             if (member_head(fn, "function")) {
                 # Only explicit Go to Definition materializes this body. References
                 # and rename require a physical source identity in result.

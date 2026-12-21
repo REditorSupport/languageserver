@@ -1275,3 +1275,31 @@ member_r6_standard_generator_fn <- function(value, field, generator) {
         (!identical(field, "new") || identical(environment(value), generator)) &&
         member_r6_same_function(value, funs[[field]])
 }
+
+# Runtime reconstruction synthesizes new() from initialize(). Preserve additional
+# package methods and overrides only when the captured closure is still present.
+# Use a separate callable identity per binding, even when two generators share
+# a namespace function. A return contract for one must not affect the other.
+member_r6_static_methods <- function(shape, generator, name, index, input) {
+    if (!identical(shape$r6_role, "generator")) return(shape)
+    methods <- input$registries[[name]]
+    for (field in names(methods)) {
+        binding <- member_binding(generator, field)
+        fn <- binding[[2L]]
+        if (!identical(binding[[1L]], "value") || typeof(fn) != "closure") next
+        # A binary package can carry another R6 version's new() body. Keep
+        # forwarding its generator-bound (...) signature to initialize().
+        if (identical(field, "new") && identical(environment(fn), generator) &&
+                identical(names(formals(fn)), "...")) next
+        if (member_r6_standard_generator_fn(fn, field, generator)) next
+        original <- methods[[field]]
+        if (!identical(member_definition(index$definitions, original), member_function_syntax(fn))) next
+        key <- paste0(".__r6_static__:", digest::digest(list(index$package, name, field), algo = "xxhash64"))
+        if (key %in% names(index$definitions)) next
+        index$definitions[[key]] <- as.name(original)
+        method <- member_value(type = "function", metadata = index$package, function_key = key)
+        method$r6_static_id <- original
+        shape$fields[[field]] <- method
+    }
+    shape
+}
