@@ -19,6 +19,7 @@ on:
       - '.github/check-docs.R'
       - '.github/check-site-links.R'
       - '.github/workflows/pages.yml'
+      - '.github/webr/**'
   push:
     branches: [master]
     paths:
@@ -38,6 +39,7 @@ on:
       - '.github/check-docs.R'
       - '.github/check-site-links.R'
       - '.github/workflows/pages.yml'
+      - '.github/webr/**'
   workflow_dispatch:
   # The release workflow publishes its tag using GITHUB_TOKEN.
   workflow_run:
@@ -53,15 +55,96 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
+  webr:
+    if: github.event_name != 'workflow_run'
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.pin.outputs.digest }}
+      revision: ${{ steps.pin.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The selected package source can predate the current release.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check retained builds and select the next package
+        id: pin
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          node --test .github/webr/mirror.test.cjs
+          manifest=.github/webr/releases.json
+          previous="$RUNNER_TEMP/previous.json"
+          if [[ -n "$BASE" ]]; then
+            if git diff --quiet "$BASE" HEAD -- .github/webr; then exit 0; fi
+            if git cat-file -e "$BASE:$manifest" 2>/dev/null; then
+              git show "$BASE:$manifest" > "$previous"
+            else
+              echo '[]' > "$previous"
+            fi
+          else
+            cp "$manifest" "$previous"
+          fi
+          node .github/webr/mirror.cjs --check "$previous"
+          jq -e '.[-1] | .webR == "0.6.1" and .r == "4.6.0"' "$manifest"
+          jq -r '.[-1] | "digest=" + .sha256, "revision=" + .sourceRevision' "$manifest" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.pin.outputs.digest
+        with:
+          node-version: 24
+      - name: Cross-compile, install and test the pinned webR package
+        if: steps.pin.outputs.digest
+        id: package
+        run: bash .github/webr/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.pin.outputs.digest
+        with:
+          name: webr-languageserver
+          path: ${{ steps.package.outputs.archive }}
+          if-no-files-found: error
+
+  publish-webr:
+    needs: webr
     if: >-
-      github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/master' &&
+      needs.webr.outputs.digest != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: webr-languageserver
+      - name: Publish once and verify the release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DIGEST: ${{ needs.webr.outputs.digest }}
+          REVISION: ${{ needs.webr.outputs.revision }}
+        run: |
+          echo "$DIGEST  languageserver.tgz" | sha256sum -c -
+          tag="webr-$DIGEST"
+          if ! gh release view "$tag" >/dev/null; then
+            gh release create "$tag" languageserver.tgz --prerelease --target "$GITHUB_SHA" \
+              --title "webR 0.6.1 / R 4.6.0 at ${REVISION:0:12}" \
+              --notes "Source $REVISION, webR 0.6.1, R 4.6.0, SHA-256 $DIGEST"
+          fi
+          gh release download "$tag" --pattern languageserver.tgz --dir downloaded
+          echo "$DIGEST  downloaded/languageserver.tgz" | sha256sum -c -
+
+  build:
+    needs: [webr, publish-webr]
+    if: >-
+      !cancelled() && !failure() &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Include all webR tags so a later deploy cannot drop an older package.
+          fetch-depth: 0
           # Publishing runs always rebuild the current default-branch source.
           # Pull requests validate their own merge commit with a read-only token.
           ref: ${{ github.ref == 'refs/heads/master' && 'refs/heads/master' || github.sha }}
@@ -100,13 +183,18 @@ jobs:
         run: Rscript .github/build-site.R "$RUNNER_TEMP/pkgdown-site" "$RUNNER_TEMP/pkgdown-release"
       - name: Check the assembled site
         run: Rscript .github/check-site-links.R "$RUNNER_TEMP/pkgdown-site"
+      - name: Restore and verify every published webR archive
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        run: node .github/webr/mirror.cjs "$RUNNER_TEMP/pkgdown-site/webr"
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
         with:
           path: ${{ runner.temp }}/pkgdown-site
 
   deploy:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     needs: build
     runs-on: ubuntu-latest
     permissions:
