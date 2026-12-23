@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -49,4 +50,19 @@ test('a later docs deployment cannot drop a published archive after a skipped or
     const tags = ['v0.3.23', 'webr-' + first.sha256];
     checkReleases([first, second], [], tags);
     assert.throws(() => checkReleases([second], [], tags), /published/);
+});
+
+test('a queued build can publish its pin after a newer tag exists, but cannot deploy a stale site', async (t) => {
+    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'webr-queue-'));
+    t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+    const git = (...args) => execFileSync('git', args, { cwd });
+    git('init', '-q');
+    git('tag', 'webr-' + second.sha256, git('write-tree').toString().trim());
+
+    await fs.copyFile(path.join(__dirname, 'mirror.cjs'), path.join(cwd, 'mirror.cjs'));
+    await fs.writeFile(path.join(cwd, 'previous.json'), '[]');
+    await fs.writeFile(path.join(cwd, 'releases.json'), JSON.stringify([first]));
+    const run = (...args) => execFileSync(process.execPath, ['mirror.cjs', ...args], { cwd, stdio: 'pipe' });
+    run('--check', 'previous.json');
+    assert.throws(() => run('site'), /Missing published webR release/);
 });

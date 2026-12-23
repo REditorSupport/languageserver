@@ -44,12 +44,14 @@ async function mirror(releases, directory, download = fetch) {
 module.exports = { checkReleases, mirror };
 if (require.main === module) {
     const releases = require('./releases.json');
-    const tags = execFileSync('git', ['tag', '--list', 'webr-*'], { encoding: 'utf8' }).split('\n');
     if (process.argv[2] === '--check') {
         const previous = require(path.resolve(process.argv[3]));
-        checkReleases(releases, previous, tags);
+        // A queued run builds its own commit. A newer pin may already have
+        // a tag by the time this run starts, even though it wasn't in that commit.
+        checkReleases(releases, previous);
         assert.ok(releases.length <= previous.length + 1, 'Add only one webR build per PR');
     } else {
+        const tags = execFileSync('git', ['tag', '--list', 'webr-*'], { encoding: 'utf8' }).split('\n');
         checkReleases(releases, [], tags);
         mirror(releases, process.argv[2]).catch(error => {
             console.error(error);

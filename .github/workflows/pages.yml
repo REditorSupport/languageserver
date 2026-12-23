@@ -52,6 +52,8 @@ permissions:
 
 concurrency:
   group: pages-${{ github.ref }}
+  # A docs push must not replace a pending run that publishes a new webR pin.
+  queue: ${{ github.event_name == 'pull_request' && 'single' || 'max' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
