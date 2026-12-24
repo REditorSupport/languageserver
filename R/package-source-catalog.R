@@ -248,10 +248,11 @@ package_r6_receiver_queries <- local({
 # computed receivers, assignments and earlier bindings that shadow the class.
 #' @inheritParams server-objects
 #' @noRd
-package_r6_member_candidate <- function(index, document, position, call = FALSE) {
+package_r6_member_candidate <- function(index, document, position, call = FALSE, display = FALSE) {
     parsed <- document$parse_data
     if (is.null(parsed) || !identical(parsed$version, document$version) || document$is_rmarkdown ||
-            is.null(position)) return(NULL)
+            !identical(document$content, document$parsed_content) || isTRUE(parsed$has_line_directive) ||
+            isTRUE(index$truncated) || is.null(position)) return(NULL)
     point <- document$from_lsp_position(position)
     if (point$row < 0L || point$row >= document$nline) return(NULL)
     line <- document$line0(point$row)
@@ -269,12 +270,29 @@ package_r6_member_candidate <- function(index, document, position, call = FALSE)
         name <- access$receiver
     } else {
         syntax <- parsed$syntax_data
+        if (is.null(syntax)) return(NULL)
         row <- navigation_token(parsed, point$row + 1L, cursor$operator, prefer_start = "'$'")
         if (!row) return(NULL)
         query <- package_r6_receiver_queries[[if (call) "call" else "access"]]
         shape <- syntax_query_rows(syntax, query, roots = row)
+        if (display && !is.null(shape) && !length(shape$name)) {
+            shape <- syntax_query_rows(syntax, package_r6_receiver_queries[["call"]], roots = row)
+        }
         if (length(shape$name) != 1L) return(NULL)
         name <- reference_symbol_names(shape$name)
+    }
+
+    # The preceding statement may have constructed the receiver in this
+    # buffer. Require a single unmodified binding and a bare receiver so
+    # that a second $new(), an alias or an intervening write cannot match.
+    if (display && length(name) && length(data$bindings[[name]]) == 1L &&
+            identical(trimws(substr(line, 1L, cursor$operator - 1L)), name)) {
+        i <- member_history_position(data$items, c(point$row, cursor$operator - 1L))
+        if (!i) return(NULL)
+        prior <- data$items[[i]]$expr
+        if (!(member_head(prior, "<-") || member_head(prior, "=")) || length(prior) != 3L ||
+                !identical(prior[[2L]], as.name(name))) return(NULL)
+        name <- package_r6_instance_generator(prior[[3L]])
     }
     if (!length(name) || !is.null(data$bindings[[name]]) || index$multiple_definition_files(name) ||
             is.null(index$package_root_for_uri(document$uri)) || !index$has_definition(name, document$uri)) return(NULL)
@@ -282,10 +300,18 @@ package_r6_member_candidate <- function(index, document, position, call = FALSE)
     if (length(found) != 1L || !identical(found[[1L]]$kind, SymbolKind$Class)) return(NULL)
     uri <- found[[1L]]$uri
     summary <- index$summaries$get(uri, NULL)
-    # Inherited documentation may resolve formals/types in a third file.
-    if (isTRUE(summary$has_type_hints) || isTRUE(summary$inherits_params) ||
-            index$package_has_hint_inheritance(document$uri) || index$package_has_type_hints(document$uri)) return(NULL)
-    if (isTRUE(summary$catalog_declarations) && any(vapply(summary$class_declarations, function(cls) {
-        identical(cls$name, name) && identical(cls$type, "R6") && equal_range(found[[1L]]$range, cls$range)
-    }, logical(1L)))) uri
+    binding <- summary$definitions[[name]]
+    if (!isTRUE(summary$catalog_declarations) || isTRUE(summary$parse_error) ||
+            !identical(binding$type, "R6") || isTRUE(summary$has_type_hints) || isTRUE(summary$inherits_params)) return(NULL)
+    # Showing a literal field or method needs no unrelated hint donors.
+    # A custom initializer may compute fields using another file's types.
+    if (!display && (index$package_has_hint_inheritance(document$uri) ||
+                index$package_has_type_hints(document$uri))) return(NULL)
+    for (cls in summary$class_declarations) {
+        if (!isTRUE(cls$binding) || !identical(cls$name, name) || !identical(cls$type, "R6") ||
+                !equal_range(binding$range, cls$range)) next
+        if (display && "initialize" %in% vapply(cls$children, `[[`, "", "name")) return(NULL)
+        return(uri)
+    }
+    NULL
 }
