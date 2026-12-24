@@ -1018,7 +1018,8 @@ member_prepare_r6_roots <- function(index, input, ns) {
         value <- record[[2L]]
         if (identical(record[[1L]], "value") && is.environment(value) &&
                 "R6ClassGenerator" %in% attr(value, "class", exact = TRUE)) {
-            index$package_roots[name] <- list(member_r6_runtime_shape(value, index))
+            shape <- member_r6_runtime_shape(value, index)
+            index$package_roots[name] <- list(member_r6_static_methods(shape, value, name, index, input))
             generator_envs[name] <- list(value)
         }
     }
@@ -1049,7 +1050,6 @@ member_prepare_r6_roots <- function(index, input, ns) {
         candidates <- setdiff(as.character(names(index$definitions)), protected)
         snap_names <- as.character(names(input$snapshots))
         canonical <- new.env(hash = TRUE, parent = emptyenv())
-        changed <- FALSE
         for (g in prunable_gens) {
             gen <- generator_envs[[g]]
             if (!is.environment(gen)) next
@@ -1070,13 +1070,12 @@ member_prepare_r6_roots <- function(index, input, ns) {
                     canonical[[sig]] <- def_key
                 } else if (identical(fn_expr, index$definitions[[target]])) {
                     index$definitions[def_key] <- list(as.name(target))
-                    changed <- TRUE
                 }
             }
         }
-        if (changed && !is.null(index$return_definitions)) {
-            index$return_definitions <- digest::digest(index$definitions, algo = "xxhash64")
-        }
+    }
+    if (!is.null(index$return_definitions)) {
+        index$return_definitions <- digest::digest(index$definitions, algo = "xxhash64")
     }
     invisible(index)
 }
@@ -1122,8 +1121,21 @@ member_public_r6_roots <- function(index, full, targets) {
         root <- member_lookup(full$package_roots, name)
         if (!identical(root$r6_role, "generator")) next
         bytes <- as.numeric(utils::object.size(root))
+        # Resolve aliases here. Keeping bare registry paths would allow a
+        # document binding with the same spelling to find the package method.
+        definitions <- locations <- list()
+        for (method in root$fields) {
+            original <- method$r6_static_id
+            if (is.null(original)) next
+            key <- method$function_key
+            definitions[[key]] <- member_definition(full$definitions, key)
+            locations[[original]] <- full$locations[[original]]
+        }
+        bytes <- bytes + as.numeric(utils::object.size(list(definitions, locations)))
         if (bytes > remaining) next
         index$package_roots[name] <- list(root)
+        index$definitions[names(definitions)] <- definitions
+        index$locations[names(locations)] <- locations
         retained <- c(retained, name)
         remaining <- remaining - bytes
     }

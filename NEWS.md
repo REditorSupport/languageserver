@@ -1,5 +1,8 @@
 # languageserver (development version)
 
+- Completion, Hover and Signature Help recognize custom methods on R6
+  class generators from installed packages, including methods like `$create()`.
+
 - When a large package exceeds the member metadata limit, Completion and
   Hover can still use its exported R6 classes and their inherited members.
 

@@ -24,6 +24,7 @@ member_symbol_info <- function(label, value, key, index) {
     signature <- if (member_head(fn, "function")) get_signature(display, fn) else NULL
     delegated <- member_lookup(index$delegation, key)
     if (!is.null(delegated)) key <- delegated$original
+    if (!is.null(value$r6_static_id)) key <- value$r6_static_id
     description <- member_r6_description(value)
     if (isTRUE(value$possible_receiver)) {
         description <- paste(c("Receiver type is uncertain; this member is shared by known method results.", description),

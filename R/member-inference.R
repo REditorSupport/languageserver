@@ -881,7 +881,9 @@ member_stored_field <- function(lhs, value, index = NULL, budget = NULL) {
         # A bound method keeps these contexts wherever it is stored next.
         value$r6_owner_level <- value$r6_uses_super <- value$r6_context_ids <- NULL
     }
-    if (!is.null(value$function_key)) value$receiver_value <- lhs
+    # A static generator method is an ordinary closure. Binding its container
+    # as self would overwrite a caller-supplied argument of the same name.
+    if (!is.null(value$function_key) && is.null(value$r6_static_id)) value$receiver_value <- lhs
     value
 }
 
