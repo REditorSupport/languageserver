@@ -1111,11 +1111,46 @@ member_public_s7_input <- function(input, ns, known = NULL, max_bytes = 4 * 1024
     input
 }
 
-# A bounded namespace result is final for this installation when the worker
-# successfully froze its public S7 exports. A startup or dataset-only fallback
-# still has no such evidence and can be upgraded on the next request.
-member_bounded_s7_snapshot <- function(catalog, packages = NULL) {
-    exports <- catalog$bounded_s7_exports
+# The full worker index can exceed the budget just by repeating each class
+# under local, public and qualified names. Reuse the classes already inspected
+# by the worker. Keep one copy in the paged map and only references in the
+# catalog, including for renamed exports. Reserve room for the catalog itself.
+member_public_r6_roots <- function(index, full, targets) {
+    remaining <- member_snapshot_max_bytes * 0.75 - as.numeric(utils::object.size(as.list(index)))
+    retained <- character()
+    for (name in package_metadata_sort(unique(unname(targets)))) {
+        root <- member_lookup(full$package_roots, name)
+        if (!identical(root$r6_role, "generator")) next
+        bytes <- as.numeric(utils::object.size(root))
+        if (bytes > remaining) next
+        index$package_roots[name] <- list(root)
+        retained <- c(retained, name)
+        remaining <- remaining - bytes
+    }
+    exports <- names(targets)[targets %in% retained]
+    if (!length(exports)) return(invisible(NULL))
+    for (name in exports) {
+        target <- targets[[name]]
+        root <- index$package_roots[[target]]
+        ref <- member_value(type = root$type, metadata = index$package, r6_role = "generator", r6_class = root$r6_class)
+        ref$r6_target <- target
+        index$roots[name] <- list(ref)
+    }
+    index$bounded_r6_exports <- exports
+    index$exports <- union(index$exports, exports)
+    index$namespace_exports <- union(index$namespace_exports, exports)
+}
+
+member_resolve_root <- function(root, index) {
+    if (is.null(root$r6_target)) return(root)
+    owner <- member_namespace_index(index, root$metadata)
+    member_lookup(owner$package_roots, root$r6_target)
+}
+
+# Only a bounded snapshot with successfully prepared classes is final for
+# this installation. Startup and dataset-only results can still be upgraded.
+member_bounded_class_snapshot <- function(catalog, packages = NULL) {
+    exports <- c(catalog$bounded_s7_exports, catalog$bounded_r6_exports)
     if (!isTRUE(catalog$dataset_only) || !isTRUE(catalog$namespace_attempted) || !is.null(catalog$error) ||
             is.null(catalog$identity) || !length(exports) || !all(exports %in% names(catalog$roots)) ||
             !isTRUE(grepl("^Namespace exceeds .* budget$", catalog$preparation_error))) return(FALSE)
@@ -1142,12 +1177,11 @@ member_prepare_package <- function(package, lib_paths = .libPaths(), context = N
         return(cached)
     }
     if (!is.null(observed)) observed$preparations <- c(observed$preparations, package)
-    prepare <- function(input, preparation_error = NULL) {
+    prepare <- function(input, preparation_error = NULL, full = NULL) {
         index <- member_package_index(input)
         member_prepare_r6_roots(index, input, ns)
         index$roots <- member_public_roots(index, input)
         index$r6_attached <- identical(package, "R6")
-        for (name in names(index$roots)) index$namespace_roots[paste(package, name, sep = "::")] <- list(index$roots[[name]])
         if (!is.null(preparation_error)) {
             index$dataset_only <- TRUE
             index$namespace_attempted <- TRUE
@@ -1155,33 +1189,42 @@ member_prepare_package <- function(package, lib_paths = .libPaths(), context = N
             if (length(input$s7_roots)) {
                 index$bounded_s7_exports <- intersect(input$namespace_exports, names(index$roots))
             }
+            if (!is.null(full)) member_public_r6_roots(index, full, input$namespace_export_targets)
         }
+        for (name in names(index$roots)) index$namespace_roots[paste(package, name, sep = "::")] <- list(index$roots[[name]])
         index$identity <- identity
-        member_index_freeze(index)
+        index
     }
-    input <- NULL
+    input <- full <- NULL
     snapshot <- tryCatch({
         input <- member_namespace_input(ns)
-        prepare(input)
+        full <- prepare(input)
+        member_index_freeze(full)
     }, error = function(e) {
         message <- conditionMessage(e)
         if (!grepl("^Namespace exceeds .* budget$", message)) stop(e)
         lazydata <- member_namespace_lazydata(ns)
         data <- member_namespace_input(ns, lazydata = lazydata, lazydata_only = TRUE)
         public <- member_public_s7_input(data, ns, input$s7_roots)
-        if (length(public$s7_roots)) {
-            # Very large datasets or external dependencies can use the remaining
-            # budget. Preserve the established dataset fallback in that case.
-            result <- tryCatch(prepare(public, message), error = function(err) {
+        # Recheck the final byte count including dependencies and aliases.
+        # Preserve the S7 and dataset fallbacks if the combined model is too big.
+        bounded <- function(complete = NULL) {
+            tryCatch({
+                model <- prepare(public, message, complete)
+                if (!length(model$bounded_r6_exports) && !length(model$bounded_s7_exports)) return(NULL)
+                member_index_freeze(model)
+            }, error = function(err) {
                 if (!grepl("^Namespace exceeds .* budget$", conditionMessage(err))) stop(err)
                 NULL
             })
-            if (!is.null(result)) return(result)
         }
+        result <- bounded(full)
+        if (is.null(result) && !is.null(full) && length(public$s7_roots)) result <- bounded()
+        if (!is.null(result)) return(result)
         if (!length(data$lazydata_roots)) stop(e)
-        prepare(data, message)
+        member_index_freeze(prepare(data, message))
     })
-    if (!length(snapshot$bounded_s7_exports) || member_bounded_s7_snapshot(snapshot)) {
+    if ((!length(snapshot$bounded_s7_exports) && !length(snapshot$bounded_r6_exports)) || member_bounded_class_snapshot(snapshot)) {
         package_metadata_cache_write(cache_path, identity, snapshot)
     }
     snapshot

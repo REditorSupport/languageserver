@@ -3,7 +3,7 @@
 # retain the original representation. All stored data is inert R syntax.
 member_metadata_catalog_fields <- c("package", "identity", "generation", "roots", "exports", "namespace_exports",
     "namespace_roots", "classes", "class_scope", "symbol_scope", "s4_classes", "s4_dependencies",
-    "s7_dependencies", "s7_capabilities", "dataset_only", "namespace_attempted", "bounded_s7_exports",
+    "s7_dependencies", "s7_capabilities", "dataset_only", "namespace_attempted", "bounded_s7_exports", "bounded_r6_exports",
     "error", "preparation_error", "subset_registry", "subset_registry_complete")
 
 member_pack_records <- function(records) {

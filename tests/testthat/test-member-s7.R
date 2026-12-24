@@ -731,18 +731,18 @@ test_that("the namespace budget fallback retains public S7 shapes and lazy data"
     expect_setequal(snapshot$bounded_s7_exports, c("Point", "sample"))
     cache <- MemberMetadataCache$new(16 * 1024^2)
     cache$set("geometry", snapshot)
-    expect_true(member_bounded_s7_snapshot(snapshot))
-    expect_true(member_bounded_s7_snapshot(cache$catalog("geometry")))
+    expect_true(member_bounded_class_snapshot(snapshot))
+    expect_true(member_bounded_class_snapshot(cache$catalog("geometry")))
     incomplete <- snapshot
     incomplete$roots$sample <- NULL
-    expect_false(member_bounded_s7_snapshot(incomplete))
+    expect_false(member_bounded_class_snapshot(incomplete))
     failed <- snapshot
     failed$preparation_error <- "namespace load failed"
-    expect_false(member_bounded_s7_snapshot(failed))
+    expect_false(member_bounded_class_snapshot(failed))
     dependent <- snapshot
     dependent$s7_dependencies <- list(optionalpkg = list())
-    expect_false(member_bounded_s7_snapshot(dependent, packages = "geometry"))
-    expect_true(member_bounded_s7_snapshot(dependent, packages = c("geometry", "optionalpkg")))
+    expect_false(member_bounded_class_snapshot(dependent, packages = "geometry"))
+    expect_true(member_bounded_class_snapshot(dependent, packages = c("geometry", "optionalpkg")))
     expect_setequal(names(snapshot$roots), c("Point", "sample", "table"))
     metadata <- list(geometry = snapshot)
     expect_identical(s7_labels("geometry::Point()@", metadata), sort(S7::prop_names(ns$sample)))

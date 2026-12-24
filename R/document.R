@@ -1618,7 +1618,7 @@ resolve_member_task <- function(self, uri, document, packages, namespace_package
         for (package in metadata$keys()) {
             catalog <- if (is.function(metadata$catalog)) metadata$catalog(package) else metadata$get(package)
             if (is.null(catalog$error) && !is.null(catalog$identity) &&
-                    ((!isTRUE(catalog$dataset_only) && is.null(catalog$preparation_error)) || member_bounded_s7_snapshot(catalog))) {
+                    ((!isTRUE(catalog$dataset_only) && is.null(catalog$preparation_error)) || member_bounded_class_snapshot(catalog))) {
                 known[package] <- list(catalog$identity)
             }
         }

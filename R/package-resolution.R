@@ -146,7 +146,7 @@ package_resolution_cacheable <- function(result, request) {
         }, logical(1L)))) return(FALSE)
         if (!all(c(names(catalog$s4_dependencies), names(catalog$s7_dependencies)) %in% tracked)) return(FALSE)
         (is.null(catalog$preparation_error) && !isTRUE(catalog$dataset_only)) ||
-            (members && member_bounded_s7_snapshot(catalog, tracked))
+            (members && member_bounded_class_snapshot(catalog, tracked))
     }
     if (isTRUE(request$prepare)) {
         required <- unique(c(setdiff(result$packages, startup_packages), request$namespace_packages))

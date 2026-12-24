@@ -52,7 +52,7 @@ member_type_generator <- function(name, package, index, bindings, budget) {
     if (identical(package, index$document_package)) return(member_project_type_generator(name, index, budget))
     catalog <- member_lookup(index$namespace_indices, package)
     if (is.null(catalog) && identical(package, index$package)) catalog <- index
-    member_lookup(catalog$roots, name)
+    member_resolve_root(member_lookup(catalog$roots, name), index)
 }
 
 # A type name describes an instance. Read generator and class metadata without

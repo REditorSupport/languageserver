@@ -1196,7 +1196,7 @@ member_resolve_document <- function(name, index, bindings, budget, depth, trail)
         peer <- member_package_declaration(name, index, budget, depth, trail)
         if (!is.null(peer)) return(peer)
         attached <- member_attached_root(index, name, bindings$.__member_import_at__ %s3_or% at)
-        return(if (is.null(attached)) member_value(reason = "not_yet_bound") else attached)
+        return(if (is.null(attached)) member_value(reason = "not_yet_bound") else member_resolve_root(attached, index))
     }
     item <- history[[position]]
     id <- paste(c("binding", name, item$end), collapse = ":")
