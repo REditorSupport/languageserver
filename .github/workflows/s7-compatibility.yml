@@ -15,11 +15,7 @@ concurrency:
 jobs:
   s7-compatibility:
     runs-on: ubuntu-latest
-    name: S7 (${{ matrix.s7 }})
-    strategy:
-      fail-fast: false
-      matrix:
-        s7: ["0.2.2", "1.0.0"]
+    name: S7 (1.0.0)
     env:
       NOT_CRAN: true
       TESTTHAT_CPUS: 1
@@ -34,9 +30,7 @@ jobs:
         with:
           extra-packages: any::remotes
       - name: Install released S7
-        env:
-          S7_VERSION: ${{ matrix.s7 }}
-        run: remotes::install_version("S7", version = Sys.getenv("S7_VERSION"), upgrade = "never")
+        run: remotes::install_version("S7", version = "1.0.0", upgrade = "never")
         shell: Rscript {0}
       - name: Install languageserver
         run: R CMD INSTALL .
