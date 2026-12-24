@@ -45,6 +45,9 @@ data_mask_index <- function(parsed) {
         masks$receiver[escapes$rows] <- 0L
         context <- data_mask_context(s, kind)
     }
+    # Dynamic writes can change bindings by name without an assignment token.
+    writers <- functions[names %in% c("assign", "rm", "remove", "eval", "evalq", "source", "sys.source")]
+    masks$receiver[context[writers]] <- 0L
     mask <- data_mask_occurrences(parsed, kind, masks$receiver, context, binding, escapes$keys)
     heads <- data_mask_call_heads(parsed, kind, masks$receiver, context, binding)
     data_mask_fallbacks(parsed, mask, heads, kind, context, binding, owns)
@@ -488,6 +491,18 @@ data_mask_occurrences <- function(parsed, kind, receiver, context, binding, indi
     symbols <- symbols[kind[context[symbols]] != "lexical"]
     owner <- context[symbols]
     sources <- receiver[owner]
+    # A local assignment or loop can hide a field of the same name. In a
+    # data.table update the RHS still reads the input columns before :=.
+    nav <- parsed$navigation_data
+    updates <- s$parent_row[tok == "LEFT_ASSIGN" & s$text == ":="]
+    writes <- c(nav$name[!nav$node %in% updates], nav$scope_name[tok[nav$scope_name] == "SYMBOL"])
+    writes <- writes[context[writes] > 0L]
+    if (length(writes)) {
+        written <- reference_symbol_names(s$text[writes])
+        changed <- paste(context[writes], written)
+        hidden <- paste(owner, reference_symbol_names(s$text[symbols])) %in% changed
+        sources[hidden | owner %in% context[writes[written == ".data"]]] <- 0L
+    }
     tidy <- kind[owner] == "dplyr"
     # Only the direct property of a verified dplyr pronoun has a known
     # lookup rule here. Other receiver chains are considered below.
@@ -580,8 +595,7 @@ data_mask_call_heads <- function(parsed, kind, receiver, context, binding) {
     outer <- c(0L, context)[s$parent_row[owner] + 1L]
     data[outer > 0L] <- 0L
     # Assignments in the evaluated expression can introduce further bindings.
-    writes <- s$token %in% c("LEFT_ASSIGN", "RIGHT_ASSIGN", "EQ_ASSIGN") |
-        (s$token == "SYMBOL_FUNCTION_CALL" & s$text %in% c("assign", "rm", "remove", "eval", "evalq", "source", "sys.source"))
+    writes <- s$token %in% c("LEFT_ASSIGN", "RIGHT_ASSIGN", "EQ_ASSIGN")
     data[owner %in% context[writes]] <- 0L
 
     # A closure created in the mask can capture its functions. A verified
