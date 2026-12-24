@@ -91,6 +91,7 @@ test_that("class owner promotion rechecks edits, honors cancellation and keeps p
     ask(1L)
     expect_length(s$replies, 0L)
     expect_true(w$index$document_pending(uri))
+    expect_equal(s$input_wait_timeout(), 0)
     cancel_request(s, list(id = 1L))
     policy_drain(s)
     expect_length(s$replies, 1L)

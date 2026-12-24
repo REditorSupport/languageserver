@@ -2040,7 +2040,9 @@ WorkspaceIndex <- R6::R6Class("WorkspaceIndex",
                             # Transport metadata in larger chunks; accepting it
                             # still uses the configured file and time budgets.
                             batch_size = 512L,
-                            summary_batch_size = min(batch_size, 20L),
+                            summary_batch_size = if (batch_size >= 20L && identical(self$package_documents, "catalog")) {
+                                160L
+                            } else min(batch_size, 20L),
                             directory = if (private$discovery_incremental) private$discovery_roots[[1L]] else NULL,
                             known_uris = if (!is.null(settings)) private$discovery_known else character(),
                             checkpoint_pending = self$cache_dirty || length(self$pending) > 0L ||

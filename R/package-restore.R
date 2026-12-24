@@ -7,10 +7,13 @@ closed_catalog_facts <- function(parsed) {
     members <- parsed$member_data
     # A peer's class association or method registration can affect a request
     # even when the requested spelling is owned by a different document.
+    # A method separator follows a nonempty generic name. A leading dot
+    # alone makes a binding hidden, e.g. .onLoad, while .f.widget can dispatch.
     if (length(parsed$class_data$declarations) || length(parsed$s4_declarations) ||
             isTRUE(members$accessor_registrations) || length(members$initializers) ||
             length(members$s3$registrations) || length(members$s3$aliases) ||
-            any(lengths(members$s3$functions) > 0L) || any(grepl(".", parsed$functs, fixed = TRUE))) return(NULL)
+            any(lengths(members$s3$functions) > 0L) ||
+            any(grepl(".", substring(parsed$functs, 2L), fixed = TRUE))) return(NULL)
     # Full summaries already carry inherited topic records and their source
     # URIs. New method registrations and named S3 methods are different: a
     # call can dispatch to their file without naming the method itself.

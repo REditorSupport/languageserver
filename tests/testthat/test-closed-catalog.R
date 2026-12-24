@@ -8,7 +8,10 @@ test_that("closed worker facts preserve global labels and retain unproven effect
     expect_identical(facts$functions, "ready")
     expect_identical(facts$fields, "size")
     expect_identical(facts$packages, character())
+    hidden <- parse(c(".onLoad <- function(lib, pkg) invisible(NULL)", ".helper <- function() 1L"))
+    expect_identical(sort(closed_catalog_facts(hidden)$functions), c(".helper", ".onLoad"))
     for (code in list("library(stats)", "source('state.R')", 'methods::setClass("A")',
+            ".print.widget <- function(x, ...) x", "registerS3method('print', 'widget', .helper)",
             "print.myclass <- function(x, ...) x", 'route <- function(x) UseMethod("route")',
             "broken <- (")) expect_null(closed_catalog_facts(parse(code)), info = code)
     good$nonfuncts <- c(good$nonfuncts, "unrecorded")

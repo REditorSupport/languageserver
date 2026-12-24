@@ -32,6 +32,7 @@ index_worker_discover <- function(key, root, settings = NULL, cache_file = NULL,
     files <- if (last >= state$position) state$files[seq.int(state$position, last)] else list()
     summaries <- vector("list", length(files))
     restored <- 0L
+    source_bytes <- 0
     for (i in seq_along(files)) {
         file <- files[[i]]
         summary <- index_cache_match(state$summaries[[file$uri]], file)
@@ -41,9 +42,10 @@ index_worker_discover <- function(key, root, settings = NULL, cache_file = NULL,
         state$offered[[file$uri]] <- summary
         summaries[[i]] <- summary
         restored <- restored + 1L
-        # Do not verify the rest of the catalog only to discard it at this
-        # batch boundary. In particular, a schema-29 entry reads its file.
-        if (restored >= summary_batch_size) {
+        source_bytes <- source_bytes + summary$size
+        # Small cached summaries can share a transfer. Stop after a large
+        # source batch as well, even if the count limit hasn't been reached.
+        if (restored >= summary_batch_size || source_bytes >= 1024^2) {
             files <- files[seq_len(i)]
             summaries <- summaries[seq_len(i)]
             last <- state$position + i - 1L

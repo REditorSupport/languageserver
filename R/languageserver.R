@@ -706,6 +706,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
             )
             self$index_task_manager <- TaskManager$new(
                 "index", use_session = TRUE, worker_cores = resources$cores,
+                session_init = quote(loadNamespace("languageserver")),
                 max_running_tasks = 1, min_idle_sessions = 0, callback_budget_ms = callback_budget_ms
             )
             self$formatting_requests <- collections::dict()
@@ -715,8 +716,6 @@ LanguageServer <- R6::R6Class("LanguageServer",
             self$index_requests <- collections::ordered_dict()
             self$workspaces <- collections::dict()
             self$workspace_cache <- collections::dict()
-            self$workspaces$set(DEFAULT_WORKSPACE, Workspace$new(NULL))
-
             super$initialize()
         },
         handle_request = function(request) {
@@ -834,6 +833,14 @@ LanguageServer <- R6::R6Class("LanguageServer",
             key <- if (length(uri) == 0) DEFAULT_WORKSPACE else uri
             if (!self$workspaces$has(key)) {
                 path <- if (length(uri) == 0) NULL else path_from_uri(uri)
+                # Overlap worker startup with the initial package metadata
+                # lookup. Wait for the initialized notification to scan files.
+                if (length(path) && nzchar(path) && is.function(self$index_task_manager$prepare_session) &&
+                        identical(index_mode(path), "full")) self$index_task_manager$prepare_session()
+                if (!self$workspaces$has(DEFAULT_WORKSPACE)) {
+                    self$workspaces$set(DEFAULT_WORKSPACE, Workspace$new(NULL))
+                    if (key == DEFAULT_WORKSPACE) return(invisible(NULL))
+                }
                 new_workspace <- Workspace$new(path)
                 new_workspace$workspace_for_uri <- self$get_workspace
                 self$workspaces$set(key, new_workspace)
@@ -878,6 +885,7 @@ LanguageServer <- R6::R6Class("LanguageServer",
         },
         #' @returns (`Workspace`) The closest enclosing workspace, or the default workspace.
         get_workspace = function(uri) {
+            if (!self$workspaces$size()) self$add_workspace(NULL)
             # Determine the default workspace to use as a fallback
             default_key <- if (length(self$rootUri) == 0) DEFAULT_WORKSPACE else self$rootUri
             fallback <- self$workspaces$get(default_key, self$workspaces$get(DEFAULT_WORKSPACE))
@@ -1533,6 +1541,14 @@ LanguageServer <- R6::R6Class("LanguageServer",
             if (isTRUE(self$shutdown_requested)) return(max_timeout)
             if (!is.null(private$ready_reply_uris) && private$ready_reply_uris$size()) return(0)
             if (private$lens_scan_ready) return(0)
+            if (!is.null(private$demanded_documents) && private$demanded_documents$size()) return(0)
+            # A cached transfer can span many bounded foreground slices.
+            # Poll input between slices, without sleeping on ready work.
+            for (workspace in self$workspaces$values()) {
+                index <- workspace$index
+                if (isTRUE(index$discovering) && !isTRUE(index$worker_running) &&
+                        !is.null(index$task_manager)) return(0)
+            }
             timeout <- max_timeout
             for (manager in list(self$parse_task_manager, self$diagnostics_task_manager,
                     self$resolve_task_manager, self$member_task_manager, self$formatting_task_manager, self$index_task_manager)) {
