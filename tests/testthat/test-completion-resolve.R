@@ -1,3 +1,76 @@
+test_that("resolved Rd help keeps paragraphs, subsections and list structure", {
+    input <- textConnection(r"(
+        \description{
+        Pick \code{\link{columns}()} by
+        name, or by position.
+
+        A second paragraph.
+        \subsection{Selection helpers}{
+          Use these helpers:
+          \itemize{
+            \item \code{first()}: take the first
+              column.
+            \item \code{last()}: take the last column.
+          }
+          More text.
+        }
+        }
+        \arguments{
+          \item{x}{Choose one:
+            \enumerate{\item Alpha.\item Beta.}}
+        }
+    )")
+    withr::defer(close(input))
+    rd <- tools::parse_Rd(input)
+    withr::local_options(languageserver.package_cache_dir = FALSE)
+    testthat::local_mocked_bindings(get_help_rd = function(...) rd, .package = "languageserver")
+    namespace <- PackageNamespace$new("base")
+    workspace <- list(get_documentation = function(topic, ...) namespace$get_documentation(topic))
+    resolve <- function(label, type) {
+        item <- list(label = label, data = list(type = type, funct = "mean", package = "base"))
+        completion_item_resolve_reply(1L, workspace, item, list())$result$documentation
+    }
+    expect_identical(resolve("mean", "function"), list(kind = "markdown", value = paste(
+        "Pick `columns()` by name, or by position.",
+        "A second paragraph.",
+        "**Selection helpers**",
+        "Use these helpers:",
+        "- `first()`: take the first column.\n- `last()`: take the last column.",
+        "More text.", sep = "\n\n")))
+    expect_identical(resolve("x", "parameter")$value, "Choose one:\n\n1. Alpha.\n2. Beta.")
+})
+
+test_that("Rd nested lists keep continuation indentation and quoted code", {
+    input <- textConnection(r"(\describe{
+        \item{Option}{Use \code{`+`}:
+          \itemize{\item First.\item Last.}}
+    })")
+    withr::defer(close(input))
+    expect_identical(convert_doc_string(tools::parse_Rd(input, fragment = TRUE)),
+        "- **Option** Use `` `+` ``:\n\n  - First.\n  - Last.")
+    expect_identical(convert_doc_string(NULL), "")
+})
+
+test_that("Rd links and output alternatives keep their arguments separate", {
+    input <- textConnection(r"(See \href{https://example.org/page}{the \code{guide}}.
+\if{html}{<i>}\enc{value}{fallback}\if{html}{</i>} \ifelse{text}{is}{other} \deqn{x_i}{x[i]}.)")
+    withr::defer(close(input))
+    expect_identical(convert_doc_string(tools::parse_Rd(input, fragment = TRUE)),
+        "See the `guide` (<https://example.org/page>). value is `x[i]`.")
+})
+
+test_that("preformatted Rd keeps line breaks and code indentation", {
+    input <- textConnection(r"(Index \eqn{z_i}{z[i]}.
+\preformatted{
+z <- x
+  z[i]
+}
+After.)")
+    withr::defer(close(input))
+    expect_identical(convert_doc_string(tools::parse_Rd(input, fragment = TRUE)),
+        "Index `z[i]`.\n\n    z <- x\n      z[i]\n\nAfter.")
+})
+
 test_that("Completion item resolve works", {
     skip_on_cran()
     client <- language_client()
@@ -40,6 +113,7 @@ test_that("Completion item resolve works", {
     expect_equal(resolve_result$documentation$kind, "markdown")
     expect_match(resolve_result$documentation$value,
         "`basename` removes all of the path up to and including the last path separator")
+    expect_match(resolve_result$documentation$value, "\n\n`dirname`", fixed = TRUE)
 
     result <- client %>% respond_completion(temp_file, c(3, 12))
     items <- result$items %>% keep(~ .$label == "path")

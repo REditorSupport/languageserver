@@ -1,5 +1,8 @@
 # languageserver (development version)
 
+- Completion help preserves paragraphs, lists and code from installed R
+  documentation, including the selection helpers in `dplyr::select` (#527).
+
 - Hover and Go to Definition now agree on known columns in data.table,
   dplyr, `with()` and `subset()` expressions. Hovering over `.env$name`
   in a dplyr expression shows the enclosing variable.
