@@ -48,6 +48,13 @@
 
 [Release compatibility](https://reditorsupport.github.io/languageserver/articles/development.html#compare-feature-availability) · [Embedded providers](https://reditorsupport.github.io/languageserver/articles/embedded.html#choose-the-server-for-an-editor-feature)
 
+### Package semantics
+
+A package can describe column selections, class members or module exports with
+a versioned JSON manifest. The syntax query engine finds source constructs.
+The semantic rules resolve their meaning for completion, navigation and diagnostics.
+[Package semantics proposal](inst/language-spec/README.md) · [Configure package models and overlays](inst/language-spec/configuration.md)
+
 ## Installation
 
 Install the CRAN release in the R library your editor uses.

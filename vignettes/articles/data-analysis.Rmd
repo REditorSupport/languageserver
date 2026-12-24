@@ -49,3 +49,35 @@ second[, value]
 Select `value` inside each pair of brackets. The first opens the named column in `first` and the second opens the one in `second`. Each jump selects that constructor’s `value` argument. A later operation such as `data.table::setnames()` can make the original target uncertain, so the editor may have no definition to open.
 
 The same lookup works for a known column inside `with()`, `subset()`, and supported dplyr verbs. In `dplyr::filter(scores, .data$score > .env$score)`, the first name refers to the declared column and the second to the enclosing R binding. Find References or Rename on the enclosing variable follows `.env$score`. The column keeps its name. [Try the data-mask rename example](development.html#rename-a-variable-used-beside-a-data-frame-column)
+
+
+## Package-provided semantics
+
+The server can read a versioned JSON model for the package installed in the
+project. In the Polars 2.1.0 example, complete the column in the last line of
+this unsaved script.
+
+```r
+sales <- polars::pl$DataFrame(revenue = 10, cost = 6)
+q <- sales$select(polars::pl$col("revenue")$alias("net"))
+q$filter(polars::pl$col("") > 0)
+```
+
+The suggestion is `net`. After inserting it, **Go to Definition** opens the
+alias literal. A zero-match regex selector contributes no column, even with
+an alias. The reader distinguishes eager and lazy frame methods.
+
+Set `r.lsp.package_semantics` to a project-relative configuration file to
+select another base manifest or add version-checked overlays. The installed
+design and configuration guide are available with these commands:
+
+```r
+file.show(system.file("language-spec/README.md", package = "languageserver"))
+file.show(system.file("language-spec/configuration.md", package = "languageserver"))
+```
+
+A model may select syntax and capture operands through the portable query
+language. The same pattern can run on R and Tree-sitter snapshots. An editor
+uses the resolved receiver, lexical bindings and selected method before turning
+a capture into a suggestion or a definition. See
+[`syntax_query_compile()`](../reference/syntax_query_compile.html).

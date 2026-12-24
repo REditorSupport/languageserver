@@ -1,0 +1,94 @@
+{
+  "package": "box",
+  "cases": [
+    {
+      "id": "namespace-members",
+      "code": "box::use(io = ./io)\nio$read_orders()",
+      "query": {"kind": "completion", "at": "io$read_orders", "offset": 3},
+      "expect": {"include": ["read_orders"], "exclude": ["internal"]},
+      "files": {
+        "io.r": "read_orders <- function() 1L\ninternal <- function() 2L\nbox::export(read_orders)"
+      }
+    },
+    {
+      "id": "namespace-definition",
+      "code": "box::use(io = ./io)\nio$read_orders()",
+      "query": {"kind": "definition", "at": "io$read_orders", "offset": 8},
+      "expect": {"origin": "read_orders <- function", "file": "io.r"},
+      "files": {
+        "io.r": "read_orders <- function() 1L\ninternal <- function() 2L\nbox::export(read_orders)"
+      }
+    },
+    {
+      "id": "renamed-attach",
+      "code": "box::use(./io[load = read_orders])\nload()",
+      "query": {"kind": "definition", "at": "load()", "offset": 2},
+      "expect": {"origin": "read_orders <- function", "file": "io.r"},
+      "files": {
+        "io.r": "read_orders <- function() 1L\ninternal <- function() 2L\nbox::export(read_orders)"
+      }
+    },
+    {
+      "id": "attachment-no-module",
+      "code": "box::use(./io[load = read_orders])\nio$read_orders()",
+      "query": {"kind": "definition", "at": "io$read_orders", "offset": 7},
+      "expect": {"origin": null},
+      "files": {
+        "io.r": "read_orders <- function() 1L\ninternal <- function() 2L\nbox::export(read_orders)"
+      }
+    },
+    {
+      "id": "search-order",
+      "code": "box::use(io = ./io)\nio$flag",
+      "query": {"kind": "definition", "at": "io$flag", "offset": 4},
+      "expect": {"origin": "flag <- 1L", "file": "io.r"},
+      "files": {
+        "io.r": "flag <- 1L\nbox::export(flag)",
+        "io/__init__.r": "flag <- 2L\nbox::export(flag)"
+      }
+    },
+    {
+      "id": "directory-module",
+      "code": "box::use(io = ./io)\nio$flag",
+      "query": {"kind": "definition", "at": "io$flag", "offset": 4},
+      "expect": {"origin": "flag <- 2L", "file": "io/__init__.r"},
+      "files": {"io/__init__.r": "#' @export\nflag <- 2L"}
+    },
+    {
+      "id": "empty-explicit-exports",
+      "code": "box::use(io = ./io)\nio$hidden",
+      "query": {"kind": "completion", "at": "io$hidden", "offset": 3},
+      "expect": {"include": [], "exclude": ["hidden"]},
+      "files": {"io.r": "#' @export\nhidden <- 1L\nbox::export()"}
+    },
+    {
+      "id": "legacy-visible",
+      "code": "box::use(io = ./io)\nio$visible",
+      "query": {"kind": "completion", "at": "io$visible", "offset": 3},
+      "expect": {"include": ["visible"], "exclude": [".internal"]},
+      "files": {"io.r": "visible <- 1L\n.internal <- 2L"}
+    },
+    {
+      "id": "formal-shadows-module",
+      "code": "box::use(io = ./io)\nf <- function(io) io$read_orders()",
+      "query": {"kind": "definition", "at": "io$read_orders", "offset": 8},
+      "expect": {"origin": null},
+      "files": {
+        "io.r": "read_orders <- function() 1L\ninternal <- function() 2L\nbox::export(read_orders)"
+      }
+    },
+    {
+      "id": "missing-module",
+      "code": "box::use(io = ./missing)\nio$read_orders()",
+      "query": {"kind": "definition", "at": "io$read_orders", "offset": 8},
+      "expect": {"origin": null}
+    },
+    {
+      "id": "local-shadows-attached",
+      "code": "load <- function() 7L\nbox::use(./io[load = read_orders])\nload()",
+      "query": {"kind": "definition", "at": "load()", "offset": 2},
+      "expect": {"origin": "load <- function"},
+      "files": {"io.r": "read_orders <- function() 1L\nbox::export(read_orders)"}
+    }
+  ]
+}

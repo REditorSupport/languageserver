@@ -1,0 +1,53 @@
+{
+  "package": "S7",
+  "cases": [
+    {
+      "id": "inherited-member-origin",
+      "code": "Record <- S7::new_class(\"Record\", properties = list(title = S7::class_character))\nChild <- S7::new_class(\"Child\", parent = Record, properties = list(score = S7::class_integer))\nx <- Child(title = \"a\", score = 1L)\nx@title",
+      "query": {"kind": "definition", "at": "x@title"},
+      "expect": {"origin": "title = S7::class_character", "origin_offset": 0}
+    },
+    {
+      "id": "property-helper-origin",
+      "code": "Record <- S7::new_class(\"Record\", properties = list(title = S7::class_character))\nChild <- S7::new_class(\"Child\", parent = Record, properties = list(score = S7::class_integer))\nx <- Child(title = \"a\", score = 1L)\nS7::prop(x, \"title\")",
+      "query": {"kind": "definition", "at": "\"title\"", "offset": 3},
+      "expect": {"origin": "title = S7::class_character", "origin_offset": 0}
+    },
+    {
+      "id": "properties-complete",
+      "code": "Record <- S7::new_class(\"Record\", properties = list(title = S7::class_character))\nChild <- S7::new_class(\"Child\", parent = Record, properties = list(score = S7::class_integer))\nx <- Child(title = \"a\", score = 1L)\nx@title",
+      "query": {"kind": "completion", "at": "x@title", "offset": 2},
+      "expect": {"include": ["title", "score"], "exclude": ["constructor"]}
+    },
+    {
+      "id": "descriptor-is-not-an-instance",
+      "code": "Record <- S7::new_class(\"Record\", properties = list(title = S7::class_character))\nChild <- S7::new_class(\"Child\", parent = Record, properties = list(score = S7::class_integer))\nx <- Child(title = \"a\", score = 1L)\nS7::prop(Child, \"score\")",
+      "query": {"kind": "definition", "at": "\"score\"", "offset": 3},
+      "expect": {"origin": null}
+    },
+    {
+      "id": "dynamic-property-source",
+      "code": "get_props <- function() list(known = S7::class_numeric)\nC <- S7::new_class(\"C\", properties = get_props())\nx <- C()\nx@known",
+      "query": {"kind": "definition", "at": "x@known"},
+      "expect": {"origin": null}
+    },
+    {
+      "id": "getter-remains-inert",
+      "code": "C <- S7::new_class(\"C\", properties = list(result = S7::new_property(S7::class_character, getter = function(self) stop(\"never run\"))))\nx <- C()\nx@result",
+      "query": {"kind": "definition", "at": "x@result"},
+      "expect": {"origin": "result = S7::new_property", "origin_offset": 0}
+    },
+    {
+      "id": "aliased-descriptor",
+      "code": "Record <- S7::new_class(\"Record\", properties = list(title = S7::class_character))\nChild <- S7::new_class(\"Child\", parent = Record, properties = list(score = S7::class_integer))\nx <- Child(title = \"a\", score = 1L)\nFactory <- Child\nz <- Factory(title = \"z\", score = 0L)\nz@score",
+      "query": {"kind": "definition", "at": "z@score"},
+      "expect": {"origin": "score = S7::class_integer", "origin_offset": 0}
+    },
+    {
+      "id": "nested-property-type",
+      "code": "Inner <- S7::new_class(\"Inner\", properties = list(title = S7::class_character))\nOuter <- S7::new_class(\"Outer\", properties = list(inner = Inner))\nx <- Outer(inner = Inner(title = \"a\"))\nx@inner@title",
+      "query": {"kind": "completion", "at": "x@inner@title", "offset": 8},
+      "expect": {"include": ["title"], "exclude": []}
+    }
+  ]
+}

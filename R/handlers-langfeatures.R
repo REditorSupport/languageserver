@@ -260,7 +260,15 @@ text_document_completion  <- function(self, id, params) {
     if (is.null(document)) return(self$deliver(Response$new(id = id, result = NULL)))
     if (reply_parse_failure(self, id, document)) return(invisible(NULL))
     point <- document$from_lsp_position(params$position)
-    if (glue_cursor_request(self, id, params, "textDocument/completion", workspace, document, point)) return(invisible(NULL))
+    current <- identical(document$version, document$parse_data$version)
+    capabilities <- completion_client_capabilities(self)
+    namespace <- completion_namespace_access(document, point)
+    if (is.null(namespace) &&
+            glue_cursor_request(self, id, params, "textDocument/completion", workspace, document, point)) return(invisible(NULL))
+    if (is.null(namespace) && length(lsp_settings$extension_providers) &&
+            extension_completion_request(self, id, params, workspace, document, point)) return(invisible(NULL))
+    if (is.null(namespace) && !isFALSE(lsp_settings$get("package_semantics")) &&
+            spec_completion_request(self, id, params, workspace, document, point)) return(invisible(NULL))
     if (isTRUE(params$context$triggerCharacter %in% c("'", "\""))) {
         key <- if (isTRUE(lsp_settings$get("member_completion"))) member_bracket_cursor(document, point)
         if (is.null(key) || point$col != key$start + 1L) {
@@ -276,9 +284,6 @@ text_document_completion  <- function(self, id, params) {
             return(self$deliver(Response$new(id, result = list(isIncomplete = FALSE, items = list()))))
         }
     }
-    current <- identical(document$version, document$parse_data$version)
-    capabilities <- completion_client_capabilities(self)
-    namespace <- completion_namespace_access(document, point)
     # Qualified candidates belong to this package regardless of changes to the
     # document's lexical bindings. Reuse a warm namespace during a pending parse.
     if (!current && !is.null(namespace) && !is.null(workspace$namespaces) && workspace$namespaces$has(namespace$receiver)) {
@@ -325,7 +330,7 @@ text_document_completion  <- function(self, id, params) {
         is.function(self$resolve_task_manager$has) && self$resolve_task_manager$has(uri) &&
         check_scope(uri, document, point) && identical(completion_token(document, point)$accessor, "")
     reply <- completion_reply(id, uri, workspace, document, point, capabilities,
-        namespace = namespace, pending_namespaces = current && pending)
+        namespace = namespace, pending_namespaces = current && pending, extensions = FALSE)
     if (pending && !isTRUE(reply$result$isIncomplete)) reply$result$isIncomplete <- TRUE
     self$deliver(reply)
 }

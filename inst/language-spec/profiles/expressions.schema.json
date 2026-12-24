@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://r-editor-support.example/language-spec/0.2/profiles/expressions.schema.json",
+  "$ref": "#/$defs/effect",
+  "$defs": {
+    "effect": {
+      "type": "object",
+      "properties": {
+      "op": {"const": "expressions.combine"},
+      "name_from": {"type": "integer", "minimum": 1, "maximum": 2},
+      "scalar_name": {"type": "string", "minLength": 1}
+    },
+      "required": ["op", "name_from", "scalar_name"],
+      "additionalProperties": false
+    }
+  }
+}

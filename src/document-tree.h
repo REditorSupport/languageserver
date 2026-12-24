@@ -10,6 +10,7 @@ SEXP ls_tree_declined(SEXP tree);
 SEXP ls_tree_ready(SEXP tree);
 SEXP ls_tree_edit(SEXP tree, SEXP start, SEXP end, SEXP replacement);
 SEXP ls_tree_cursor(SEXP tree, SEXP point);
+SEXP ls_tree_byte_offset(SEXP tree, SEXP point);
 SEXP ls_tree_body_statement(SEXP tree, SEXP row);
 SEXP ls_tree_structure(SEXP tree);
 

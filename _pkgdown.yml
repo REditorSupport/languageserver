@@ -65,6 +65,7 @@ reference:
 - title: Query R syntax
   contents:
   - syntax_query_run
+  - analyze_extension
 - title: Run the server
   contents:
   - run

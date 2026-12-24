@@ -28,6 +28,7 @@ int query_kind_count(void);
 int query_field_count(void);
 SEXP query_snapshot_from_ts(TSTree *tree, const char *source, int bytes);
 SEXP ls_query_snapshot_r(SEXP source, SEXP data);
+SEXP ls_query_accepted_r(SEXP source, SEXP data);
 SEXP ls_query_snapshot_tree(SEXP tree);
 SEXP ls_query_index(SEXP snapshot);
 SEXP ls_query_match(SEXP ptr, SEXP vm, SEXP args, SEXP budget, SEXP output, SEXP cache);
