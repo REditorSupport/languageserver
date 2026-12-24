@@ -124,6 +124,17 @@ type_hierarchy_subtypes_reply <- function(id, workspace, item) {
     Response$new(id, result = result)
 }
 
+# A selection on the declaration itself needs no receiver inference. The
+# package scheduler and the provider must agree on both accepted spellings.
+type_hierarchy_declaration <- function(declarations, focused) {
+    for (cls in declarations) {
+        if (cls$kind == SymbolKind$Class && focused %in% c(cls$name_row, cls$literal_row)) {
+            return(class_hierarchy_item(cls))
+        }
+    }
+    NULL
+}
+
 #' Detect if a symbol is a type/class definition
 #'
 #' @inheritParams server-objects
@@ -143,11 +154,8 @@ detect_type_definition <- function(uri, workspace, document, point, token_text) 
         declarations <- parsed$class_data$declarations
         if (token_value %in% names(attr(declarations, "masked", exact = TRUE)) &&
                 identical(parsed$definitions[[token_value]]$type, "variable")) return(NULL)
-        for (cls in declarations) {
-            if (cls$kind == SymbolKind$Class && focused %in% c(cls$name_row, cls$literal_row)) {
-                return(class_hierarchy_item(cls))
-            }
-        }
+        declared <- type_hierarchy_declaration(declarations, focused)
+        if (!is.null(declared)) return(declared)
         if (token_name %in% c("SYMBOL", "SYMBOL_FUNCTION_CALL") && !is.null(parsed$member_data)) {
             cls <- class_navigation_declaration(uri, workspace, document, point)
             if (!is.null(cls)) return(class_hierarchy_item(cls))

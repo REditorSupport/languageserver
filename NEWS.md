@@ -1,5 +1,9 @@
 # languageserver (development version)
 
+- In package projects, Go to Definition can follow a name to its declaration
+  in the same file without loading every source file. Preparing a type
+  hierarchy at a class declaration can use the open document directly.
+
 # languageserver 0.3.23
 
 - Signature help recognizes backticked function names, including calls such as
