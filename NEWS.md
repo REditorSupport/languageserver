@@ -1,5 +1,9 @@
 # languageserver (development version)
 
+- Parameter References and Rename can skip more closed files by checking
+  named arguments, including partial matches and quoted names. A glue
+  expression containing a possible named call still receives full analysis.
+
 - Reopening a package starts the index worker alongside package metadata
   preparation. Small cached summaries share a transfer while the server
   continues to check for edits between batches.
