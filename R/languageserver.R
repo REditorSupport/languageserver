@@ -383,12 +383,21 @@ LanguageServer <- R6::R6Class("LanguageServer",
             }
             if (identical(index$package_documents, "catalog") ||
                     request$method %in% c("textDocument/completion", "textDocument/definition")) {
-                if (identical(request$method, "textDocument/definition") && !is.null(document) &&
-                        is.null(document$parse_failure) &&
+                if (request$method %in% c("textDocument/definition", "textDocument/typeDefinition") &&
+                        !is.null(document) && is.null(document$parse_failure) &&
                         !identical(document$version, document$parse_data$version)) return(FALSE)
                 if (!index$catalog_complete()) return(FALSE)
                 target <- if (identical(request$method, "textDocument/definition")) {
                     package_definition_candidate(index, document, request$params$position)
+                }
+                if (is.null(target) && request$method %in% c("textDocument/definition",
+                        "textDocument/typeDefinition", "textDocument/prepareTypeHierarchy")) {
+                    target <- package_class_candidate(index, document, request$params$position,
+                        definition = identical(request$method, "textDocument/definition"))
+                }
+                if (request$method %in% c("typeHierarchy/supertypes", "typeHierarchy/subtypes")) {
+                    target <- package_hierarchy_candidate(index, request$params$item,
+                        parents = identical(request$method, "typeHierarchy/supertypes"))
                 }
                 if (is.null(target) && request$method %in% c("textDocument/completion", "textDocument/definition")) {
                     target <- package_r6_member_candidate(index, document, request$params$position)
