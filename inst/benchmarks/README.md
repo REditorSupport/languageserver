@@ -441,6 +441,25 @@ Debug task lines now include `queued:` and `running:` alongside total time.
 The running interval begins at dispatch and includes process startup, result
 transfer and callbacks; it is not a measurement of worker CPU time alone.
 
+## Arrow R6 member providers
+
+Run this optional probe with an installed server and Arrow 26.0.1.
+
+```sh
+R_LIBS=/path/to/library Rscript --vanilla inst/benchmarks/arrow-members.R
+```
+
+Two fresh stdio servers share an isolated cache. The probe checks worker
+logs for cold preparation and a subsequent disk hit, and verifies that the
+frozen Arrow snapshot fits the member budget. It checks completion kinds,
+Hover and Signature Help for `ReadableFile$create`, `RecordBatchFileReader$create`,
+instance methods and active bindings. A second document checks an alias,
+local shadowing and a missing argument. Neither document is evaluated.
+
+The output includes launch to first completion, frozen snapshot size and
+individual request times. The first request can wait for indexing. Debug
+logging is enabled on both launches to verify cache behavior.
+
 ## Member metadata cache
 
 Run `R_LIBS=/path/to/library Rscript inst/benchmarks/member-metadata.R results.csv 10`
