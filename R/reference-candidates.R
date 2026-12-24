@@ -24,8 +24,8 @@ reference_package_formal <- function(document, formal, name) {
 }
 
 # A nested function's parameter and its argument tags are confined to this
-# document. A top-level formal may already have a more specific caller proof
-# in queue_index_request; defer to it instead of waiting for package metadata.
+# document. For a plain top-level function return both the callee name and
+# the formal so the package catalog can rule out unrelated callers.
 #' @inheritParams server-objects
 #' @noRd
 package_reference_formal_scope <- function(document, position) {
@@ -44,7 +44,7 @@ package_reference_formal_scope <- function(document, position) {
     if (is.null(formal)) return(NULL)
     scope <- reference_formal_call_scope(parsed, document, formal)
     if (!identical(scope, "workspace")) return("document")
-    if (!is.null(reference_package_formal(document, formal, name))) "package"
+    reference_package_formal(document, formal, name)
 }
 
 index_buffer_reference_tags <- function(contents) {
@@ -191,7 +191,7 @@ index_reference_names <- function(expr, content) {
 # other owners and stay with the complete semantic lookup.
 #' @inheritParams server-objects
 #' @noRd
-package_reference_candidates <- function(workspace, document, params) {
+package_reference_candidates <- function(workspace, document, params, formal = NULL) {
     index <- workspace$index
     parsed <- document$parse_data
     if (is.null(parsed) || isTRUE(parsed$parse_error) || document$is_rmarkdown || is.null(params$position) ||
@@ -199,6 +199,18 @@ package_reference_candidates <- function(workspace, document, params) {
     uri <- document$uri
     root <- index$package_root_for_uri(uri)
     if (is.null(root) || isTRUE(index$truncated)) return(NULL)
+    new <- params$newName
+    if (!is.null(new) && (!is.character(new) || length(new) != 1L || is.na(new) ||
+                !grepl("^[A-Za-z.][A-Za-z0-9._]*$", new))) return(NULL)
+    if (!is.null(formal)) {
+        # Direct named calls contain the callee even when the tag is partial
+        # or quoted. An indirect tag matching either spelling invalidates
+        # this restriction. Normal argument matching checks every candidate.
+        if (length(parsed$glue_templates) || length(attr(parsed$glue_templates, "unmapped")) ||
+                index$multiple_definition_files(formal$callee) ||
+                length(index$s4_declaration_uris(formal$callee))) return(NULL)
+        return(package_lexical_source_candidates(workspace, document, root, formal$callee, new, formal$formal))
+    }
     point <- document$from_lsp_position(params$position)
     row <- member_navigation_token(parsed, point)
     syntax <- parsed$syntax_data
@@ -211,9 +223,6 @@ package_reference_candidates <- function(workspace, document, params) {
             !identical(reference_key_at(parsed$reference_index, point, name), paste0("global:", name)) ||
             index$multiple_definition_files(name) || !index$has_definition(name, uri) ||
             length(index$s4_declaration_uris(name))) return(NULL)
-    new <- params$newName
-    if (!is.null(new) && (!is.character(new) || length(new) != 1L || is.na(new) ||
-                !grepl("^[A-Za-z.][A-Za-z0-9._]*$", new))) return(NULL)
     package_lexical_source_candidates(workspace, document, root, name, new)
 }
 
@@ -232,7 +241,7 @@ package_lens_candidates <- function(workspace, document, lens) {
 
 #' @inheritParams server-objects
 #' @noRd
-package_lexical_source_candidates <- function(workspace, document, root, name, new = NULL) {
+package_lexical_source_candidates <- function(workspace, document, root, name, new = NULL, formal = NULL) {
     index <- workspace$index
     uri <- document$uri
     found <- index$definitions_for_query(name, exact = TRUE)
@@ -242,7 +251,9 @@ package_lexical_source_candidates <- function(workspace, document, root, name, n
     for (key in keys) {
         if (length(index$type_hint_uris(key)) || length(index$roxygen_inherit_uris(key))) return(NULL)
     }
-    peers <- index$lexical_candidates(root, keys, owner)
+    if (!is.null(formal) && !identical(owner, index_canonical_uri(uri))) return(NULL)
+    parameters <- if (!is.null(formal)) c(formal, new)
+    peers <- index$lexical_candidates(root, keys, owner, parameters)
     if (is.null(peers)) return(NULL)
     # Every open editor buffer must be current even when its disk certificate
     # excludes the spelling. The ordinary resolver will still see that buffer.
@@ -261,5 +272,18 @@ package_lexical_source_candidates <- function(workspace, document, root, name, n
         is.null(doc$parse_data) || index$document_pending(peer) ||
             !identical(doc$index_content_hash, index$summaries$get(peer, NULL)$content_hash)
     }, logical(1L))
+    # Template hosts always enter the candidate set. Once parsed, their
+    # decoded expressions can rule out named calls. If an argument tag
+    # could be present, even a seemingly unrelated peer can change the
+    # glue environment or supply a callable alias. Use the full lookup.
+    if (!is.null(formal) && !any(keep)) {
+        for (peer in c(peers, unname(overlay))) {
+            fragments <- workspace$documents$get(peer, NULL)$parse_data$glue_templates
+            if (length(attr(fragments, "unmapped"))) return(NULL)
+            if (length(fragments) && any(vapply(fragments, function(f) {
+                any(grepl("=", f$content, fixed = TRUE))
+            }, logical(1L)))) return(NULL)
+        }
+    }
     peers[keep]
 }
