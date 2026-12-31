@@ -44,6 +44,49 @@ test_that("Resolution identities follow dependencies without loading namespaces"
     expect_false(any(c("resolutionparent", "resolutionchild", "resolutionlink", "resolutionnew") %in% loadedNamespaces()))
 })
 
+test_that("Resolution tracks delayed S3 targets as they are installed and removed", {
+    library <- withr::local_tempdir()
+    resolution_identity_package(library, "resolutionparent", imports = "resolutionprovider")
+    provider <- resolution_identity_package(library, "resolutionprovider")
+    writeLines("S3method(resolutionoptional::generic, cls)", file.path(provider, "NAMESPACE"))
+    resolve <- function() package_resolution_installations("resolutionparent", library)
+
+    absent <- resolve()
+    expect_true(absent$complete)
+    expect_setequal(absent$packages, c("resolutionparent", "resolutionprovider"))
+    expect_identical(resolve(), absent)
+
+    resolution_identity_package(library, "resolutionleaf")
+    optional <- resolution_identity_package(library, "resolutionoptional", imports = "resolutionleaf")
+    installed <- resolve()
+    expect_true(installed$complete)
+    expect_false(identical(installed$key, absent$key))
+    expect_setequal(installed$packages, c("resolutionparent", "resolutionprovider", "resolutionoptional", "resolutionleaf"))
+    expect_identical(resolve(), installed)
+
+    unlink(optional, recursive = TRUE)
+    removed <- resolve()
+    expect_true(removed$complete)
+    expect_false(identical(removed$key, installed$key))
+    expect_setequal(removed$packages, absent$packages)
+})
+
+test_that("A missing delayed S3 target can still be required by another dependency", {
+    library <- withr::local_tempdir()
+    parent <- resolution_identity_package(library, "resolutionparent", imports = "resolutionchild")
+    writeLines("S3method(resolutionmissing::generic, cls)", file.path(parent, "NAMESPACE"))
+    resolution_identity_package(library, "resolutionchild", imports = "resolutiongrandchild")
+    resolution_identity_package(library, "resolutiongrandchild", imports = "resolutionmissing")
+    expect_false(package_resolution_installations("resolutionparent", library)$complete)
+})
+
+test_that("Incomplete NAMESPACE parsing prevents resolution reuse", {
+    library <- withr::local_tempdir()
+    path <- resolution_identity_package(library, "resolutionmalformed")
+    writeLines("S3method(", file.path(path, "NAMESPACE"))
+    expect_false(package_resolution_installations("resolutionmalformed", library)$complete)
+})
+
 test_that("Same-version databases and binaries invalidate resolution identities", {
     library <- withr::local_tempdir()
     path <- resolution_identity_package(library, "resolutionbinary")

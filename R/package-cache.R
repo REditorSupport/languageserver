@@ -499,12 +499,12 @@ package_metadata_startup_lib_paths <- function(lib_paths = .libPaths()) {
 
 package_metadata_dcf_packages <- local({
     cache <- NULL
-    function(desc_file, fields = c("Depends", "Imports")) {
+    function(desc_file, fields = c("Depends", "Imports"), use_cache = TRUE) {
         if (!file.exists(desc_file)) {
             return(structure(character(), complete = FALSE))
         }
-        if (is.null(cache)) cache <<- ByteLruCache$new(1024^2, 2048L)
-        fp <- tryCatch(package_metadata_file_fingerprint(desc_file), error = function(e) NULL)
+        if (use_cache && is.null(cache)) cache <<- ByteLruCache$new(1024^2, 2048L)
+        fp <- if (use_cache) tryCatch(package_metadata_file_fingerprint(desc_file), error = function(e) NULL)
         key <- if (!is.null(fp)) paste(c(fp, fields), collapse = "\n")
         if (!is.null(key)) {
             cached <- cache$get(key)
@@ -532,13 +532,15 @@ package_metadata_dcf_packages <- local({
 
 package_metadata_namespace_imports <- local({
     cache <- NULL
-    function(path) {
-        if (is.null(cache)) cache <<- ByteLruCache$new(1024^2, 2048L)
+    function(path, use_cache = TRUE) {
+        if (use_cache && is.null(cache)) cache <<- ByteLruCache$new(1024^2, 2048L)
         ns_info_file <- file.path(path, "Meta", "nsInfo.rds")
         ns_file <- file.path(path, "NAMESPACE")
         candidates <- c(ns_info_file, ns_file)
         present <- file.exists(candidates)
-        fp <- if (any(present)) {
+        fp <- if (!use_cache) {
+            NULL
+        } else if (any(present)) {
             tryCatch(package_metadata_file_fingerprint(candidates[present]), error = function(e) NULL)
         } else {
             ""
@@ -570,7 +572,7 @@ package_metadata_namespace_imports <- local({
                 pkgs <- c(pkgs, imp_pkgs, cls_pkgs, mth_pkgs, package_metadata_delayed_s3_packages(ns_info))
             }
         }
-        syntax <- package_metadata_namespace_syntax(ns_file)
+        syntax <- package_metadata_namespace_syntax(ns_file, use_cache = use_cache)
         pkgs <- unique(c(pkgs, syntax$packages))
         pkgs <- setdiff(pkgs[!is.na(pkgs) & nzchar(pkgs)], "R")
         if (!isTRUE(syntax$valid)) attr(pkgs, "complete") <- FALSE
@@ -598,11 +600,11 @@ package_metadata_delayed_s3_packages <- function(ns_info) {
 # fingerprints.
 package_metadata_namespace_syntax <- local({
     cache <- NULL
-    function(ns_file) {
+    function(ns_file, use_cache = TRUE) {
         result <- list(packages = character(), valid = TRUE)
         if (!file.exists(ns_file)) return(result)
-        if (is.null(cache)) cache <<- ByteLruCache$new(1024^2, 2048L)
-        fp <- tryCatch(package_metadata_file_fingerprint(ns_file), error = function(e) NULL)
+        if (use_cache && is.null(cache)) cache <<- ByteLruCache$new(1024^2, 2048L)
+        fp <- if (use_cache) tryCatch(package_metadata_file_fingerprint(ns_file), error = function(e) NULL)
         if (!is.null(fp)) {
             cached <- cache$get(fp)
             if (!is.null(cached)) return(cached)
