@@ -1,5 +1,9 @@
 # languageserver (development version)
 
+- Reuse completed package resolution across short-lived documents, including Quarto
+  virtual documents that load purrr or tidyverse. Installing or removing an
+  optional package used for delayed S3 registration refreshes the cache (#997).
+
 # languageserver 0.3.23
 
 - Signature help recognizes backticked function names, including calls such as

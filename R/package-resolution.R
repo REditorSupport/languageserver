@@ -27,7 +27,9 @@ package_resolution_installations <- local({
                 return(previous$result)
             }
             pending <- packages
+            required <- packages
             visited <- character()
+            installed <- character()
             files <- character()
             guard <- stamp(character())
             complete <- TRUE
@@ -52,21 +54,28 @@ package_resolution_installations <- local({
                 }), names(guard))
                 files <- c(files, candidates)
                 path <- find.package(package, lib.loc = lib_paths, quiet = TRUE)
-                if (length(path) != 1L) {
-                    complete <- FALSE
-                    next
-                }
+                if (length(path) != 1L) next
+                installed <- c(installed, package)
                 description <- file.path(path, "DESCRIPTION")
                 directories <- file.path(path, c("R", "data", "help", "libs", "Meta"))
-                before <- stamp(c(path, description, directories))
+                before <- stamp(c(path, description, file.path(path, c("NAMESPACE", "Meta/nsInfo.rds")), directories))
                 guard <- stats::setNames(lapply(names(guard), function(name) {
                     c(guard[[name]], before[[name]])
                 }), names(guard))
-                dependencies <- read.dcf(description, fields = c("Depends", "Imports", "LinkingTo"))
-                dependencies <- dependencies[!is.na(dependencies)]
-                dependencies <- trimws(unlist(strsplit(dependencies, ",", fixed = TRUE), use.names = FALSE))
-                dependencies <- trimws(sub("[[:space:]]*\\(.*\\)$", "", dependencies))
-                pending <- union(pending, setdiff(dependencies[nzchar(dependencies)], c("R", visited)))
+                # The guard and the warm file stamps cover these reads. Avoid
+                # hashing each file again on the server's request loop.
+                dependencies <- package_metadata_dcf_packages(description,
+                    fields = c("Depends", "Imports", "LinkingTo"), use_cache = FALSE)
+                imports <- package_metadata_namespace_imports(path, use_cache = FALSE)
+                if (identical(attr(dependencies, "complete", exact = TRUE), FALSE) ||
+                        identical(attr(imports, "complete", exact = TRUE), FALSE)) {
+                    complete <- FALSE
+                    break
+                }
+                # Delayed S3 targets can be absent. Watch their candidates too,
+                # but only require roots and dependencies declared in DESCRIPTION.
+                required <- union(required, dependencies)
+                pending <- union(pending, setdiff(c(dependencies, imports), visited))
                 # Installed R databases live directly in these directories;
                 # native libraries can also have one architecture directory.
                 # Avoid recursively scanning arbitrary package resources.
@@ -89,18 +98,16 @@ package_resolution_installations <- local({
                 }), use.names = FALSE))
                 metadata <- metadata[!grepl("\\.dSYM$", metadata)]
                 files <- c(files, path, description, file.path(path, "NAMESPACE"), directories, nested, metadata)
-                if (length(files) > 4096L) {
-                    complete <- FALSE
-                    break
-                }
             }
+            # A target first seen via NAMESPACE may be required later in the walk.
+            if (!all(required %in% installed) || length(files) > 4096L) complete <- FALSE
             files <- sort(unique(files))
             token <- stamp(files)
             # A reinstall during enumeration must not associate a new file
             # token with a dependency closure read from the old installation.
             if (!identical(guard, stamp(guard$files))) complete <- FALSE
             result <- list(key = digest::digest(token, algo = "xxhash64"),
-                complete = complete, packages = visited)
+                complete = complete, packages = installed)
             if (complete) cache$set(key, list(files = files, stamp = token, result = result))
             result
         }, error = function(e) list(key = NULL, complete = FALSE, packages = packages))
